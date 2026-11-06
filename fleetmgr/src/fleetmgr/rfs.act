@@ -19,13 +19,20 @@ def device_subscription(name: str) -> ygdata.SubscriptionSpec:
     return device.subscribe(select=[device.software.state, device.state])
 
 
+def health_subscription(name: str) -> ygdata.SubscriptionSpec:
+    """Return the on-change subscription to the health the flotilla's
+    device-health service judges for one device."""
+    state = flotilla_oper.subs.rfs.entry(name).device_health.state
+    return state.subscribe(select=[state.health])
+
+
 actor DeviceTransform(
     path,
     update_oper: action(?y1_oper.stratoweave_rfs__rfs__device_entry) -> None,
     dev: swdev.DeviceMgr,
 ):
-    """Publish the software state, the platform and the connection that the
-    flotilla reports for one device.
+    """Publish the software state, the platform, the connection and the
+    health that the flotilla reports for one device.
 
     The actor subscribes to the flotilla for this device only. It publishes
     the campaign and target release of the device's attempts, each attempt
@@ -35,7 +42,9 @@ actor DeviceTransform(
     It publishes connected from the flotilla's adapter of the device's
     type. It leaves it out while the flotilla has no entry for that
     adapter, and until the entry first says connected: a device that has
-    not connected yet is not down. One subscription takes them all."""
+    not connected yet is not down. One subscription takes them all but the
+    health, which lives in the flotilla's /rfs/device-health and takes a
+    second one."""
     var subscriptions: ?ygdata.SubscriptionManager = None
     # The device type, which names the adapter whose connection counts, and
     # whether that adapter has said connected.
@@ -53,14 +62,16 @@ actor DeviceTransform(
                   vetoes: list[(str, ?str)]) = None
     var platform: ?(os: ?str, version: ?str, model: ?str, serial_number: ?str, last_boot: ?u64) = None
     var connected: ?bool = None
+    var health: ?str = None
 
     def publish() -> None:
         value = latest
         p = platform
-        if value is None and p is None and connected is None:
+        if value is None and p is None and connected is None and health is None:
             update_oper(None)
             return
         oper = base.Device.new_state(path)
+        oper.state.health = health
         if value is not None:
             s = oper.state
             s.upgrade_campaign = value.upgrade_campaign
@@ -169,10 +180,25 @@ actor DeviceTransform(
             connected = c
             publish()
 
+    def on_health(keys: ?(rfs_name: str),
+                  state: ?flotilla_oper.stratoweave_rfs__rfs__device_health__state,
+                  error: ?Exception) -> None:
+        if subscriptions is None:
+            return
+        value: ?str = None
+        if error is not None:
+            print("device health subscription failed at {path}: {error}", err=True)
+        elif state is not None:
+            value = state.health
+        if value != health:
+            health = value
+            publish()
+
     def shutdown() -> None:
         latest = None
         platform = None
         connected = None
+        health = None
         if subscriptions is not None:
             subscriptions!.close()
             subscriptions = None
@@ -188,6 +214,9 @@ actor DeviceTransform(
             subscriptions!.declare({
                 flotilla_oper.subs.device.dst(on_device).deliver({
                     device_subscription(conf.name),
+                }),
+                flotilla_oper.subs.rfs.device_health.state.dst(on_health).deliver({
+                    health_subscription(conf.name),
                 }),
             })
 
