@@ -33,8 +33,9 @@ function contentVersion(): string {
 }
 
 // Dev-mode API proxy: `vite dev` forwards /restconf, the image folder routes
-// (/image-file, /image-folder, /image-move), /layer and the login routes
-// (/login, /logout) and /access to a running top (`just webui` sets STRATOWEAVE_API_ORIGIN from FLEETMGR_API).
+// (/image-file, /image-folder, /image-move), /layer, the device log,
+// /device-health and the login routes (/login, /logout) and /access to a
+// running top (`just webui` sets STRATOWEAVE_API_ORIGIN from FLEETMGR_API).
 // The raw, still percent-encoded path is forwarded as-is, which RESTCONF
 // list keys depend on. The embedded build needs no proxy: the top serves
 // them all.
@@ -61,6 +62,7 @@ export default defineConfig({
       '^/image-move$': { target: API_PROXY_TARGET },
       '^/layer(/|$)': { target: API_PROXY_TARGET },
       '^/device/[^/]+/log-(entries|file)([?]|$)': { target: API_PROXY_TARGET },
+      '^/device-health(/|$)': { target: API_PROXY_TARGET },
       '^/(login|logout|access)([?]|$)': { target: API_PROXY_TARGET }
     }
   }
