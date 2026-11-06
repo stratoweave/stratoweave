@@ -347,3 +347,86 @@ actor _test_iosxe_ospf_lost_rolls_back(t: testing.AsyncT):
         MockUpgrade(t, "ospf-lost", status="rolled-back", release="17.18.2", stage="rollback",
                     pre="pass", post="fail", pre_detail=MOCK_PRECHECK,
                     post_detail="ospf: not back to the baseline: 10.255.0.3 init, was full")
+
+
+proc def IdleHealth(t: testing.AsyncT, failure: str, health_state: str, bgp: str, session_state: str):
+    """A flotilla mock IOS XE device in no upgrade: its health shows anyway,
+    judged on reads taken every second: one check for BGP, one for the
+    interfaces and one for OSPF."""
+    root = rfs.root()
+    dev = root.device.create(
+        "xe-1",
+        type="iosxe",
+        credentials=Credentials(username="admin", password="admin"),
+    )
+    dev.mock.enabled = True
+    dev.mock.software.failure = failure
+    root.rfs.create("xe-1").device_health.health_period = u64(1)
+
+    tr = stratoweave.test_main(sysspec.SYSSPEC, t.log_handler)
+    IdleHealthActor(t=t, health_state=health_state, bgp=bgp, session_state=session_state, root=root, tr=tr)
+
+
+actor IdleHealthActor(t: testing.AsyncT, health_state: str, bgp: str, session_state: str, root, tr):
+    var polls = 0
+    var last = ""
+
+    def poll() -> None:
+        polls += 1
+        oper = rfs_oper.root.from_gdata(tr.cfs.newsession().get_data())
+        entry = oper.rfs.get("xe-1")
+        if entry is not None:
+            s = entry.device_health.state
+            checks: list[str] = []
+            for c in s.check:
+                checks.append("{c.name} {c.health}: {c.precheck.detail} / {c.postcheck.detail}")
+            states: list[str] = []
+            for n in s.bgp.neighbor:
+                st = n.session_state
+                states.append(st if st is not None else "")
+            full = 0
+            for n in s.ospf.neighbor:
+                if n.state == "ospf-nbr-full" and n.state_at_baseline == "ospf-nbr-full":
+                    full += 1
+            up_up = 0
+            for i in s.interfaces.interface:
+                if i.oper_status == "if-oper-state-ready" and i.up_at_baseline == True:
+                    up_up += 1
+            last = "{s.health} | {checks} | {states} | {up_up} up at the baseline | {full} OSPF full"
+            bgp_check = s.check.get("bgp")
+            interfaces_check = s.check.get("interfaces")
+            ospf_check = s.check.get("ospf")
+            if s.health == health_state and bgp_check is not None and bgp_check.health == bgp \
+                    and interfaces_check is not None and interfaces_check.health == "healthy" \
+                    and ospf_check is not None and ospf_check.health == "healthy" and full == 2 \
+                    and states == [session_state] and up_up == 6 and s.since is not None:
+                t.success()
+                return
+        if polls > 300:
+            t.failure(ValueError("health never became {health_state}: {last}"))
+            return
+        after 0.01: poll()
+
+    def on_device(result):
+        if isinstance(result, Exception):
+            t.failure(result)
+        else:
+            poll()
+
+    def __startup__():
+        tr.edit_config(root.to_gdata(), on_device)
+
+
+actor _test_health_without_an_upgrade(t: testing.AsyncT):
+    """An established session and the interfaces up are healthy, and the
+    first reads are the post-checks' baselines."""
+
+    def __startup__():
+        IdleHealth(t, "none", "healthy", "healthy", "fsm-established")
+
+
+actor _test_health_with_bgp_down(t: testing.AsyncT):
+    """An idle session is unhealthy before any upgrade tries the device."""
+
+    def __startup__():
+        IdleHealth(t, "bgp-down", "unhealthy", "unhealthy", "fsm-idle")
