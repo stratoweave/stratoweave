@@ -1,4 +1,5 @@
 import type { ValidationResult } from '#lib/core/validation/types.ts';
+import { parseHealth, type Health } from '#lib/software/health.ts';
 import type { CatalogImage, Checksum } from '#lib/software/images.ts';
 import { sizeText } from '#lib/software/image-tree.ts';
 
@@ -22,10 +23,10 @@ export const REDUNDANCY_GROUP_LIST_ROOT = `${REDUNDANCY_GROUPS_ROOT}/redundancy-
 // nothing selected in it is left out, so a read that needs every entry
 // selects its key. Pages that share one of these share its cached read.
 /** A device entry as parseDevice reads it: no credentials or mock
- * settings, which are most of it, and of its state only the platform and
- * whether it can be reached. */
+ * settings, which are most of it, and of its state only the platform,
+ * whether it can be reached and its health. */
 export const DEVICE_FIELDS =
-  'name;type;description;schedule;address(address;port);redundancy-group;redundancy-priority;state(connected;platform(model;version;serial-number))';
+  'name;type;description;schedule;address(address;port);redundancy-group;redundancy-priority;state(connected;health;platform(model;version;serial-number))';
 /** The fleet as parseFleet reads it. */
 export const FLEET_LIST = `${FLEET_ROOT}?fields=device(${DEVICE_FIELDS})`;
 /** The models the fleet's devices report, for the image forms. */
@@ -75,6 +76,7 @@ export interface DeviceJson {
   'extra-adapter'?: { type: string; port?: number }[];
   mock?: { enabled?: boolean };
   state?: {
+    health?: string;
     platform?: { version?: string; model?: string; 'serial-number'?: string };
     connected?: string;
   };
@@ -445,6 +447,8 @@ export interface Device {
   groups: string[];
   /** Where it comes in each of its groups: lower first. */
   priority: number;
+  /** The health checks on the device's last read; '' until it is read. */
+  health: Health;
 }
 
 export type Verdict = 'not-run' | 'pass' | 'fail';
@@ -765,7 +769,8 @@ function parseDevice(entry: DeviceJson): Device {
     serialNumber: entry.state?.platform?.['serial-number'] ?? '',
     connection: parseConnection(entry.state?.connected),
     groups: entry['redundancy-group'] ?? [],
-    priority: entry['redundancy-priority'] === undefined ? DEFAULT_PRIORITY : num(entry['redundancy-priority'])
+    priority: entry['redundancy-priority'] === undefined ? DEFAULT_PRIORITY : num(entry['redundancy-priority']),
+    health: parseHealth(entry.state?.health)
   };
 }
 

@@ -12,10 +12,11 @@
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import { campaignsText } from '#lib/maintenance/schedule-form.ts';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
+  import DeviceHealthPanel from '#lib/software/DeviceHealthPanel.svelte';
   import DeviceLog from '#lib/software/DeviceLog.svelte';
   import DeviceSettings from '#lib/software/DeviceSettings.svelte';
   import { campaignDeviceHref } from '#lib/software/links.ts';
-  import { FLEET_DEVICE_LIST_ROOT, STATUS_LABEL, modeLabel } from '#lib/software/model.ts';
+  import { FLEET_DEVICE_LIST_ROOT, STATUS_LABEL, modeLabel, type Stage } from '#lib/software/model.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -41,6 +42,8 @@
   let device = $derived(deviceLoad?.device);
   let config = $derived(deviceLoad?.config ?? null);
   let campaigns = $derived(campaignsLoad?.campaigns ?? []);
+  /** The stage of the campaign run upgrading this device, if one is. */
+  let upgradeStage = $derived<Stage | null>(campaigns.find((c) => c.row.status === 'in-progress')?.row.stage ?? null);
 
   let confirmDelete = $state(false);
   let deleting = $state(false);
@@ -180,6 +183,8 @@
   {#if pollError}
     <LoadError message={pollError} />
   {/if}
+
+  <DeviceHealthPanel name={device.name} health={device.health} stage={upgradeStage} />
 
   {#key data.name}
     <DeviceSettings
