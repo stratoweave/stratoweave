@@ -22,8 +22,14 @@ an IOS XE device.
            and /fleet/device{cpe}/state/platform and state/connected
 
     flotilla RFS /rfs{cpe}/device-health
-        -> periodic BGP, interface and OSPF subscriptions while a check runs
+        -> periodic BGP, interface and OSPF subscriptions, all the time
+        -> /rfs{cpe}/device-health/state: health and the details
         -> the device's software upgrade pre-checks and post-checks
+
+    flotilla /rfs{cpe}/device-health/state/health
+        -> a second on-change subscription per device
+        -> fleetmgr RFS /rfs{flotilla-1}/device{cpe}/state/health
+        -> fleetmgr CFS /fleet/device{cpe}/state/health
 
 There is no range expansion. A flotilla assigned 500 devices receives 500
 complete `/device` entries, including addresses, credentials, SSH options, policy,
@@ -605,53 +611,71 @@ beneath it.
 ## Upgrade checks
 
 Every device the top places on a flotilla also gets `/rfs{cpe}/device-health`
-there. Its transform registers three checks with the device's software
-manager, each as a pre-check and a post-check under its name, and reads the
-device for a check only while it runs, every `poll-period` seconds, default
-2. A pre-check records a baseline, and its post-check compares against it.
+there. Its transform runs three checks, each reading the device all the
+time, every `health-period` seconds (default 30), and every `poll-period`
+seconds (default 2) while that check's upgrade check runs. Each check is
+also one of the device's software upgrade pre-checks and post-checks,
+registered with its software manager under its name.
+
+Each check has two rules that judge every read. The post-check rule
+compares against a baseline: an upgrade's pre-check takes it, and until
+one does, the first read the pre-check rule passes takes it.
 
 - `bgp` reads the BGP neighbors (`Cisco-IOS-XE-bgp-oper`). The pre-check
-  passes once a read shows an established neighbor, or no BGP neighbors at
-  all, and records the established-session and advertised-prefix counts.
-  The post-check wants as many established sessions and advertised prefixes
-  again.
+  rule passes when a neighbor is established, or when there are no BGP
+  neighbors at all. The post-check rule wants as many established sessions
+  and advertised prefixes as at the baseline.
 - `interfaces` reads which interfaces are up with their line protocol up
   (`Cisco-IOS-XE-interfaces-oper`: admin-status `if-state-up` and
   oper-status `if-oper-state-ready`), what `show interfaces | inc up, line
-  protocol is up` lists. The pre-check passes on the first read and records
-  them. The post-check fails while an interface that was up is not, NVI and
-  Virtual-Access interfaces aside, or while fewer Virtual-Access interfaces
-  are up.
+  protocol is up` lists. The pre-check rule passes on every read. The
+  post-check rule fails when an interface that was up at the baseline is not
+  any more, NVI and Virtual-Access interfaces aside, or when fewer
+  Virtual-Access interfaces are up than at the baseline.
 - `ospf` reads the OSPF neighbors on each interface and their adjacency
   state (`Cisco-IOS-XE-ospf-oper`, `ospf-state`), what `show ip ospf
-  neighbor detail` lists. The pre-check passes on the first read and
-  records them. The post-check wants the same neighbors, each in the same
-  state: none missing, none new.
+  neighbor detail` lists. The pre-check rule passes on every read. The
+  post-check rule fails unless the neighbors are the baseline's, each in the
+  same state: none missing, none new.
 
-A check judges the reads delivered after it started, so a post-check cannot
-pass on numbers read before the reload; a periodic subscription delivers
-every successful read, so the first one is at most a poll period away. While
-every BGP neighbor is down the `bgp` pre-check keeps waiting and refuses
-after 45 s; the device is then left on the old release. A post-check passes
-once the device is back at its baseline and refuses after 10 minutes, which
-aborts the activation. A fleet device's `upgrade-checks/precheck-wait` and
-`postcheck-wait` change those waits; the demo's `bgp-lost`, `interface-lost`
-and `ospf-lost` devices wait a minute. `upgrade-checks/enabled` false turns
-the checks off, for a device whose BGP state, interfaces or OSPF neighbors
-no adapter reads. An IOS XE device without NETCONF, such as 16.8 on a
-C1111, has its BGP state from the `iosxe-cli` adapter, but no adapter reads
-its interfaces or OSPF neighbors yet, so its pre-checks refuse unless the
+Between upgrades, the verdicts are published under
+`/rfs{cpe}/device-health/state`: `health` (healthy when every check
+passes), when it last changed, each check's rule verdicts and baseline
+time, the BGP neighbors, the interfaces and the OSPF neighbors. The top
+subscribes only to `health` and relays it to
+`/fleet/device{cpe}/state/health`. The details stay on the flotilla:
+`GET /device-health/<name>` on the top reads them from the device's
+flotilla when asked, and the web UI's device page does that when it opens.
+
+During an upgrade the checks are consulted as before. A check judges the
+reads delivered after it started, so a post-check cannot pass on numbers
+read before the reload; a periodic subscription delivers every successful
+read, so the first one is at most a poll period away. A pre-check passes
+on the first read its rule passes and takes the baseline. While every BGP
+neighbor is down the `bgp` pre-check keeps waiting and refuses after 45 s;
+the device is then left on the old release. A post-check passes once its
+rule passes and refuses after 10 minutes, which aborts the activation. A
+fleet device's `upgrade-checks/precheck-wait` and `postcheck-wait` change
+those waits; the demo's `bgp-lost`, `interface-lost` and `ospf-lost`
+devices wait a minute. `upgrade-checks/enabled` false turns the checks off,
+for a device whose BGP state, interfaces or OSPF neighbors no adapter
+reads. An IOS XE device without NETCONF, such as 16.8 on a C1111, has its
+BGP state from the `iosxe-cli` adapter, but no adapter reads its
+interfaces or OSPF neighbors yet, so its pre-checks refuse unless the
 checks are off.
 
-Nothing is read from the device between checks and nothing is published
-but the verdicts, under `/device{cpe}/software/state/attempt/precheck` and
-`postcheck`, one part per check: `bgp: ...; interfaces: ...; ospf: ...`.
-The top carries both up to the campaign's `device-status`, next to the
-device's status, the step its upgrade is at and why it stopped. The mock IOS
-XE device serves one established BGP neighbor, its interfaces up and two
-full OSPF neighbors, so in the demo every check passes with its numbers,
-except on the `bgp-down`, `bgp-lost`, `interface-lost` and `ospf-lost`
-devices.
+An upgrade's verdicts are published under
+`/device{cpe}/software/state/attempt/precheck` and `postcheck`, one part
+per check: `bgp: ...; interfaces: ...; ospf: ...`. The top carries both up
+to the campaign's `device-status`, next to the device's status, the step
+its upgrade is at and why it stopped.
+
+The mock IOS XE device serves one established BGP neighbor, its interfaces
+up and two full OSPF neighbors, so in the demo every device is healthy and
+all checks pass, except on the `bgp-down` devices, which are unhealthy all
+the time, and the `bgp-lost`, `interface-lost` and `ospf-lost` devices,
+which are unhealthy while the new release runs. At 10,000 mock devices the
+reads every 30 s cost each flotilla about 5% of a core.
 
 ## Tests
 
@@ -662,8 +686,9 @@ entries, precise campaign links, campaign aggregation, the stage, reason and
 check verdicts reaching the campaign, the platform reaching the top, the parent RFS-to-flotilla render, direct `/device` configuration at
 the RFS-only bottom, the mock leaves reaching the flotilla, reading the BGP
 neighbors, the interfaces and the OSPF neighbors, the pre-check and
-post-check rules of the three checks, and a complete mock IOS XE software
-upgrade gated by them, which the mock's BGP, interface and OSPF failures
-refuse or roll back. The
+post-check rules of the three checks, health shown with no upgrade, the
+top's health subscription, and a complete mock IOS XE software upgrade
+gated by them, which the mock's BGP, interface and OSPF failures refuse or
+roll back. The
 root tests also cover IOS XE adapter behavior and ensure that a software-intent
 change preserves the existing NETCONF adapter and session.
