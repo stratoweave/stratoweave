@@ -29,6 +29,13 @@
 - The login lines and the `HTTP response` lines of `http.log` have the
   `address` and `port` of the client. [#903]
 
+### Devices & Adapters
+- `ncurl cli` shows text output nested by indentation, with a colon at the
+  end of a line that starts a block and no semicolons. `--format curly`, or
+  `set cli format curly` in operational mode, shows it in curly braces as
+  before. The format applies to `show`, `show | compare`, `request` replies,
+  notifications and monitor panes. [#916]
+
 ### Fleet Manager
 - A campaign estimates a member's upgrade from the software type of the
   `os` that its device reports, as its flotilla picks the software adapter.
@@ -99,6 +106,8 @@
   `stratoweave.build.device_types_source()` shows. An app that gave a
   device type a `software_type` gives that software type for the `os` of
   its devices instead. [#913]
+- `ncurl cli` shows text output nested by indentation. Pass `--format curly`
+  for the curly-brace format. [#916]
 
 ## [26.11] - 2026-11-30
 
