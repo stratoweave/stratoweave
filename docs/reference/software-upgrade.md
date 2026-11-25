@@ -317,8 +317,10 @@ connects, like NETCONF on 16.8, holds up only the first stage of an upgrade.
   one command adds it again from the image file.
 
 The YANG for these RPCs and oper nodes is a trimmed copy in
-`src/adapters/software_iosxe_yang.act`. The bindings generated from it are in
-`software_iosxe_rpc.act` and `software_iosxe_oper.act`.
+`src/adapters/software_iosxe_yang.act`. The bindings are the derived modules
+`adapters.software_iosxe_rpc` and `adapters.software_iosxe_oper`: a build
+makes them from that YANG and writes their source to
+`out/derived/src/adapters/`.
 
 ## Testing
 

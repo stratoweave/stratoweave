@@ -1,13 +1,9 @@
-GENERATED_ACT := src/device_meta_config.act src/device_oper.act src/ietf_restconf_monitoring.act src/ietf_yang_library.act src/server_yang.act src/adapters/software_iosxe_rpc.act src/adapters/software_iosxe_oper.act src/adapters/platform_iosxr_oper.act src/adapters/platform_srlinux_oper.act src/adapters/platform_sros_oper.act src/adapters/platform_arcos_oper.act src/adapters/iosxe_cli_data.act src/adapters/scp_data.act
-# The YANG that gen_adata compiles. It builds from its own copies in gen_adata/src.
-GEN_YANG := src/swyang.act src/adapters/software_iosxe_yang.act src/adapters/platform_iosxr_yang.act src/adapters/platform_srlinux_yang.act src/adapters/platform_sros_yang.act src/adapters/platform_arcos_yang.act src/adapters/iosxe_cli_yang.act src/adapters/scp_yang.act
-
 .PHONY: build
-build: $(GENERATED_ACT)
+build:
 	acton build $(DEP_OVERRIDES) $(TARGET)
 
 .PHONY: build-ldep
-build-ldep: $(GENERATED_ACT)
+build-ldep:
 	$(MAKE) build DEP_OVERRIDES="--dep yang=../acton-yang --dep http_router=../http-router --dep actmf=../actmf"
 
 .PHONY: build-linux-x86_64
@@ -21,26 +17,6 @@ build-linux-aarch64:
 .PHONY: build-macos-aarch64
 build-macos-aarch64:
 	$(MAKE) build TARGET="--target aarch64-macos"
-
-.PHONY: gen
-gen: $(GENERATED_ACT)
-
-.PHONY: gen-ldep
-gen-ldep: DEP_OVERRIDES=--dep yang=../acton-yang
-gen-ldep: $(GENERATED_ACT)
-	$(MAKE) --always-make gen DEP_OVERRIDES="--dep yang=../acton-yang"
-
-.NOTPARALLEL: $(GENERATED_ACT)
-$(GENERATED_ACT): gen_adata/out/bin/gen_adata $(GEN_YANG)
-	@stale=; for f in gen_adata/out/bin/gen_adata $(GEN_YANG); do [ "$@" -ot "$$f" ] && stale=1; done; \
-	if [ ! -f "$@" ] || [ -n "$$stale" ]; then \
-		gen_adata/out/bin/gen_adata; \
-	fi
-
-gen_adata/out/bin/gen_adata: gen_adata/src/gen_adata.act $(GEN_YANG)
-	mkdir -p gen_adata/src/adapters
-	for f in $(GEN_YANG); do cp -a $$f gen_adata/$$f; done
-	cd gen_adata && acton build $(subst ../,../../,$(DEP_OVERRIDES))
 
 .PHONY: test
 test:

@@ -66,6 +66,13 @@
   where a generator program calls `Layer.from_dir`. `stratoweave.build`
   imports `std.build.derive`, so the library needs an Acton with derived
   modules.
+- The thirteen modules that the library makes from its YANG text, such as
+  `device_oper` and `server_yang`, are derived modules. `Build.act` names
+  them in `derived_modules` with the function `gen_adata.derive_modules`,
+  and `acton build` runs the function when the YANG text that they are made
+  from changes. The modules have no file under `src/` and are not
+  committed: a build writes their source below `out/derived/src/`. `make`
+  runs no generator program, and `make gen` and `make gen-ldep` are removed.
 
 ### Northbound APIs
 - Fixed NETCONF `<get-config>` returning the operational state published by
@@ -1348,6 +1355,8 @@
 ### Compatibility Notes
 - Requires Acton newer than 0.31.0. Regenerate generated code with `make gen`
   after upgrading. [#704] [#714] [#764]
+- Requires an Acton with derived modules. The first build of a project that
+  depends on the library makes the derived modules of the library.
 - An actor body can no longer call a `proc` or wait for another actor's
   reply [acton#3442]. Move such calls into `proc def __startup__()`, like
   `stratoweave.main()` in an application's `main` actor and the system
