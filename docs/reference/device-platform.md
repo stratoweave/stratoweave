@@ -88,8 +88,10 @@ can read, see a normal box and leave it to the default probe.
 ## Choosing the probes for an app
 
 An app sets its list in `<app>/device_types.act`, next to its device types.
-The generated `sysspec.act` passes the list to `SysSpec`. The sysspec
-generator writes the file with this list when the file is missing:
+The derived module `<app>.sysspec` passes the list to `SysSpec`. The
+developer writes `device_types.act`. For a new app,
+`stratoweave.build.device_types_source()` returns a first version of the
+file. Without its comments, that text is:
 
 ```acton
 import stratoweave.device as swdev
@@ -102,8 +104,9 @@ platform_probes: list[swdev.PlatformProbe] = swplat.PROBES
 ```
 
 An app whose `device_types.act` was written before the list existed must add
-the import and the list itself. The generator does not change the file once
-it exists.
+the import and the list itself. Nothing changes the file once it exists: the
+build does not make it, and a generator program that calls `gen_app` writes
+it only when it is missing.
 
 | To | Write |
 | --- | --- |

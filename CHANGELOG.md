@@ -1347,6 +1347,11 @@
   of the guide. [#697] [#699]
 - The guide has a Releases page, which includes this changelog, and a
   Roadmap page. [#800]
+- The guide describes how an application derives the modules of its system
+  specification: the function of a `derived_modules` entry and the entry in
+  `Build.act`, with minisys and fleetmgr as the examples, where it described
+  a generator program and `make gen`. It says how a new application gets its
+  `device_types.act`, from `device_types_source()`.
 
 ### Testing & CI
 - Downstream upgrade PRs run `make gen`, so changes to generated code don't

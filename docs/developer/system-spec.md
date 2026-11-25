@@ -3,21 +3,39 @@
 In a StratoWeave project, the **system specification** defines how many
 layers the system has, their order, and what the schemas is for each layer.
 
-The system specification definition for SORESPO looks as follows:
-```acton title="spec/src/sorespo_gen.act"
-spec = stratoweave.build.SysSpec("sorespo", [cfs_layer, inter_layer, rfs_layer], [
-    stratoweave.build.DeviceType.from_dir(fc, "CiscoIosXr_25_3_1", "yang/CiscoIosXr_25_3_1"),
-    stratoweave.build.DeviceType.from_dir(fc, "JuniperCRPD_24_4R1_9", "yang/JuniperCRPD_24_4R1_9"),
-    stratoweave.build.DeviceType.from_dir(fc, "NokiaSRLinux_25_3_2", "yang/NokiaSRLinux_25_3_2"),
+The system specification is written in Acton, in a function of the project.
+The function makes a `SysSpec` from the layers and the device types,
+compiles it, and returns the source of the Acton modules that are made from
+the system specification. `Build.act` names the function in an entry of its
+table `derived_modules`, and `acton build` calls it to derive those modules.
+The section
+[Deriving the modules of the system](#deriving-the-modules-of-the-system)
+shows the entry and the whole function.
+
+The Acton examples on this page are from minisys and fleetmgr, two systems
+in the StratoWeave repository, and from SORESPO where the text says so. The
+YANG examples are from SORESPO.
+
+The system specification definition for minisys looks as follows, where
+`swbuild` is the module `stratoweave.build`:
+```acton title="minisys/src/spec.act"
+spec = swbuild.SysSpec("mini", [
+    cfs_layer,
+    rfs_layer,
+], [
+    swbuild.DeviceType("ietf", swbuild.yang_files(inputs, "spec/yang/dev-ietf")),
+    snmp_device,
 ])
 ```
 
-The resulting SORESPO system has 4 layers:
+The resulting system has 3 layers:
 
 1. **Layer 0**: customer-facing service intent
-2. **Layer 1**: intermediate service decomposition
-3. **Layer 2**: resource-facing services
-4. **Layer 3**: device configuration
+2. **Layer 1**: resource-facing services
+3. **Layer 2**: device configuration
+
+SORESPO has a third transform layer, for intermediate service decomposition,
+between these two transform layers.
 
 The `#!acton SysSpec` takes 3 arguments:
 
@@ -37,25 +55,18 @@ The `#!acton SysSpec` takes 3 arguments:
 ## Transform layers
 Each layer is an instance of the `#!acton Layer` class.
 
-In SORESPO, the layer definitions look like this:
-```acton title="spec/src/sorespo_gen.act"
-cfs_layer = stratoweave.build.Layer.from_dir(fc, "yang/cfs")
-cfs_layer.models.extend([
-    swyang.stratoweave,
-    swyang.ietf_inet_types,
-    tmf.yang.ietf_yang_tmf_map,
-    tmf.yang.swtmf.replace("TMF640_STORE_TRANSFORM", "sorespo.tmf.Tmf640Store"),
-    tmf.yang.swtmf640
-])
-inter_layer = stratoweave.build.Layer.from_dir(fc, "yang/inter")
-inter_layer.models.extend([swyang.stratoweave, swyang.ietf_inet_types])
-rfs_layer = stratoweave.build.Layer.from_dir(fc, "yang/rfs")
-rfs_layer.models.extend([swyang.stratoweave, swyang.rfs, swyang.ssh,
-                         swyang.ietf_inet_types, swyang.ietf_yang_types])
+In minisys, the layer definitions look like this:
+```acton title="minisys/src/spec.act"
+cfs_layer = swbuild.Layer(swbuild.yang_files(inputs, "spec/yang/cfs"))
+cfs_layer.models.extend([swyang.stratoweave, swyang.ietf_inet_types, swyang.images])
+rfs_layer = swbuild.Layer(swbuild.yang_files(inputs, "spec/yang/rfs"))
+rfs_layer.models.extend([swyang.stratoweave, swyang.rfs, swyang.ssh, swyang.ietf_inet_types, swyang.ietf_yang_types])
 ```
 
 Each of these layers is built from a directory of YANG models, which define
-the schema for that layer. The `models.extend(...)` calls add extra YANG
+the schema for that layer. `yang_files(inputs, dir)` returns the text of each
+`.yang` file that is directly in the directory `dir`, from the input files
+of the entry in `Build.act`. The `models.extend(...)` calls add extra YANG
 modules that are shipped with StratoWeave:
 
 * `swyang.stratoweave` includes the core StratoWeave schema and transform
@@ -76,21 +87,39 @@ modules that are shipped with StratoWeave:
  Add it to the top layer. The
  files themselves go into the image folder (`--software.image-dir`) over
  `/image-file`, where `/image-folder` and `/image-move` keep them in folders.
-* `tmf.yang.ietf_yang_tmf_map` includes the TMF mapping schema, which is used
+
+SORESPO also adds YANG modules of the `tmf` package to its CFS layer. This is
+its call, where `tmf_yang` is the module `tmf.tmf_yang`:
+```acton title="src/spec.act"
+cfs_layer.models.extend([
+    swyang.stratoweave,
+    swyang.ietf_inet_types,
+    swyang.ietf_yang_types,
+    tmf_yang.ietf_yang_tmf_map,
+    tmf_yang.swtmf.replace("TMF640_STORE_TRANSFORM", "sorespo.tmf.Tmf640Store"),
+    tmf_yang.swtmf640
+])
+```
+
+* `tmf_yang.ietf_yang_tmf_map` includes the TMF mapping schema, which is used
  to annotate YANG with TMF Service/Resource mapping instructions.
-* `tmf.yang.swtmf` and `tmf.yang.swtmf640` include the TMF640 store transform
+* `tmf_yang.swtmf` and `tmf_yang.swtmf640` include the TMF640 store transform
  and related schema, which are used to store TMF metadata in the system.
+* `swyang.ietf_yang_types` is in the call because `ietf-l3vpn-svc.yang` of
+ SORESPO imports `ietf-yang-types`.
 
 ## Device layer and device types
 The device layer contains a list of device types that the system can manage.
 
 StratoWeave is designed to support various device types but at present,
 SORESPO only contains NETCONF/YANG-based device types. Each YANG-based device
-type is built from a directory of YANG models.
+type is built from a directory of YANG models, as `DeviceType("ietf",
+yang_files(inputs, "spec/yang/dev-ietf"))` above.
 
-For SNMP devices, `DeviceType.from_mibs(...)` resolves the selected MIB modules,
-translates them to YANG, and keeps the metadata needed to read their OIDs.
-See [SNMP devices](../reference/snmp.md) for the build and subscription API.
+For SNMP devices, `DeviceType.from_mib_texts(...)` resolves the selected MIB
+modules among the texts of MIB files, translates them to YANG, and keeps the
+metadata needed to read their OIDs. See [SNMP devices](../reference/snmp.md)
+for the build and subscription API.
 
 ### Schema transforms
 Router vendors have made great efforts to model their entire devices with YANG,
@@ -109,26 +138,16 @@ Pruning is only one of the schema transforms that can be applied to the device
 schema, but it is arguably the most common. Transforms are listed on the device
 type and applied to the compiled schema tree in the order given.
 
-```acton title="spec/src/sorespo_gen.act"
+This device type of SORESPO has two transforms:
+
+```acton
 import stratoweave.device_schema as swds
 
-spec = stratoweave.build.SysSpec("sorespo", [cfs_layer, inter_layer, rfs_layer], [
-    stratoweave.build.DeviceType.from_dir(fc, "CiscoIosXr_25_3_1", "yang/CiscoIosXr_25_3_1",
-        transforms=[
-            swds.filter_schema(xr_paths),
-        ]),
-    stratoweave.build.DeviceType.from_dir(fc, "JuniperCRPD_24_4R1_9", "yang/JuniperCRPD_24_4R1_9",
-        transforms=[
-            swds.filter_schema(crpd_paths),
-            swds.remove_list_user_order(crpd_order_paths),
-        ]),
-    stratoweave.build.DeviceType.from_dir(fc, "NokiaSRLinux_25_3_2", "yang/NokiaSRLinux_25_3_2",
-        transforms=[
-            swds.filter_schema(srl_paths),
-        ]),
-])
-compiled_spec = spec.compile(broken_leafrefs)
-compiled_spec.gen_app(fc, "../src/")
+crpd = swbuild.DeviceType("JuniperCRPD_24_4R1_9", swbuild.yang_files(inputs, "spec/yang/JuniperCRPD_24_4R1_9"),
+    transforms=[
+        swds.filter_schema(crpd_paths),
+        swds.remove_list_user_order(crpd_order_paths),
+    ])
 ```
 
 The available transforms come from `stratoweave.device_schema`:
@@ -142,9 +161,9 @@ The available transforms come from `stratoweave.device_schema`:
   spurious reordering whenever a transform writes the elements in a different
   order.
 
-In SORESPO, all three device types are pruned this way, each with a list of the
+In SORESPO, all four device types are pruned this way, each with a list of the
 YANG paths to retain.
-```acton title="spec/src/sorespo_gen.act"
+```acton
 # Keep only the XR nodes that sorespo actively uses.
 xr_paths = [
 "/um-hostname-cfg:hostname",
@@ -265,19 +284,165 @@ container netinfra {
 ...
 ```
 
-## Generating the system specification
+## Deriving the modules of the system
 
-Whenever you have modified the system specification definition,
-either by changing the YANG models or the generator logic, execute the
-`make gen` command to re-generate `sysspec.atd`, the layer modules, and device
-types.
-```sh
-make gen
+The Acton modules that are made from the system specification are
+`<app>.sysspec` and the modules below `<app>.layers` and `<app>.devices`.
+They are
+[derived modules](https://acton.guide/compilation/derived_modules.html):
+modules that have no file under `src/`, whose source a function returns
+while the build runs. The table `derived_modules` in `Build.act` has an
+entry with the names of the modules, the function and its input files. This
+is the entry of minisys:
+
+```acton title="minisys/Build.act"
+derived_modules = {
+    {
+        mini.devices.*,
+        mini.layers.*,
+        mini.sysspec
+    }: (
+        function=spec.derive_modules,
+        inputs=["spec/yang/", "spec/mibs/ietf-snmp/IANAifType-MIB", "spec/mibs/ietf-snmp/IF-MIB", "spec/mibs/ietf-snmp/SNMPv2-MIB"]
+    )
+}
 ```
 
-??? info "How system spec generation works"
-    The `gen` Make target first builds the `spec/src/sorespo_gen.act` Acton
-    program, then runs the resulting binary.
-    ```sh
-    cd spec && acton build $(DEP_OVERRIDES) && out/bin/sorespo_gen
-    ```
+* The names to the left of the colon are the modules that the function
+  returns. `mini.sysspec` is one module. `mini.layers.*` and
+  `mini.devices.*` stand for every module below `mini.layers` and
+  `mini.devices`, so a layer or a device type that is added to the system
+  specification needs no change of `Build.act`. The project has no `.act`
+  file under `src/mini/layers/` and `src/mini/devices/`.
+* `function` is the function `derive_modules` in the module `spec` of the
+  project, the file `src/spec.act`.
+* `inputs` lists the input files of the function, as paths from the project
+  root. `spec/yang/` names a directory and stands for the files below it.
+
+`acton build` calls the function of the entry to derive the modules. The
+function gets a description of each input file. It generates the Acton
+source of each module and returns it by module name:
+
+```acton title="minisys/src/spec.act"
+import std.build.derive as derive
+
+import stratoweave.build as swbuild
+import stratoweave.swyang as swyang
+
+
+def derive_modules(inputs: dict[str, derive.InputFile]) -> dict[str, str]:
+    """Generate the source of the derived modules of minisys
+
+    Compiles the system specification of minisys from the YANG files below
+    spec/yang/ and the three MIB files below spec/mibs/ietf-snmp/, and
+    returns the Acton source of each module by module name: mini.sysspec
+    and every module below mini.layers and mini.devices. The layers also
+    get YANG text of the stratoweave library, from constants of
+    stratoweave.swyang.
+
+    acton build calls this function to derive those modules. The entry of
+    derived_modules in Build.act names the function and its input files.
+    inputs holds each input file by its path from the project root.
+    """
+    cfs_layer = swbuild.Layer(swbuild.yang_files(inputs, "spec/yang/cfs"))
+    cfs_layer.models.extend([swyang.stratoweave, swyang.ietf_inet_types, swyang.images])
+    rfs_layer = swbuild.Layer(swbuild.yang_files(inputs, "spec/yang/rfs"))
+    rfs_layer.models.extend([swyang.stratoweave, swyang.rfs, swyang.ssh, swyang.ietf_inet_types, swyang.ietf_yang_types])
+
+    mibs = []
+    for name in ["IANAifType-MIB", "IF-MIB", "SNMPv2-MIB"]:
+        mibs.append(inputs["spec/mibs/ietf-snmp/" + name].read().decode())
+    snmp_device = swbuild.DeviceType.from_mib_texts("ietf_snmp", mibs, ["SNMPv2-MIB", "IF-MIB"])
+
+    spec = swbuild.SysSpec("mini", [
+        cfs_layer,
+        rfs_layer,
+    ], [
+        swbuild.DeviceType("ietf", swbuild.yang_files(inputs, "spec/yang/dev-ietf")),
+        snmp_device,
+    ])
+    return spec.compile().modules()
+```
+
+* `inputs` holds the description of each input file by its path.
+  `inputs[path].read()` returns the content of the file as `bytes`.
+* `yang_files(inputs, dir)` returns the text of each `.yang` file that is
+  directly in `dir`, in the order of the paths. It raises `ValueError` when
+  no such file is among the input files, as for a directory that no input
+  path of the entry names.
+* `compile()` compiles the YANG models of the layers and of the device
+  types. `modules()` returns the source of each module that is made from
+  them, by module name, such as `mini.layers.y_0`.
+
+The function gets no `Env`, so the input files are the only files that it
+can read. It reports an error by raising an exception: the build then stops
+and shows the exception.
+
+A build runs the function when the modules are out of date: when an input
+file is changed, added or removed, when the function or code that it uses
+changes, in the project or in a dependency such as StratoWeave, and when the
+compiler version changes. So there is no command to run after a change of
+the system specification or of a YANG model. Build the project:
+```sh
+make build
+```
+
+The build writes the source of the modules below `out/derived/src/`, for
+example `out/derived/src/mini/layers/y_0.act`. Do not commit these files,
+and do not edit them. They are the place to read the classes that the
+transform code uses.
+[YANG to Acton compilation](../reference/yang-to-acton.md) describes each
+module.
+
+### More than one system
+
+One function can return the modules of several system specifications.
+`fleetmgr/src/spec.act` compiles the system specifications of
+fleetmgr and of its flotilla, and returns the modules of both:
+
+```acton title="fleetmgr/src/spec.act"
+res = fleetmgr.compile().modules()
+for name, source in flotilla.compile().modules().items():
+    res[name] = source
+return res
+```
+
+Its entry names the modules of both system specifications, and one input
+path stands for the YANG files of both:
+
+```acton title="fleetmgr/Build.act"
+{
+    fleetmgr.devices.*,
+    fleetmgr.layers.*,
+    fleetmgr.sysspec,
+    flotilla.devices.*,
+    flotilla.layers.*,
+    flotilla.sysspec
+}: (
+    function=spec.derive_modules,
+    inputs=["spec/yang/"]
+)
+```
+
+### The device types module
+
+The derived module `<app>.sysspec` imports the module `<app>.device_types`.
+That module is not derived: it is the file `src/<app>/device_types.act`,
+which the developer writes. It registers device types that other packages
+supply, and it chooses the platform probes of the app. A build stops when
+the file is missing. For a new application, write the file with the text
+that `stratoweave.build.device_types_source()` returns, which
+[Device platform](../reference/device-platform.md#choosing-the-probes-for-an-app)
+shows.
+
+### Generator programs
+
+An application can also make the modules of its system specification with a
+generator program, a program in a project of its own below `spec/`. The
+program reads the YANG files through a `FileCap`, with
+`Layer.from_dir(fc, dir)` and `DeviceType.from_dir(fc, name, dir)`, and
+`gen_app(fc, "../src/")` of the compiled system specification writes the
+modules as files under `src/`, where they are committed. The developer runs
+the program after each change of the system specification, usually with
+`make gen`. `stratoweave.build` keeps these functions for the applications
+that have such a program. A new application derives these modules.

@@ -9,27 +9,33 @@ be created for it.
 ## Build-time: device adapters come from the system spec
 
 Each supported vendor OS version is declared as a separate device type in the
-system specification. Every `DeviceType.from_dir(...)` call loads one specific
-directory of YANG modules, and the generated application builds a typed device
-adapter for that exact module set.
+system specification. Every `DeviceType` is made from one specific directory
+of YANG modules, and the generated application builds a typed device adapter
+for that exact module set. The function that makes the system specification
+lists the device types, where `swbuild` is the module `stratoweave.build` and
+`yang_files` returns the YANG modules of a directory from the input files of
+the function:
 
-```acton title="spec/src/sorespo_gen.act"
-spec = stratoweave.build.SysSpec("sorespo", [
+```acton
+spec = swbuild.SysSpec("sorespo", [
 		cfs_layer,
 		rfs_layer,
 ], [
-		stratoweave.build.DeviceType.from_dir(fc, "CiscoIosXr_25_3_1", "yang/CiscoIosXr_25_3_1"),
-		stratoweave.build.DeviceType.from_dir(fc, "CiscoIosXr_25_4_1", "yang/CiscoIosXr_25_4_1"),
-		stratoweave.build.DeviceType.from_dir(fc, "JuniperCRPD_24_4R1_9", "yang/JuniperCRPD_24_4R1_9"),
+		swbuild.DeviceType("CiscoIosXr_25_3_1", swbuild.yang_files(inputs, "spec/yang/CiscoIosXr_25_3_1")),
+		swbuild.DeviceType("CiscoIosXr_25_4_1", swbuild.yang_files(inputs, "spec/yang/CiscoIosXr_25_4_1")),
+		swbuild.DeviceType("JuniperCRPD_24_4R1_9", swbuild.yang_files(inputs, "spec/yang/JuniperCRPD_24_4R1_9")),
 ])
 
-spec.gen_app(fc, "../src/")
+return spec.compile().modules()
 ```
 
 When a vendor ships a new release with a different set of YANG modules or
-revisions, add a new directory and a new `DeviceType.from_dir(...)` entry, and
-rebuild the application. At runtime, the value written into `device.type` must
-match one of these device type names exactly.
+revisions, add a new directory and a new `DeviceType` to the list, and
+rebuild the application. The build makes the modules of the new device type:
+see
+[System specification](../developer/system-spec.md#deriving-the-modules-of-the-system).
+At runtime, the value written into `device.type` must match one of these
+device type names exactly.
 
 ## Operations-time: device entries are part of intent
 

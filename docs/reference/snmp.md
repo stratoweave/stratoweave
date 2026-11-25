@@ -1,6 +1,6 @@
 # SNMP devices
 
-An SNMP device type starts with its MIB modules. The system generator uses
+An SNMP device type starts with its MIB modules. `stratoweave.build` uses
 [actsnmp](https://github.com/stratoweave/actsnmp) to resolve the MIBs and translate
 them to YANG using [RFC 6643](https://www.rfc-editor.org/rfc/rfc6643.html). ActYang
 then generates the same operational data classes and subscription paths used

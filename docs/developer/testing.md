@@ -109,9 +109,9 @@ only be visible after the whole system has processed the input.
 ## Recommended workflow
 
 1. Update the YANG spec or transform implementation.
-2. Run `make gen` if the change touched `spec/yang`, generated layers, or the
-   system layout.
-3. Add or update the closest `_test_*` case.
-4. Run `make test`.
-5. If a snapshot changed intentionally, inspect `snapshots/output/...` versus
+2. Add or update the closest `_test_*` case.
+3. Run `make test`. When the change touched `spec/yang` or the system
+   layout, the build of the tests runs the function of the entry and makes
+   the derived modules again.
+4. If a snapshot changed intentionally, inspect `snapshots/output/...` versus
    `snapshots/expected/...`, then accept it with `acton test --accept`.
