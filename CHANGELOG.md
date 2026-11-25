@@ -129,6 +129,10 @@
   adapter uses `credentials/password` as the community. Mini has an example
   `ietf_snmp` device type with SNMPv2-MIB and IF-MIB. See the SNMP devices
   reference. [#701]
+- `DeviceType.from_mib_texts` in `stratoweave.build` makes an SNMP device
+  type from the text of MIB files, for code that has the content of the
+  files and no `FileCap`. It looks up the modules and what they import among
+  the texts. `from_mibs` reads a search path as before.
 - Device and software adapters get the `Env` instead of a `TCPConnectCap`, so
   they can use other transports, like UDP for SNMP, or start subprocesses.
   [#702]
