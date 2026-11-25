@@ -29,15 +29,21 @@ There is no range expansion. A flotilla assigned 500 devices receives 500
 complete `/device` entries, including addresses, credentials, SSH options, policy,
 mock and debug settings, feature flags, and software intent.
 
-## Build and regenerate
+## Build
 
-    just gen
     just build
 
-Set `ACTON=/path/to/acton` when the compiler is not on `PATH`. Regeneration
-produces both generated system-spec packages from `spec/`; the build produces
-both binaries. `just build` builds them with `--release`, optimized for
-execution speed and without debug symbols.
+Set `ACTON=/path/to/acton` when the compiler is not on `PATH`. The build
+produces both binaries. `just build` builds them with `--release`, optimized
+for execution speed and without debug symbols.
+
+The modules of both system specifications, such as `fleetmgr.sysspec` and
+`flotilla.layers.y_0`, are derived modules. The entry in `derived_modules`
+of `Build.act` names them, with the function `spec.derive_modules` of
+`src/spec.act` and the YANG files below `spec/yang/` as its input files. A
+build runs the function when a YANG file is changed, added or removed, and
+writes the source of the modules below `out/derived/src/`. The modules have
+no file under `src/` and are not committed.
 
 ## Ten-flotilla subprocess demo
 

@@ -163,10 +163,10 @@ A probe reads through the device's schema: the one fetched from the device
 when runtime schema fetch is on, else the one the device type bundles. A
 bundled schema must have the nodes that the probe reads. A probe ships its
 pruned YANG next to its code, and the device type for that OS adds it, as
-`fleetmgr/spec/src/gen.act` does for IOS XE:
+`fleetmgr/src/spec.act` does for IOS XE:
 
 ```acton
-iosxe = swbuild.DeviceType.from_dir(fc, "iosxe", "yang/dev-iosxe")
+iosxe = swbuild.DeviceType("iosxe", swbuild.yang_files(inputs, "spec/yang/dev-iosxe"))
 iosxe.models.extend(swxe_yang.models)
 ```
 

@@ -1141,6 +1141,14 @@
   that fetch their image. The top gives its flotillas the image folder of
   its command line. The lab CEs take SCP, and `just SCP=1 add-devices`
   onboards them with the SCP adapter.
+- The modules of the system specifications of fleetmgr and flotilla, such as
+  `fleetmgr.sysspec` and `flotilla.layers.y_0`, are derived modules. The
+  entry in `derived_modules` of `fleetmgr/Build.act` names them, with the
+  function `spec.derive_modules` of `fleetmgr/src/spec.act` and the YANG
+  files below `spec/yang/` as its input files. A build runs the function when
+  a YANG file is changed, added or removed. The 33 modules have no file under
+  `src/` and are not committed. The generator program of `fleetmgr/spec`,
+  `just gen` and the CI steps that ran it and compared its output are removed.
 
 ### Dependencies
 
