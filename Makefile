@@ -29,7 +29,6 @@ test-ldep:
 .PHONY: pkg-upgrade
 pkg-upgrade:
 	acton pkg upgrade
-	cd gen_adata && acton pkg upgrade
 	cd minisys && acton pkg upgrade
 	cd minisys/gen && acton pkg upgrade
 
