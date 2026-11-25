@@ -59,6 +59,13 @@
   the layer below under a source name taken from its (actor wrapper) object
   address on the heap, which obviously does not work across restarts. The
   source name is now a hash of the transform's path. [#857]
+- `yang_files(inputs, dir)` in `stratoweave.build` gives the text of each
+  `.yang` file directly in a directory, from the input files of a
+  `derived_modules` entry. The function of the entry makes a layer or a
+  device type from it, as in `Layer(yang_files(inputs, "spec/yang/cfs"))`,
+  where a generator program calls `Layer.from_dir`. `stratoweave.build`
+  imports `std.build.derive`, so the library needs an Acton with derived
+  modules.
 
 ### Northbound APIs
 - Fixed NETCONF `<get-config>` returning the operational state published by
