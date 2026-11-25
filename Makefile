@@ -30,28 +30,22 @@ test-ldep:
 pkg-upgrade:
 	acton pkg upgrade
 	cd minisys && acton pkg upgrade
-	cd minisys/gen && acton pkg upgrade
 
 .PHONY: check-dep-consistency
 check-dep-consistency:
 	@python3 scripts/check_dep_consistency.py
 
 .PHONY: test-mini
-test-mini: check-mini-is-up-to-date
+test-mini:
 	cd minisys && acton test
 	bash minisys/test/test_persistence_restart.sh
 	bash minisys/test/test_image_upload.sh
 
 .PHONY: test-mini-ldep
-test-mini-ldep: check-mini-is-up-to-date
+test-mini-ldep:
 	cd minisys && acton test --dep yang=../../acton-yang --dep http_router=../../http-router --dep actmf=../../actmf
 	ACTON_BUILD_ARGS="--dep yang=../acton-yang --dep http_router=../http-router --dep actmf=../actmf" bash minisys/test/test_persistence_restart.sh
 	ACTON_BUILD_ARGS="--dep yang=../acton-yang --dep http_router=../http-router --dep actmf=../actmf" bash minisys/test/test_image_upload.sh
-
-.PHONY: check-mini-is-up-to-date
-check-mini-is-up-to-date:
-	$(MAKE) gen-mini
-	git diff --exit-code
 
 .PHONY: build-mini
 build-mini:
@@ -60,11 +54,3 @@ build-mini:
 .PHONY: build-mini-ldep
 build-mini-ldep:
 	cd minisys && acton build --dep yang=../../acton-yang --dep http_router=../../http-router --dep actmf=../../actmf
-
-.PHONY: gen-mini
-gen-mini:
-	cd minisys/gen && acton build && out/bin/gen
-
-.PHONY: gen-mini-ldep
-gen-mini-ldep:
-	cd minisys/gen && acton build --dep yang=../../../acton-yang --dep http_router=../../../http-router --dep actmf=../../../actmf && out/bin/gen

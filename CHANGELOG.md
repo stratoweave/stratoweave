@@ -73,6 +73,15 @@
   from changes. The modules have no file under `src/` and are not
   committed: a build writes their source below `out/derived/src/`. `make`
   runs no generator program, and `make gen` and `make gen-ldep` are removed.
+- The modules of the system specification of mini, such as `mini.sysspec`
+  and `mini.devices.ietf_snmp`, are derived modules. The entry in
+  `derived_modules` of `minisys/Build.act` names them, with the function
+  `spec.derive_modules` of `minisys/src/spec.act`, and with the YANG files
+  below `gen/yang/` and the three MIB files below `gen/mibs/ietf-snmp/` as
+  its input files. The 23 modules have no file under `src/` and are not
+  committed. The generator program of `minisys/gen`, `minisys/Justfile`, and
+  the Makefile targets `gen-mini`, `gen-mini-ldep` and
+  `check-mini-is-up-to-date` are removed.
 
 ### Northbound APIs
 - Fixed NETCONF `<get-config>` returning the operational state published by
