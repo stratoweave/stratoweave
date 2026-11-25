@@ -93,12 +93,40 @@ class CompiledSysSpec(object):
         self.dev_types = {dev_type.name: dev_type for dev_type in device_types}
 
     def gen_app(self, fc: file.FileCap, output_dir: str):
+        """Write the generated modules of the app under output_dir
+
+        A module is written when its file is missing or holds other source.
+        device_types.act is written only when it is missing, since it is
+        edited by hand afterwards.
+        """
         fs = file.FS(fc)
         fs.mkdir(output_dir)
         fs.mkdir(file.join_path([output_dir, self.name]))
         fs.mkdir(file.join_path([output_dir, self.name, "layers"]))
         await async fs.mkdir(file.join_path([output_dir, self.name, "devices"]))
 
+        for modname, source in self.modules().items():
+            if _maybe_write_file(fc, output_dir + "/" + "/".join(modname.split(".")) + ".act", source):
+                print("+ {modname} changed")
+            else:
+                print("+ {modname} unchanged")
+        if _write_file_if_missing(fc, "{output_dir}/{self.name}/device_types.act", device_types_source()):
+            print("+ App device_types.act created")
+        else:
+            print("+ App device_types.act exists")
+
+    def modules(self) -> dict[str, str]:
+        """Generate the source of the modules of the app
+
+        Generates the Acton source of each module that is made from the
+        system specification and returns it by module name: {name}.sysspec
+        and every module below {name}.layers and {name}.devices. The names
+        are as an import statement writes them, for example
+        fleetmgr.layers.y_0. The module {name}.device_types, which sysspec
+        imports, is not among them: it is written by hand, and
+        device_types_source gives a first version of it.
+        """
+        res = {}
         syssrc = "# WARNING WARNING WARNING WARNING WARNING\n"
         syssrc += "# DO NOT MODIFY THIS FILE!! This file is generated!\n"
         syssrc += "# WARNING WARNING WARNING WARNING WARNING\n\n"
@@ -119,7 +147,6 @@ class CompiledSysSpec(object):
             print("Generating layer {idx}")
             layer_name = layer.name
             lname = layer_name if layer_name is not None else str(idx)
-            y_name = "{output_dir}/{self.name}/layers/y_{lname}.act"
             modname = "{self.name}.layers.y_{lname}"
             oper_modname = "{self.name}.layers.y_{lname}_oper"
 
@@ -128,11 +155,7 @@ class CompiledSysSpec(object):
             # below). Emit the oper view first and run ttt_gen before any
             # config-only print, so ttt_gen can detect config-false oper state
             # per-transform.
-            oper_name = "{output_dir}/{self.name}/layers/y_{lname}_oper.act"
-            if _maybe_write_file(fc, oper_name, layer.print(loose=True, gen_json=False, include_state=True, exclude_ext=_SW_EXCLUDE_EXT, include_subs=True)):
-                print("+ Layer {idx} oper adata changed")
-            else:
-                print("+ Layer {idx} oper adata unchanged")
+            res[oper_modname] = layer.print(loose=True, gen_json=False, include_state=True, exclude_ext=_SW_EXCLUDE_EXT, include_subs=True)
 
             syssrc += "import {self.name}.layers.t_{idx} as t_{idx}\n"
             syssrc += "import {self.name}.layers.y_{idx} as y_{idx}\n"
@@ -146,22 +169,9 @@ class CompiledSysSpec(object):
 
             tttl = ttt_gen.ttt_prsrc(layer.root, modname, out_layer_modname, oper_modname)
 
-            if _maybe_write_file(fc, y_name, layer.print(exclude_ext=_SW_EXCLUDE_EXT)):
-                print("+ Layer {idx} adata changed")
-            else:
-                print("+ Layer {idx} adata unchanged")
-
-            base_name = "{output_dir}/{self.name}/layers/base_{idx}.act"
-            if _maybe_write_file(fc, base_name, tttl.base):
-                print("+ Layer {idx} base changed")
-            else:
-                print("+ Layer {idx} base unchanged")
-
-            t_name = "{output_dir}/{self.name}/layers/t_{idx}.act"
-            if _maybe_write_file(fc, t_name, tttl.ttt):
-                print("+ Layer {idx} TTT(?) changed")
-            else:
-                print("+ Layer {idx} TTT(?) unchanged")
+            res[modname] = layer.print(exclude_ext=_SW_EXCLUDE_EXT)
+            res["{self.name}.layers.base_{idx}"] = tttl.base
+            res["{self.name}.layers.t_{idx}"] = tttl.ttt
 
             lowerlayer = "layer{idx+1}" if idx < len(self.layers) - 1 else "None"
             constructor = "Layer" if tttl.is_com else "layer"
@@ -182,11 +192,7 @@ class CompiledSysSpec(object):
             syssrc_src_yang_for_layer += "    if layer == {idx}:\n"
             syssrc_src_yang_for_layer += "        return y_{idx}.src_yang()\n"
 
-            loose_name = "{output_dir}/{self.name}/layers/y_{idx}_loose.act"
-            if _maybe_write_file(fc, loose_name, layer.print(loose=True, exclude_ext=_SW_EXCLUDE_EXT)):
-                print("+ Layer {idx} loose adata changed")
-            else:
-                print("+ Layer {idx} loose adata unchanged")
+            res["{self.name}.layers.y_{idx}_loose"] = layer.print(loose=True, exclude_ext=_SW_EXCLUDE_EXT)
 
         syssrc_getlayers += "    return layer0\n"
         syssrc_schema_for_layer += "    raise ValueError('Invalid layer: {{layer}}')"
@@ -194,17 +200,6 @@ class CompiledSysSpec(object):
         syssrc_src_yang_for_layer += "    raise ValueError('Invalid layer: {{layer}}')"
 
         syssrc_devtypes = ""
-        device_typesrc = "# This file is generated only when missing.\n"
-        device_typesrc += "# Edit it to register package-provided device types for this app and to\n"
-        device_typesrc += "# choose its platform probes.\n\n"
-        device_typesrc += "import stratoweave.device as swdev\n"
-        device_typesrc += "import stratoweave.platform_probes as swplat\n"
-        device_typesrc += "\n\n"
-        device_typesrc += "device_types: dict[str, swdev.DeviceType] = {{}}\n"
-        device_typesrc += "\n"
-        device_typesrc += "# DeviceMgr runs the first probe that applies to a device, so put your own\n"
-        device_typesrc += "# probes first: [my_probe] + swplat.PROBES\n"
-        device_typesrc += "platform_probes: list[swdev.PlatformProbe] = swplat.PROBES\n"
         if any([len(dt.transforms) > 0 for dt in self.dev_types.values()]):
             syssrc += "import stratoweave.device_schema as swds\n"
         for dev_type in self.dev_types.values():
@@ -214,23 +209,12 @@ class CompiledSysSpec(object):
             # config-false nodes. Emit the oper view first so the subsequent
             # config-only module does not remove state nodes before the oper
             # module is rendered.
-            oper_name = "{output_dir}/{self.name}/devices/{dev_type.name}_oper.act"
-            if _maybe_write_file(fc, oper_name, dev_type.print(loose=True, gen_json=False, include_state=True, include_subs=True)):
-                print("+ Device type {dev_type.name} oper changed")
-            else:
-                print("+ Device type {dev_type.name} oper unchanged")
+            res["{modname}_oper"] = dev_type.print(loose=True, gen_json=False, include_state=True, include_subs=True)
 
             # Use split mode with a separate SRC_DNODE module for the device layer.
             # TODO: device mode
-            name = "{output_dir}/{self.name}/devices/{dev_type.name}.act"
-            schema_name = "{output_dir}/{self.name}/devices/{dev_type.name}_schema.act"
-            config_main = dev_type.print(loose=True, gen_json=False, schema_module="{modname}_schema")
-            config_schema = dev_type.print_schema()
-            if _maybe_write_file(fc, name, config_main):
-                print("+ Device type {dev_type.name} adata changed")
-            else:
-                print("+ Device type {dev_type.name} adata unchanged")
-            _maybe_write_file(fc, schema_name, config_schema)
+            res[modname] = dev_type.print(loose=True, gen_json=False, schema_module="{modname}_schema")
+            res["{modname}_schema"] = dev_type.print_schema()
 
             dev_alias = "dev_{dev_type.name}"
             dev_oper_alias = "dev_{dev_type.name}_oper"
@@ -244,7 +228,7 @@ class CompiledSysSpec(object):
                 mib_source += "METADATA = mmeta.bundle_from_json({repr(dev_type.snmp_metadata)})\n\n\n"
                 mib_source += "def adapter(dev, schema, dmc, registry, log_handler, env):\n"
                 mib_source += "    return swsa.SnmpAdapter(dev, schema, dmc, registry, log_handler, env, METADATA)\n"
-                _maybe_write_file(fc, "{output_dir}/{self.name}/devices/{dev_type.name}_mib.act", mib_source)
+                res["{modname}_mib"] = mib_source
                 syssrc += "import {modname}_mib as {dev_alias}_mib\n"
                 adapter_type = "{dev_alias}_mib.adapter"
             syssrc_devtypes += """    "{dev_type.name}": swdev.DeviceType(name="{dev_type.name}",
@@ -270,14 +254,23 @@ class CompiledSysSpec(object):
         syssrc += ")"
         syssrc += "\n\nSYSSPEC = swapp.SysSpec(device_types, get_layers, schema_for_layer, oper_schema_for_layer, src_yang_for_layer,\n"
         syssrc += "                        sw_device_types.platform_probes)\n"
-        if _write_file_if_missing(fc, "{output_dir}/{self.name}/device_types.act", device_typesrc):
-            print("+ App device_types.act created")
-        else:
-            print("+ App device_types.act exists")
-        if _maybe_write_file(fc, "{output_dir}/{self.name}/sysspec.act", syssrc):
-            print("+ App sysspec.act changed")
-        else:
-            print("+ App sysspec.act unchanged")
+        res["{self.name}.sysspec"] = syssrc
+        return res
+
+def device_types_source() -> str:
+    """A first version of the device_types module of an app, which is edited by hand afterwards"""
+    src = "# This file is generated only when missing.\n"
+    src += "# Edit it to register package-provided device types for this app and to\n"
+    src += "# choose its platform probes.\n\n"
+    src += "import stratoweave.device as swdev\n"
+    src += "import stratoweave.platform_probes as swplat\n"
+    src += "\n\n"
+    src += "device_types: dict[str, swdev.DeviceType] = {{}}\n"
+    src += "\n"
+    src += "# DeviceMgr runs the first probe that applies to a device, so put your own\n"
+    src += "# probes first: [my_probe] + swplat.PROBES\n"
+    src += "platform_probes: list[swdev.PlatformProbe] = swplat.PROBES\n"
+    return src
 
 class SchemaTransformChain:
     """SchemaTransform chain to be applied to a YANG module
