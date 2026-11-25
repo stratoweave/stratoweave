@@ -434,15 +434,3 @@ the file is missing. For a new application, write the file with the text
 that `stratoweave.build.device_types_source()` returns, which
 [Device platform](../reference/device-platform.md#choosing-the-probes-for-an-app)
 shows.
-
-### Generator programs
-
-An application can also make the modules of its system specification with a
-generator program, a program in a project of its own below `spec/`. The
-program reads the YANG files through a `FileCap`, with
-`Layer.from_dir(fc, dir)` and `DeviceType.from_dir(fc, name, dir)`, and
-`gen_app(fc, "../src/")` of the compiled system specification writes the
-modules as files under `src/`, where they are committed. The developer runs
-the program after each change of the system specification, usually with
-`make gen`. `stratoweave.build` keeps these functions for the applications
-that have such a program. A new application derives these modules.

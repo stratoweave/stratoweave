@@ -1,4 +1,3 @@
-import file
 import std.build.derive as derive
 import std.re
 import time
@@ -15,46 +14,11 @@ from device_schema import SchemaTreeTransform
 _SW_NS = "http://stratoweave.org/yang/stratoweave"
 _SW_EXCLUDE_EXT = [("dynstate", _SW_NS), ("memory", _SW_NS)]
 
-def _maybe_write_file(fc: file.FileCap, name: str, content: str) -> bool:
-    """Write new content to a file if the content is different from existing content"""
-    rfc = file.ReadFileCap(fc)
-    wfc = file.WriteFileCap(fc)
-    old_content = ""
-    try:
-        rf = file.ReadFile(rfc, name)
-        old_content = rf.read().decode()
-    except FileNotFoundError:
-        pass
-    if old_content != content:
-        wf = file.WriteFile(wfc, name)
-        await async wf.write(content.encode())
-        await async wf.close()
-        return True
-    return False
-
-def _write_file_if_missing(fc: file.FileCap, name: str, content: str) -> bool:
-    """Write content only when the file does not already exist."""
-    rfc = file.ReadFileCap(fc)
-    wfc = file.WriteFileCap(fc)
-    try:
-        rf = file.ReadFile(rfc, name)
-        rf.read()
-        return False
-    except FileNotFoundError:
-        pass
-    wf = file.WriteFile(wfc, name)
-    await async wf.write(content.encode())
-    await async wf.close()
-    return True
-
 class SysSpec(object):
     def __init__(self, name: str, layers: list[Layer], device_types: list[DeviceType]):
         self.name = name
         self.layers = layers
         self.device_types = device_types
-
-    def gen_app(self, fc: file.FileCap, output_dir: str, allow_failure: ?list[str]=None):
-        return self.compile(allow_failure).gen_app(fc, output_dir)
 
     def compile(self, allow_failure: ?list[str]=None):
         num_layers = len(self.layers)
@@ -92,29 +56,6 @@ class CompiledSysSpec(object):
         device_layer = yang.compile_with_sources([swyang.stratoweave, swyang.device])
         self.layers = layers + [CompiledLayer(device_layer.root, device_layer.sources)]
         self.dev_types = {dev_type.name: dev_type for dev_type in device_types}
-
-    def gen_app(self, fc: file.FileCap, output_dir: str):
-        """Write the generated modules of the app under output_dir
-
-        A module is written when its file is missing or holds other source.
-        device_types.act is written only when it is missing, since it is
-        edited by hand afterwards.
-        """
-        fs = file.FS(fc)
-        fs.mkdir(output_dir)
-        fs.mkdir(file.join_path([output_dir, self.name]))
-        fs.mkdir(file.join_path([output_dir, self.name, "layers"]))
-        await async fs.mkdir(file.join_path([output_dir, self.name, "devices"]))
-
-        for modname, source in self.modules().items():
-            if _maybe_write_file(fc, output_dir + "/" + "/".join(modname.split(".")) + ".act", source):
-                print("+ {modname} changed")
-            else:
-                print("+ {modname} unchanged")
-        if _write_file_if_missing(fc, "{output_dir}/{self.name}/device_types.act", device_types_source()):
-            print("+ App device_types.act created")
-        else:
-            print("+ App device_types.act exists")
 
     def modules(self) -> dict[str, str]:
         """Generate the source of the modules of the app
@@ -260,9 +201,9 @@ class CompiledSysSpec(object):
 
 def device_types_source() -> str:
     """A first version of the device_types module of an app, which is edited by hand afterwards"""
-    src = "# This file is generated only when missing.\n"
-    src += "# Edit it to register package-provided device types for this app and to\n"
-    src += "# choose its platform probes.\n\n"
+    src = "# This module is written by hand. The derived module sysspec of this app\n"
+    src += "# imports it. Edit it to register package-provided device types for this\n"
+    src += "# app and to choose its platform probes.\n\n"
     src += "import stratoweave.device as swdev\n"
     src += "import stratoweave.platform_probes as swplat\n"
     src += "\n\n"
@@ -281,9 +222,10 @@ class SchemaTransformChain:
     better design for SysSpec using a build graph.
 
     The module_pattern attribute is a regex pattern that may match multiple
-    modules. The input module names must end in .yang.orig and be placed in the
-    search directory. After transforming the outputs are saved in a module
-    without the .orig suffix.
+    modules. matches says whether the pattern matches a name, for example
+    the name of a YANG file. apply takes the text of a YANG module and
+    returns the transformed text. The function of a derived_modules entry
+    applies a chain to the text of an input file with these two.
     """
     def __init__(self, module_pattern: str, transforms: list[SchemaTransform]):
         self.module_pattern = module_pattern
@@ -352,23 +294,6 @@ class Layer(object):
         self.models = models
         self.name = name
 
-    @staticmethod
-    def from_dir(fc: file.FileCap, dir: str, name: ?str=None) -> Layer:
-        """Create a Layer from YANG models in a directory
-
-        This method simply loads all .yang files from the specified directory
-        to create a Layer.
-        """
-        rfc = file.ReadFileCap(fc)
-        fs = file.FS(fc)
-        file_names = [f for f in fs.listdir(dir) if f.endswith(".yang")]
-        lname = name if name is not None else dir
-        print("Loading layer {lname}: {len(file_names)} YANG models from {dir}...", end='', flush=True)
-        sw = time.Stopwatch()
-        models = [file.ReadFile(rfc, "{dir}/{f}").read().decode() for f in file_names]
-        print(" {sw.elapsed().to_float():.3f}s")
-        return Layer(models, name)
-
 class CompiledLayerBase(object):
     root: yschema.DRoot
     src: list[yschema.YangSource]
@@ -405,59 +330,13 @@ class CompiledDeviceType(CompiledLayerBase):
         self.transforms = transforms
         self.snmp_metadata = snmp_metadata
 
-def apply_schema_transforms_to_dir(fc: file.FileCap, dir: str, transforms: list[SchemaTransformChain]=[]) -> None:
-    """Apply schema transformations to YANG files in a directory.
-
-    This function processes files in the specified directory using the provided
-    transform chains. Files that match a transform chain's pattern will be
-    processed and the transformed output will be written back to the same
-    directory without the .orig suffix.
-    """
-    rfc = file.ReadFileCap(fc)
-    wfc = file.WriteFileCap(fc)
-    fs = file.FS(fc)
-
-    for in_name in fs.listdir(dir):
-        yang_text = None
-        for tc in transforms:
-            if not tc.matches(in_name):
-                continue
-            if yang_text is None:
-                rf = file.ReadFile(rfc, file.join_path([dir, in_name]))
-                yang_text = rf.read().decode()
-            if yang_text is not None:
-                for t in tc.transforms:
-                    print("Applying transform {t.name} to {in_name}")
-                    yang_text = t.apply(yang_text)
-        if yang_text is not None:
-            # Remove the .orig suffix
-            out_name = in_name[:-5]
-            print("Writing {out_name}")
-            wf = file.WriteFile(wfc, file.join_path([dir, out_name]))
-            await async wf.write(yang_text.encode())
-
 class DeviceType(object):
     def __init__(self, name: str, models: list[str], transforms: list[SchemaTreeTransform]=[], snmp_metadata: ?str=None):
-        """A device type from YANG models. from_mibs and from_mib_texts also set snmp_metadata, which selects the SNMP adapter."""
+        """A device type from YANG models. from_mib_texts also sets snmp_metadata, which selects the SNMP adapter."""
         self.name = name
         self.models = models
         self.transforms = transforms
         self.snmp_metadata = snmp_metadata
-
-    @staticmethod
-    proc def from_mibs(fc: file.FileCap, name: str, dirs: list[str], modules: list[str], yang_dir: ?str=None, transforms: list[SchemaTreeTransform]=[]) -> DeviceType:
-        """Build an SNMP device from MIB modules, their imports, and wire metadata.
-
-        Optional yang_dir records the translated YANG for inspection. The same
-        in-memory translation supplies both the Acton schema and SNMP metadata.
-        """
-        translation = snmp_build.from_dirs(fc, dirs, modules)
-        if yang_dir is not None:
-            fs = file.FS(fc)
-            await async fs.mkdir(yang_dir)
-            for modname, text in translation.models.items():
-                _maybe_write_file(fc, file.join_path([yang_dir, modname + ".yang"]), text)
-        return DeviceType(name, list(translation.models.values()), transforms, translation.metadata)
 
     @staticmethod
     def from_mib_texts(name: str, texts: list[str], modules: list[str], transforms: list[SchemaTreeTransform]=[]) -> DeviceType:
@@ -469,19 +348,3 @@ class DeviceType(object):
         """
         translation = snmp_build.from_texts(texts, modules)
         return DeviceType(name, list(translation.models.values()), transforms, translation.metadata)
-
-    @staticmethod
-    def from_dir(fc: file.FileCap, name: str, dir: str, transforms: list[SchemaTreeTransform]=[]) -> DeviceType:
-        """Create a DeviceType DTO from YANG models in a directory
-
-        This method simply loads all .yang files from the specified directory
-        to create a DeviceType.
-        """
-        rfc = file.ReadFileCap(fc)
-        fs = file.FS(fc)
-        file_names = [f for f in fs.listdir(dir) if f.endswith(".yang")]
-        print("Loading device type {name}: {len(file_names)} YANG models from {dir}...", end='', flush=True)
-        sw = time.Stopwatch()
-        models = [file.ReadFile(rfc, "{dir}/{f}").read().decode() for f in file_names]
-        print(" {sw.elapsed().to_float():.3f}s")
-        return DeviceType(name, models, transforms)

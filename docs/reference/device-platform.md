@@ -104,9 +104,8 @@ platform_probes: list[swdev.PlatformProbe] = swplat.PROBES
 ```
 
 An app whose `device_types.act` was written before the list existed must add
-the import and the list itself. Nothing changes the file once it exists: the
-build does not make it, and a generator program that calls `gen_app` writes
-it only when it is missing.
+the import and the list itself: the build does not make the file and does
+not change it.
 
 | To | Write |
 | --- | --- |

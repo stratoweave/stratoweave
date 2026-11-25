@@ -47,11 +47,6 @@ inspect the translated YANG, read the `SRC_YANG_` strings in the source of
 the derived module `ietf_snmp_oper`,
 `minisys/out/derived/src/mini/devices/ietf_snmp_oper.act`.
 
-A generator program, which has a `FileCap`, calls
-`DeviceType.from_mibs(fc, name, dirs, modules)` instead. Its directory list
-is the MIB import search path, and with `yang_dir="out/snmp-yang"` it writes
-the translated YANG there.
-
 Alongside the modules `ietf_snmp`, `ietf_snmp_schema` and `ietf_snmp_oper`,
 the device type gets the module `ietf_snmp_mib`. It holds the MIB metadata
 that the adapter reads by: object OIDs, table index encodings, textual

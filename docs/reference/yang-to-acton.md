@@ -22,11 +22,6 @@ their source should not be edited by hand.
 [System specification](../developer/system-spec.md#deriving-the-modules-of-the-system)
 shows the entry and the function.
 
-A project with a generator program makes the same modules with
-`gen_app(...)`, which writes them as files below the project's source
-package, where they are committed. Such a project runs its program after
-each of these changes, usually with `make gen`.
-
 ## Transform layer modules
 
 Each transform layer produces five modules below `<project>.layers`. The
@@ -95,5 +90,4 @@ project writes the file with the text that
 `stratoweave.build.device_types_source()` returns, an empty registry and the
 platform probes of StratoWeave.
 [Device platform](device-platform.md#choosing-the-probes-for-an-app) shows
-the text. In a project with a generator program, `gen_app(...)` writes this
-first version when the file is missing.
+the text.
