@@ -1816,3 +1816,79 @@ actor RestoreRunsBoundedAcrossTheTreeActor(t: testing.EnvT, fs, db_path, expecte
             restored1.load_from_db(after_restore)
 
         restored.edit_config(expected, after_initial_commit)
+
+
+KEPT_DYNSTATE = gdata.Leaf("kept")
+
+
+actor DynstateReporter(dynstate: ?gdata.Node, report: action(?gdata.Node) -> None):
+    """A transform actor that reports the dynstate it was created with."""
+
+    def on_conf() -> None:
+        pass
+
+    def __startup__():
+        report(dynstate)
+
+
+def dynstate_reporter_ctor(report: action(?gdata.Node) -> None) -> com(ttt.TransformActorParams) -> ttt.TransformActor:
+    com def ctor(params: ttt.TransformActorParams) -> ttt.TransformActor:
+        act = DynstateReporter(params.dynstate, report)
+        return ttt.TransformActor(action lambda c, l, m: act.on_conf(), lambda m: None)
+    return ctor
+
+
+actor restore_gives_transform_actor_its_dynstate(t: testing.EnvT):
+    """A layer that is restored from the store and recomputed, as at a
+    start, creates its transform's actor with the restored dynstate."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    var db_path = ""
+    var db: ?swlmdb.LmdbStore = None
+
+    def reported(dynstate: ?gdata.Node) -> None:
+        if dynstate is not None:
+            if dynstate != KEPT_DYNSTATE:
+                t.failure(AssertionError("The restored actor was created with dynstate {dynstate.to_json_str()}, not {KEPT_DYNSTATE.to_json_str()}"))
+                return
+        else:
+            t.failure(AssertionError("The restored actor was created without dynstate"))
+            return
+        await async db!.db.close()
+        await async fs.rmtree(db_path)
+        await async fs.rmdir(db_path)
+        t.success()
+
+    def restore(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        layer = ttt.Layer("probe", ttt.Transform(ttt.PassThrough, dynstate_reporter_ctor(reported)), None, db!)
+
+        def recomputed(r: value) -> None:
+            if isinstance(r, Exception):
+                t.failure(r)
+
+        def restored(error: ?Exception) -> None:
+            if error is not None:
+                t.failure(error)
+                return
+            layer.newsession().recompute(recomputed)
+
+        layer.load_from_db(restored)
+
+    def __startup__():
+        db_path = fs.mktmpdir("test_ttt_restore_actor_dynstate_")
+        store = swlmdb.LmdbStore(file.WriteFileCap(fc), db_path)
+        db = store
+        layer = ttt.Layer("probe", ttt.Transform(ttt.PassThrough), None, store)
+
+        def committed(r: value) -> None:
+            if isinstance(r, Exception):
+                t.failure(r)
+                return
+            tr = layer.root.newtrans()
+            tr.restore(swdb.ATTR_DYNSTATE, None, KEPT_DYNSTATE.to_json_str().encode())
+            ttt.Session("seed", tr, None, store, swdb.Buffer()).recompute(restore)
+
+        layer.edit_config(gdata.Leaf(1), committed)
