@@ -2,6 +2,145 @@
 
 ## Unreleased
 
+### Release highlights
+
+#### Fleet Manager
+
+On the images page, operators upload images by drag and drop and
+organize files in folders. Operators can record vendor checksums so
+devices can verify staged images. [#709] [#778] [#806] [#823]
+
+![The images page browsing a folder of IOS XE images](https://stratoweave.guide/images/releases/unreleased/images-page.png)
+
+On the New campaign page, operators filter the fleet or paste a list of
+device names, then pick an image for each model. Before they create the
+campaign, the page shows how many devices already run the selected
+release and warns if any would be downgraded. [#743] [#816]
+
+![The New campaign page with an image picked for each model and a warning that two devices would be downgraded](https://stratoweave.guide/images/releases/unreleased/campaign-wizard.png)
+
+A campaign's plan shows what its run will do. Before, a plan without alarms
+could raise alarms as soon as the campaign ran. Campaigns limit how many
+devices upgrade at once, stagger starts, and share slots across overlapping
+maintenance windows. Devices already on the target release count as done
+without taking a slot. At 100,000 devices, the first plan takes seconds
+instead of minutes, and a new plan after a device report takes 85 ms
+instead of 521 ms. [#723] [#730] [#748] [#770] [#787] [#830]
+
+![Five minutes of a running campaign: devices upgrade in their maintenance windows while two wait behind a failed redundancy group member](https://stratoweave.guide/images/releases/unreleased/campaign-run.gif)
+
+Devices in a redundancy group upgrade one at a time, with configurable
+spacing, and the web UI has pages to create groups and order their members.
+A campaign holds devices that are down, or that have a veto from another
+holder such as a health check, until they can upgrade. Once its failure
+budget is spent, a campaign can stop starting upgrades while those already
+under way finish. When an operator pauses a campaign, it keeps its
+progress and the windows assigned to waiting devices. [#740] [#789]
+[#791] [#794] [#811] [#855]
+
+![A redundancy group page with members in upgrade order and the group's separation and failure policy](https://stratoweave.guide/images/releases/unreleased/redundancy-group.png)
+
+Campaigns can copy images before the first maintenance window, between
+windows, or during a window. The planner uses image sizes and estimated
+transfer times to spread copies within a configurable bandwidth cap.
+[#784] [#856]
+
+If a connection drops during a transfer, the campaign retries the prepare.
+When a retry can no longer fit in the current maintenance window, the
+campaign defers the device to its next window. [#869] [#870]
+
+The campaign page shows image preparation and retries alongside upgrade
+progress, and why devices are held. For each device in the campaign,
+there is a page that shows its transfer progress, pre- and post-upgrade
+checks, failure reasons, and a live view of its log. [#700] [#803] [#816]
+[#850] [#851] [#853] [#869]
+
+![A running campaign: progress by outcome, devices held behind a failed redundancy group member, and the plan timeline](https://stratoweave.guide/images/releases/unreleased/campaign-page.png)
+
+![A campaign member that failed its interfaces post-check and rolled back, with the rollback in its device log](https://stratoweave.guide/images/releases/unreleased/campaign-member.png)
+
+Besides BGP, the upgrade checks compare interfaces and OSPF neighbors
+before and after an upgrade. [#821]
+
+The IOS XE upgrade adapter chooses NETCONF or the SSH CLI for each step
+based on what the connected adapters support. Older IOS XE devices that
+only offer the CLI can now be upgraded, including from bundle mode to
+install mode. A resumed upgrade can reuse a staged image that passes
+verification and pick up from the steps already completed. [#781] [#799]
+
+With Search (⌘K), operators go to a device, campaign, image, group, or
+schedule. Pages work on narrower screens and show data as it arrives.
+Each page reads only the fields it shows. [#679] [#737] [#754] [#805]
+[#807]
+
+The Config page shows the running configuration and the state published
+by transforms, and operators can download them. It renders large
+configurations in chunks to keep the page responsive. On the Apply config
+page, operators apply JSON or XML configuration. [#736] [#848]
+
+#### Performance improvements
+
+Reads of large lists are faster. In a 10,000-device Fleet Manager
+benchmark, a full datastore read takes 88 ms instead of 103 ms. [#812]
+[#815]
+
+Configuration replacements skip transactions and transform runs for nodes
+reused from the previous output. Tools that only monitor a device can also
+connect without fetching its full running configuration. [#731] [#840]
+
+RESTCONF clients can request specific fields, and JSON and XML responses
+use compact encoding. The HTTP server compresses text responses when
+clients accept gzip or deflate. Compression brought the 100,000-device
+fleet list down from 14 MB to about 1.3 MB. [#684] [#805] [#832]
+
+Large YANG module sets compile faster, as modules are parsed concurrently.
+[acton-yang#550] [acton-yang#567]
+
+Improvements to Acton's garbage collector and runtime system significantly
+improve the Fleet Manager performance. [#764]
+
+Due to improvements to internal data structures memory consumption for
+processing device data is reduced. This in turn results in fewer GC pauses and
+improves the overall performance for Fleet Manager operations. [#790]
+[acton-yang#557] [acton-yang#558]
+
+#### Device and API tooling
+
+`ncurl cli` opens an interactive shell for a device, with command
+completion and help built from its YANG schema. Operators can inspect
+running configuration, edit a candidate configuration, invoke RPCs and
+actions, or watch YANG-push data update in panes above the prompt.
+[#843] [#862] [#866] [#871]
+
+![ncurl cli against an IOS XE device: show configuration, ? help, configure with Tab completion, show | compare, and a pane that streams the statistics of GigabitEthernet1](https://stratoweave.guide/images/releases/unreleased/ncurl-cli.gif)
+
+StratoWeave can generate SNMP adapters from MIBs and use multiple adapters
+on a device, such as NETCONF alongside an SSH CLI adapter. [#701] [#756]
+
+Platform probes for IOS XE, IOS XR, Junos, SR Linux, SR OS and ArcOS read
+each device's OS family, release, model, serial number and last boot, and
+the device publishes them under `state/platform`. The New campaign page
+groups devices by this model, and operators pick an image for each.
+[#712] [#717] [#743] [#841] [#865]
+
+Northbound NETCONF clients can discover YANG modules through the YANG
+library and retrieve their schemas with `<get-schema>`. An `<edit-config>`
+completes once the datastore commit is persisted, without waiting for the
+devices to apply their configuration. An offline device no longer holds up
+the edit, or in Fleet Manager, later edits to its flotilla. When a device
+rejects its configuration, the edit no longer returns an `rpc-error`; the
+Compatibility Notes say where to look instead. [#716] [#792] [#820]
+
+#### Before you upgrade
+
+Read the Compatibility Notes below. NETCONF and HTTP always ask for a
+login, and there is no default user. Give the first user in a startup
+configuration file or with `auth.bootstrap_user` and
+`auth.bootstrap_password`. Fleet Manager does not start when two campaigns
+name the same device. Campaigns take an `image` for each device,
+and `target-concurrency` and `max-concurrency` instead of rates.
+StratoWeave requires Acton newer than 0.31.0.
+
 ### Core
 - Transform actors can write their output to the layer below at any time
   with `write_output`, each write in its own transaction. Enable it with
