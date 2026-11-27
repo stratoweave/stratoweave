@@ -132,6 +132,7 @@ interface WindowJson {
   id: number;
   description?: string;
   at: number;
+  date?: string;
   duration: number;
   day?: string[];
 }
@@ -530,8 +531,10 @@ export interface MaintenanceWindow {
   description: string;
   /** Local time of day the window opens, seconds after midnight. */
   at: number;
+  /** Local date YYYY-MM-DD of a one-time window; '' when it repeats. */
+  date: string;
   duration: number;
-  /** Weekday names; empty means every day. */
+  /** Weekday names; empty means every day. The date wins over them. */
   days: string[];
 }
 
@@ -940,6 +943,7 @@ export function parseSchedules(json: unknown): Schedule[] {
       id: num(w.id),
       description: w.description ?? '',
       at: num(w.at),
+      date: w.date ?? '',
       duration: num(w.duration),
       days: w.day ?? []
     }));

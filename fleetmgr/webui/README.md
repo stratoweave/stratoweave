@@ -152,7 +152,8 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
 - Schedules are the shared `maintenance:schedules` entries: a name, a
   `utc-offset` in minutes and a `window` list keyed by a numeric `id`,
   with an optional `description`, `at` (the local time of day a rule
-  opens), a `duration` and an optional `day` leaf-list. The editor gives a
+  opens), an optional `date` for a one-time window, a `duration` and an
+  optional `day` leaf-list. The editor gives a
   new window the lowest free `id` and shows the description as the
   window's label. New names are limited to letters, digits, dots, dashes and
   underscores since they end up in URLs; an existing entry opens and saves
@@ -166,16 +167,19 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   so what the calendar shows is the supply of windows a campaign will be
   placed into. The editor types a window like a calendar event: starts,
   ends (the same day up to six days later; a new start keeps the length)
-  and repeat (every day, every weekday, every weekend, or weekly on picked
-  days). An empty `day` list means every day, so weekly needs at least one
-  day. Two windows may open at the same time only on different days (the
-  planner would count only the longer one). The time zone is a fixed `utc-offset` picked from the usual
+  and repeat (does not repeat, every day, every weekday, every weekend, or
+  weekly on picked days). Does not repeat writes the `date`. An empty
+  `day` list means every day, so weekly needs at least one day. Two
+  repeating windows may open at the same time only on different days (the
+  planner would count only the longer one); a one-time window may open
+  with a repeating one, e.g. a long window for one weekend, and the
+  calendar then shows the longer. The time zone is a fixed `utc-offset` picked from the usual
   offsets, a new schedule defaulting to the browser's. In the editor the
   calendar edits the rules: drag a window
   to move it, an edge to resize it, or across an empty stretch of a day to
   add one, in quarter-hour steps. A rule has one opening time, so moving
   one window moves all of its weekdays in time; sideways only the dragged
-  weekday moves.
+  weekday moves. A one-time window moves its date.
 - Add device and Import PATCH new fleet entries. `credentials` has the
   username, the password when typed and the private key file picked, as one
   `key` entry named by the file name; the file is read in the browser, and

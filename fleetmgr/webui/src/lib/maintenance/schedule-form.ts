@@ -1,18 +1,19 @@
 // The schedule editor's draft: a window the way a calendar event is typed
-// (starts, ends, repeat), validated into the model's time of day, duration
-// and weekdays, and turned into the YANG-JSON the API takes.
+// (starts, ends, repeat), validated into the model's time of day, date,
+// duration and weekdays, and turned into the YANG-JSON the API takes.
 
 import type { Campaign, Device, MaintenanceWindow, Schedule, ScheduleJson } from '#lib/software/model.ts';
 import { formatDuration, formatTimeOfDay, formatUtcOffset } from '#lib/core/time.ts';
-import { WEEKDAYS, type Weekday } from './occurrences';
+import { WEEKDAYS, dateDay, dateWeekday, dayDate, type Weekday } from './occurrences';
 
 const DAY = 86400;
 
-/** How a window repeats. The model has weekdays only: an empty list is
- * every day, the presets are fixed lists. */
-export type Repeat = 'daily' | 'weekdays' | 'weekends' | 'weekly';
+/** How a window repeats. The model has a date or weekdays: an empty list
+ * is every day, the presets are fixed lists. */
+export type Repeat = 'once' | 'daily' | 'weekdays' | 'weekends' | 'weekly';
 
 export const REPEAT_OPTIONS: { value: Repeat; label: string }[] = [
+  { value: 'once', label: 'Does not repeat' },
   { value: 'daily', label: 'Every day' },
   { value: 'weekdays', label: 'Every weekday' },
   { value: 'weekends', label: 'Every weekend' },
@@ -48,7 +49,7 @@ export function repeatOf(days: string[]): Repeat {
 
 /** The weekday list a repeat stores. */
 export function daysOfRepeat(repeat: Repeat, days: string[]): string[] {
-  if (repeat === 'daily') return [];
+  if (repeat === 'daily' || repeat === 'once') return [];
   if (repeat === 'weekly') return WEEKDAYS.filter((d) => days.includes(d));
   return [...PRESET_DAYS[repeat]];
 }
@@ -62,6 +63,8 @@ export interface WindowDraft {
   /** Picked weekdays; only 'weekly' uses them, the others keep them for
    * a switch back. */
   days: string[];
+  /** Local date YYYY-MM-DD; only 'once' uses it. */
+  date: string;
   /** Local time of day, HH:MM. */
   at: string;
   /** Local time of day the window closes, HH:MM, endDay days after it
@@ -86,8 +89,9 @@ export function windowDraft(w: MaintenanceWindow): WindowDraft {
   return {
     id: w.id,
     label: w.description,
-    repeat: repeatOf(w.days),
+    repeat: w.date ? 'once' : repeatOf(w.days),
     days: [...w.days],
+    date: w.date,
     at: formatTimeOfDay(w.at),
     end: formatTimeOfDay(endAbs % DAY),
     endDay: Math.floor(endAbs / DAY),
@@ -96,7 +100,7 @@ export function windowDraft(w: MaintenanceWindow): WindowDraft {
 }
 
 export function newWindowDraft(id: number, at = 79200): WindowDraft {
-  return windowDraft({ id, description: '', at, duration: 4 * 3600, days: [] });
+  return windowDraft({ id, description: '', at, date: '', duration: 4 * 3600, days: [] });
 }
 
 /** The lowest id no window has yet. */
@@ -169,10 +173,25 @@ function withLength(w: WindowDraft): WindowDraft {
   return duration !== null && duration > 0 ? { ...w, duration } : w;
 }
 
-export function withRepeat(w: WindowDraft, repeat: Repeat): WindowDraft {
-  // Weekly starts from the days the preset had.
-  const days = repeat === 'weekly' && w.repeat !== 'weekly' ? daysOfRepeat(w.repeat, w.days) : w.days;
-  return { ...w, repeat, days };
+/** A new repeat. Does not repeat starts on `date` unless the row has a
+ * date; weekly starts from the days the preset had, or the date's
+ * weekday. */
+export function withRepeat(w: WindowDraft, repeat: Repeat, date: string): WindowDraft {
+  let days = w.days;
+  if (repeat === 'weekly' && w.repeat !== 'weekly') {
+    const day = dateDay(w.date);
+    if (w.repeat !== 'once') days = daysOfRepeat(w.repeat, w.days);
+    else if (days.length === 0 && day !== null) days = [WEEKDAYS[dateWeekday(day)]];
+  }
+  return { ...w, repeat, days, date: repeat === 'once' && !w.date ? date : w.date };
+}
+
+/** The local date in a schedule's zone of the next time a window at
+ * `at` opens: today while its time is ahead, else tomorrow. */
+export function nextDate(now: number, utcOffset: number, at: number | null): string {
+  const local = now + utcOffset * 60;
+  const today = Math.floor(local / DAY);
+  return dayDate(at !== null && at > local - today * DAY ? today : today + 1);
 }
 
 export function withDayToggled(w: WindowDraft, day: string): WindowDraft {
@@ -219,14 +238,17 @@ export function utcOffsetOptions(current: number): { value: string; label: strin
 
 export interface DraftValidation {
   ok: boolean;
-  /** By field: name, window.<id>.at, window.<id>.end, window.<id>.days. */
+  /** By field: name, window.<id>.at, window.<id>.date, window.<id>.end,
+   * window.<id>.days. */
   errors: Record<string, string>;
   warnings: string[];
 }
 
 /** "Window 2 opens at the same time as window 1 on Fri." when window i
  * opens on a day at the same time as an earlier one; the planner would
- * count only the longer. '' when it does not. */
+ * count only the longer. '' when it does not. A one-time window may open
+ * with a repeating one: the longer counts that day, e.g. a long window
+ * for one weekend. */
 function sameStartError(windows: (MaintenanceWindow | null)[], i: number): string {
   const w = windows[i];
   if (!w) return '';
@@ -234,6 +256,10 @@ function sameStartError(windows: (MaintenanceWindow | null)[], i: number): strin
   for (let j = 0; j < i; j++) {
     const o = windows[j];
     if (!o || o.at !== w.at) continue;
+    if (w.date || o.date) {
+      if (w.date === o.date) return `Window ${i + 1} opens at the same time as window ${j + 1}.`;
+      continue;
+    }
     const common = WEEKDAYS.filter((d) => days(w).includes(d) && days(o).includes(d));
     if (common.length === 0) continue;
     const text = daysText(common);
@@ -263,6 +289,9 @@ export function validateScheduleDraft(
   }
   const parsed = draft.windows.map(draftWindow);
   draft.windows.forEach((w, i) => {
+    if (w.repeat === 'once' && dateDay(w.date) === null) {
+      errors[`window.${w.id}.date`] = 'Pick the date.';
+    }
     if (parseTimeOfDay(w.at) === null) {
       errors[`window.${w.id}.at`] = 'A time of day like 22:00.';
     } else {
@@ -294,7 +323,16 @@ export function draftWindow(w: WindowDraft): MaintenanceWindow | null {
   const duration = draftDuration(w);
   if (at === null || duration === null || duration <= 0) return null;
   if (w.repeat === 'weekly' && w.days.length === 0) return null;
-  return { id: w.id, description: w.label.trim(), at, duration, days: daysOfRepeat(w.repeat, w.days) };
+  const once = w.repeat === 'once';
+  if (once && dateDay(w.date) === null) return null;
+  return {
+    id: w.id,
+    description: w.label.trim(),
+    at,
+    date: once ? w.date : '',
+    duration,
+    days: daysOfRepeat(w.repeat, w.days)
+  };
 }
 
 /** The draft as a parsed schedule. Rows that do not parse are left out,
@@ -314,7 +352,7 @@ export function draftToSchedule(draft: ScheduleDraft): Schedule {
  * does not, and the rows in any order. */
 export function draftKey(draft: ScheduleDraft): string {
   const rows = draft.windows.map((w) =>
-    JSON.stringify(draftWindow(w) ?? [w.id, w.label, w.at.trim(), w.end.trim(), w.endDay, w.repeat, w.days])
+    JSON.stringify(draftWindow(w) ?? [w.id, w.label, w.at.trim(), w.end.trim(), w.endDay, w.repeat, w.days, w.date])
   );
   return JSON.stringify([draft.name.trim(), draft.utcOffset, rows.sort()]);
 }
@@ -333,6 +371,7 @@ export function scheduleToJson(s: Schedule): ScheduleJson {
     window: s.windows.map((w) => {
       const entry: NonNullable<ScheduleJson['window']>[number] = { id: w.id, at: w.at, duration: w.duration };
       if (w.description) entry.description = w.description;
+      if (w.date) entry.date = w.date;
       if (w.days.length > 0) entry.day = [...w.days];
       return entry;
     })
@@ -367,19 +406,28 @@ export function daysText(days: string[]): string {
   return parts.join(', ');
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "Sat 5 Dec 2026"; the text itself when it is not a date. */
+export function dateText(date: string): string {
+  const day = dateDay(date);
+  if (day === null) return date;
+  const [y, m, d] = date.split('-').map(Number);
+  return `${DAY_NAMES[WEEKDAYS[dateWeekday(day)]]} ${d} ${MONTHS[m - 1]} ${y}`;
+}
+
 /** "Tue–Thu 22:00–02:00", "Fri 20:00 – Sun 08:00", "Every day
- * 22:00–06:00 +2 days". An end before the start reads as the next day;
- * a later end is spelled out. */
+ * 22:00–06:00 +2 days", "Sat 5 Dec 2026 02:00–08:00". An end before the
+ * start reads as the next day; a later end is spelled out. */
 export function windowText(w: MaintenanceWindow): string {
   const endAbs = w.at + w.duration;
   const endDay = Math.floor(endAbs / DAY);
   const end = formatTimeOfDay(endAbs % DAY);
-  const days = daysText(w.days);
+  const days = w.date ? dateText(w.date) : daysText(w.days);
   if (endDay === 0 || (endDay === 1 && endAbs % DAY < w.at)) return `${days} ${formatTimeOfDay(w.at)}–${end}`;
-  if (w.days.length === 1) {
-    const i = WEEKDAYS.indexOf(w.days[0] as Weekday);
-    if (i >= 0) return `${days} ${formatTimeOfDay(w.at)} – ${DAY_NAMES[WEEKDAYS[(i + endDay) % 7]]} ${end}`;
-  }
+  const once = w.date ? dateDay(w.date) : null;
+  const one = once !== null ? dateWeekday(once) : w.days.length === 1 ? WEEKDAYS.indexOf(w.days[0] as Weekday) : -1;
+  if (one >= 0) return `${days} ${formatTimeOfDay(w.at)} – ${DAY_NAMES[WEEKDAYS[(one + endDay) % 7]]} ${end}`;
   return `${days} ${formatTimeOfDay(w.at)}–${end} +${endDay} day${endDay === 1 ? '' : 's'}`;
 }
 

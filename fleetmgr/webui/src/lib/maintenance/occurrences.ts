@@ -1,8 +1,8 @@
 // Window occurrences of a maintenance schedule on the absolute clock, the
 // way fleetmgr's planner generates them (fleetmgr/src/fleetmgr/cfs.act,
-// occurrences): each rule opens at its local time of day on its listed
-// weekdays, every day when none are listed, over a fixed horizon. The
-// calendar cuts them into the viewer's local days.
+// occurrences): each rule opens at its local time of day on its date, or
+// else on its listed weekdays, every day when none are listed, over a
+// fixed horizon. The calendar cuts them into the viewer's local days.
 
 import type { MaintenanceWindow, Schedule } from '#lib/software/model.ts';
 
@@ -32,6 +32,28 @@ function weekdayOf(local: number): number {
   return mod(Math.floor(local / DAY) + 3, 7);
 }
 
+/** A date YYYY-MM-DD as days since 1970-01-01; null when it is not a
+ * date. */
+export function dateDay(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return null;
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(t);
+  // Date.UTC rolls 2026-02-30 over into March.
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1) return null;
+  return Math.round(t / 1000 / DAY);
+}
+
+/** Days since 1970-01-01 -> YYYY-MM-DD. */
+export function dayDate(day: number): string {
+  return new Date(day * DAY * 1000).toISOString().slice(0, 10);
+}
+
+/** The weekday of a date, monday zero. */
+export function dateWeekday(day: number): number {
+  return weekdayOf(day * DAY);
+}
+
 /** A rule's weekdays as indexes, monday zero; unknown names are dropped. */
 function dayIndexes(days: string[]): number[] {
   return days.map((d) => WEEKDAYS.indexOf(d as Weekday)).filter((i) => i >= 0);
@@ -40,7 +62,8 @@ function dayIndexes(days: string[]): number[] {
 /** The occurrences whose local day lies within `horizonDays` of the
  * schedule's local day of `from`, in start order. With `closedBefore`,
  * occurrences already closed at that time are left out, as the planner
- * leaves out the ones closed now. */
+ * leaves out the ones closed now. Rules that open at the same time give
+ * one occurrence, the longest, as in the planner. */
 export function occurrences(
   schedule: Schedule,
   from: number,
@@ -53,16 +76,26 @@ export function occurrences(
   const out: Occurrence[] = [];
   for (const rule of schedule.windows) {
     const days = dayIndexes(rule.days);
+    const once = rule.date ? dateDay(rule.date) : null;
+    if (rule.date && once === null) continue;
     for (let k = 0; k < horizonDays; k++) {
       const localDay = day0 + k * DAY;
-      if (days.length > 0 && !days.includes(weekdayOf(localDay))) continue;
+      if (once !== null) {
+        if (Math.floor(localDay / DAY) !== once) continue;
+      } else if (days.length > 0 && !days.includes(weekdayOf(localDay))) continue;
       const start = localDay + rule.at - off;
       const end = start + rule.duration;
       if (closedBefore !== undefined && end <= closedBefore) continue;
       out.push({ schedule: schedule.name, rule, start, end });
     }
   }
-  return out.sort((a, b) => a.start - b.start || a.end - b.end);
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: Occurrence[] = [];
+  for (const o of out) {
+    if (merged.length > 0 && merged[merged.length - 1].start === o.start) merged[merged.length - 1] = o;
+    else merged.push(o);
+  }
+  return merged;
 }
 
 export interface DayColumn {
@@ -158,10 +191,11 @@ function daysFromIndexes(indexes: Iterable<number>): Weekday[] {
 }
 
 /** The rule after its occurrence opening at `occStart` moved by `shift`
- * seconds and `dayMove` days. Every weekday of a rule shares the opening
- * time, so a shift past midnight moves them all; the day move applies to
- * the dragged weekday only, and only onto a weekday the rule does not
- * have yet. A daily rule stays daily. */
+ * seconds and `dayMove` days. A one-time rule moves its date. Every
+ * weekday of a rule shares the opening time, so a shift past midnight
+ * moves them all; the day move applies to the dragged weekday only, and
+ * only onto a weekday the rule does not have yet. A daily rule stays
+ * daily. */
 export function moveRule(
   rule: MaintenanceWindow,
   utcOffset: number,
@@ -172,6 +206,8 @@ export function moveRule(
   const raw = rule.at + shift;
   const carry = Math.floor(raw / DAY);
   const at = mod(raw, DAY);
+  const once = rule.date ? dateDay(rule.date) : null;
+  if (once !== null) return { ...rule, at, date: dayDate(once + carry + dayMove) };
   if (rule.days.length === 0) return { ...rule, at, days: [] };
   const dragged = weekdayOf(occStart + utcOffset * 60);
   const others = dayIndexes(rule.days)
@@ -204,5 +240,12 @@ export function resizeRule(
  * is 0: the editor gives it one. */
 export function ruleForSpan(start: number, end: number, utcOffset: number): MaintenanceWindow {
   const local = start + utcOffset * 60;
-  return { id: 0, description: '', at: mod(local, DAY), duration: end - start, days: [WEEKDAYS[weekdayOf(local)]] };
+  return {
+    id: 0,
+    description: '',
+    at: mod(local, DAY),
+    date: '',
+    duration: end - start,
+    days: [WEEKDAYS[weekdayOf(local)]]
+  };
 }

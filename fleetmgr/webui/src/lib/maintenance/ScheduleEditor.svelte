@@ -31,6 +31,7 @@
     freeWindowId,
     labelledWindowText,
     newWindowDraft,
+    nextDate,
     parseTimeOfDay,
     rowOfRule,
     utcOffsetOptions,
@@ -157,7 +158,9 @@
     // instead of a second window.
     const same = draft.windows.find((w) => {
       const window = draftWindow(w);
-      return w.repeat !== 'daily' && window?.at === rule.at && window.duration === rule.duration;
+      return (
+        w.repeat !== 'daily' && w.repeat !== 'once' && window?.at === rule.at && window.duration === rule.duration
+      );
     });
     if (same) {
       patchWindow(same.id, (w) => withRule(w, { ...rule, id: w.id, days: [...(draftWindow(w)?.days ?? []), ...rule.days] }));
@@ -343,7 +346,7 @@
       {#if draft.windows.length > 0}
         <div class="rules" bind:this={rulesEl}>
           {#each draft.windows as w, index (w.id)}
-            {@const atError = errors[`window.${w.id}.at`]}
+            {@const atError = errors[`window.${w.id}.date`] ?? errors[`window.${w.id}.at`]}
             {@const endError = errors[`window.${w.id}.end`]}
             {@const daysError = errors[`window.${w.id}.days`]}
             <div class="rule" data-rule={w.id}>
@@ -373,6 +376,18 @@
 
                 <label class="row-label" for={`w${w.id}-at`}>Starts</label>
                 <div class="row-ctl">
+                  {#if w.repeat === 'once'}
+                    <input
+                      type="date"
+                      class="input mono date"
+                      class:has-error={!!errors[`window.${w.id}.date`]}
+                      aria-label={`Window ${index + 1} date`}
+                      aria-invalid={errors[`window.${w.id}.date`] ? 'true' : undefined}
+                      value={w.date}
+                      oninput={(e) => patchWindow(w.id, (x) => ({ ...x, date: e.currentTarget.value }))}
+                      onblur={() => (touched = true)}
+                    />
+                  {/if}
                   <input
                     id={`w${w.id}-at`}
                     class="input mono time"
@@ -418,7 +433,10 @@
                     id={`w${w.id}-repeat`}
                     class="select compact repeat"
                     value={w.repeat}
-                    onchange={(e) => patchWindow(w.id, (x) => withRepeat(x, e.currentTarget.value as Repeat))}
+                    onchange={(e) =>
+                      patchWindow(w.id, (x) =>
+                        withRepeat(x, e.currentTarget.value as Repeat, nextDate(now, draft.utcOffset, parseTimeOfDay(x.at)))
+                      )}
                   >
                     {#each REPEAT_OPTIONS as option (option.value)}
                       <option value={option.value}>{option.label}</option>
@@ -652,6 +670,13 @@
 
   .time {
     width: 84px;
+    flex: none;
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+
+  .date {
+    width: 140px;
     flex: none;
     padding: 7px 10px;
     font-size: 12px;
