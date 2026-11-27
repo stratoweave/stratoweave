@@ -1947,6 +1947,91 @@ actor _test_campaign_device_status_verdicts(t: testing.AsyncT):
 
 
 
+actor _test_campaign_device_status_keeps_the_attempt_of_a_result(t: testing.AsyncT):
+    """While a member's device says nothing new, the member's device-status
+    shows its result with the stage, reason and check verdicts of the
+    attempt that its device reported with the result: here the device's
+    state goes, and the device reads its release again and answers
+    upgrade-needed, as when its flotilla restarts. cpe-1 rolled back after
+    its commit failed, so its post-check passed, and the rollback of cpe-2
+    failed after its commit failed."""
+    var done = False
+    names = ["cpe-1", "cpe-2"]
+
+    def row(o: y0_oper.software__software__upgrade_campaign_entry, name: str) -> str:
+        r = o.state.device_status.get(name)
+        if r is not None:
+            pre = r.precheck
+            post = r.postcheck
+            return ("{name} {r.status} {r.stage} ({r.reason}), "
+                    + "pre {pre.verdict} {pre.at}, post {post.verdict} {post.at}")
+        return "{name} missing"
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
+        if done or oper is None:
+            return
+        o = oper!
+        # The first publication comes before the device states.
+        for name in names:
+            seen = False
+            r = o.state.device_status.get(name)
+            if r is not None:
+                seen = r.status != "pending"
+            if not seen:
+                return
+        got = [row(o, "cpe-1"), row(o, "cpe-2")]
+        want = [
+            "cpe-1 rolled-back rollback (commit failed: no answer), "
+            + "pre pass 2026-10-07T12:00:00Z, post pass 2026-10-07T12:12:00Z",
+            "cpe-2 failed rollback (rollback failed: no answer), "
+            + "pre pass 2026-10-07T12:01:00Z, post pass 2026-10-07T12:13:00Z",
+        ]
+        done = True
+        if got != want:
+            t.failure(ValueError("device-status: {got}"))
+        else:
+            t.success()
+
+    def fail(message: str) -> None:
+        if not done:
+            done = True
+            t.failure(ValueError(message))
+
+    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None,
+                                            lambda d: None, None, on_oper, None)
+
+    def ended(name: str, status: str, reason: str, pre_at: str, post_at: str) -> None:
+        """name ends its attempt with status in the stage rollback, for
+        reason, after its pre-check passed at pre_at and its post-check at
+        post_at."""
+        state, a = _attempt_state(status, "paced", "17.18.03a", 0, "rollback", reason)
+        a.precheck.verdict = "pass"
+        a.precheck.at = pre_at
+        a.postcheck.verdict = "pass"
+        a.postcheck.at = post_at
+        campaign.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name), state, None)
+
+    def __startup__():
+        conf = _paced_campaign(names)
+        conf.admin_state = "plan"
+        campaign.on_conf(conf, _with_nightly(_flat_inventory(names)).to_gdata())
+        ended("cpe-1", "rolled-back", "commit failed: no answer", "2026-10-07T12:00:00Z",
+              "2026-10-07T12:12:00Z")
+        ended("cpe-2", "failed", "rollback failed: no answer", "2026-10-07T12:01:00Z",
+              "2026-10-07T12:13:00Z")
+        for name in names:
+            campaign.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name), None, None)
+            campaign.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name),
+                            _tagged("upgrade-needed", "paced", "17.18.03a"), None)
+        # The replay is in. A campaign in plan publishes once it is synced.
+        campaign.on_subscriptions_synced()
+        after 2.0: fail("the campaign published nothing")
+
+
+
 actor _test_campaign_not_running_publishes_changes(t: testing.AsyncT):
     """A campaign that does not decide, here one in plan, still publishes
     what its members report after it has synced."""
@@ -9087,12 +9172,12 @@ proc def _test_a_campaign_is_not_complete(t: testing.EnvT):
     campaign's intent, and in plan: it frees no member, asks for nothing,
     and publishes no completed. Removing the member that is not in the
     fleet, or a new attempt of the group-mate that failed, lets it
-    complete. A released member that is done keeps the campaign incomplete
-    while its status is not final; when its final status comes back, the
-    campaign frees its members, though it no longer decides. A member done
-    without a release whose device then answers upgrade-needed stays done,
-    and is not released. A campaign without members is not complete, in
-    run and in plan."""
+    complete. A member keeps its result while its device says nothing new,
+    and the campaign completes with it: a released member that succeeded
+    and then reports unknown shows its success, and a member done without
+    a release that then answers upgrade-needed stays done and is not
+    released. A campaign without members is not complete, in run and in
+    plan."""
     two = [_m("cpe-1"), _m("cpe-2")]
     quiet = [_step("wait", seconds=2.0), _step("requests", "A", want=[])]
     cases: list[(str, list[_Step])] = [
@@ -9148,30 +9233,31 @@ proc def _test_a_campaign_is_not_complete(t: testing.EnvT):
           _step("acquired", want=[]),
           _step("state", "A", want=["cpe-1 up-to-date freed", "cpe-2 succeeded freed",
                                     "counted 2 0 0"], complete=True)]),
-        ("a released member whose final status goes and comes back",
+        ("a released member whose device says nothing new after its success",
          [_do_edit([_a("run", two)]), _do_report("A", "cpe-1", "upgrade-needed"),
           _step("sync", "A"),
           _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held"]),
           _do_report("A", "cpe-1", "succeeded", stage="commit"),
           _step("acquired", want=["cpe-1 A 0 held", "cpe-2 A 0 held"]),
-          _do_report("A", "cpe-1", "unknown"),
-          _do_report("A", "cpe-2", "up-to-date")] + quiet + [
-          _step("state", "A", want=["cpe-1 unknown", "cpe-2 up-to-date", "counted 1 0 0"]),
+          _do_report("A", "cpe-1", "unknown")] + quiet + [
+          _step("state", "A", want=["cpe-1 succeeded", "cpe-2 pending", "counted 1 0 0"]),
+          _do_report("A", "cpe-2", "up-to-date"),
+          _step("acquired", want=[]),
+          _step("state", "A", want=["cpe-1 succeeded freed", "cpe-2 up-to-date freed",
+                                    "counted 2 0 0"], complete=True)]),
+        ("a member done without a release that then needs the upgrade",
+         [_do_edit([_a("run", two)]), _do_report("A", "cpe-1", "upgrade-needed"),
+          _do_report("A", "cpe-2", "up-to-date"), _step("sync", "A"),
+          _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held"]),
+          _do_report("A", "cpe-2", "upgrade-needed"),
+          _step("wait", seconds=1.5),
+          _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held"]),
+          _step("state", "A", want=["cpe-1 upgrade-needed", "cpe-2 up-to-date",
+                                    "counted 1 0 0"]),
           _do_report("A", "cpe-1", "succeeded", stage="commit"),
           _step("acquired", want=[]),
           _step("state", "A", want=["cpe-1 succeeded freed", "cpe-2 up-to-date freed",
                                     "counted 2 0 0"], complete=True)]),
-        ("a member that needs the upgrade after the campaign finished",
-         [_do_edit([_a("run", two)]), _do_report("A", "cpe-1", "upgrade-needed"),
-          _step("sync", "A"),
-          _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held"]),
-          _do_report("A", "cpe-1", "succeeded", stage="commit"),
-          _step("acquired", want=["cpe-1 A 0 held", "cpe-2 A 0 held"]),
-          _do_report("A", "cpe-1", "unknown"),
-          _do_report("A", "cpe-2", "up-to-date")] + quiet + [
-          _do_report("A", "cpe-2", "upgrade-needed"),
-          _step("wait", seconds=1.5),
-          _step("acquired", want=["cpe-1 A 0 held", "cpe-2 A 0 held"])]),
         ("a campaign without members",
          [_do_edit([_a("run", [])])] + quiet + [
           _step("state", "A", want=["counted 0 0 0"]),
@@ -9180,6 +9266,298 @@ proc def _test_a_campaign_is_not_complete(t: testing.EnvT):
           _step("state", "A", want=["counted 0 0 0"])]),
     ]
     _stack_cases(t, cases)
+
+
+proc def _test_a_result_stands_through_a_status_that_says_nothing_new(t: testing.EnvT):
+    """A member's result is the last final status that its device reported
+    for the member's attempt. A status that says nothing new leaves it:
+    the device's flotilla restarts, so its state goes and the device reads
+    its release again and answers upgrade-needed; its state goes; the
+    subscription fails; it reports unknown, in-progress or a state for no
+    campaign; or, after up-to-date, upgrade-needed. The member stays done
+    and held, device-status shows the result, the counters count it, and a
+    failure keeps its attempt-failed mark. cpe-9 is not in the fleet, so
+    the campaign completes once an edit removes cpe-9, with the result of
+    cpe-1."""
+    # (case, cpe-1's final status and stage, whether the campaign releases
+    # cpe-1 first, what comes then, the succeeded and failed counters)
+    rows: list[(str, str, ?str, bool, str, str)] = [
+        ("succeeded, state gone", "succeeded", "commit", True, "gone", "1 0"),
+        ("failed, flotilla restart", "failed", "precheck", True, "restart", "0 1"),
+        ("rolled back, flotilla restart", "rolled-back", "rollback", True, "restart", "0 1"),
+        ("failed rollback, flotilla restart", "failed", "rollback", True, "restart", "0 1"),
+        ("not started, flotilla restart", "not-started", None, False, "restart", "0 1"),
+        ("up to date, then upgrade-needed", "up-to-date", None, False, "upgrade-needed",
+         "1 0"),
+        ("failed, state gone", "failed", "precheck", True, "gone", "0 1"),
+        ("failed, subscription fails", "failed", "precheck", True, "error", "0 1"),
+        ("failed, then unknown", "failed", "precheck", True, "unknown", "0 1"),
+        ("failed, then in-progress", "failed", "precheck", True, "in-progress", "0 1"),
+        ("failed, for no campaign", "failed", "precheck", True, "no campaign", "0 1"),
+    ]
+    cases: list[(str, list[_Step])] = []
+    for r in rows:
+        steps = [_do_edit([_a("run", [_m("cpe-1"), _m("cpe-9")])])]
+        final = _do_report("A", "cpe-1", r.1, stage=r.2)
+        if r.3:
+            steps += [_do_report("A", "cpe-1", "upgrade-needed"), _step("sync", "A"),
+                      _step("acquired", want=["cpe-1 A 0 free"]), final,
+                      _step("acquired", want=["cpe-1 A 0 held"])]
+        else:
+            steps += [final, _step("sync", "A")]
+        event = r.4
+        if event == "restart":
+            steps += [_step("gone", "A", "cpe-1"), _do_report("A", "cpe-1", "upgrade-needed")]
+        elif event == "gone":
+            steps.append(_step("gone", "A", "cpe-1"))
+        elif event == "error":
+            steps.append(_step("error", "A"))
+        elif event == "no campaign":
+            steps.append(_do_report("A", "cpe-1", "upgrade-needed", tag="-"))
+        else:
+            steps.append(_do_report("A", "cpe-1", event))
+        marks = ""
+        if r.3:
+            marks += " locked"
+        if cfs.failed_result(r.1):
+            marks += " failed"
+        steps += [_step("wait", seconds=1.5),
+                  _step("acquired", want=["cpe-1 A 0 held"]),
+                  _step("state", "A", want=["cpe-1 {r.1}", "cpe-9 pending", "counted {r.5} 0"]),
+                  _step("rows", want=["cpe-1 A 17.18.03a 0 held{marks}"]),
+                  _do_edit([_a("run", [_m("cpe-1")])]),
+                  _step("state", "A", want=["cpe-1 {r.1} freed", "counted {r.5} 0"],
+                        complete=True),
+                  _step("results", "A", want=["cpe-1 {r.1} 0 {r.2} None"])]
+        cases.append((r.0, steps))
+    _stack_cases(t, cases)
+
+
+def _locked_memory() -> InputMemory:
+    """The memory of campaign now over cpe-1 and cpe-2 once the campaign has
+    released cpe-1: it locks the image of cpe-1."""
+    m = InputMemory()
+    m.member.create("cpe-1", image=IMAGE, target_release="17.18.03a", attempt=u64(0),
+                    image_locked=True)
+    m.member.create("cpe-2", image=IMAGE, target_release="17.18.03a", attempt=u64(0))
+    return m
+
+
+actor _OutOfTheFleet(t: testing.AsyncT, conf: InputCampaign, final: str, stage: ?str,
+                     counted: str, back: ?str, complete: str):
+    """Run conf, campaign now over cpe-1 and cpe-2. Once the campaign releases
+    cpe-1, cpe-1 reports final at stage. Once cpe-1 has the veto back, an
+    edit takes cpe-1 out of the fleet, and its state goes. Pass t when
+    device-status shows the result of cpe-1, and the succeeded and failed
+    counters are counted, and then, after cpe-1 comes back to the fleet and
+    answers back, unless back is None, and cpe-2 answers up-to-date, when
+    the campaign completes with the result of cpe-1 and the counters
+    complete, and does not release cpe-1 again. The edits after the release
+    have the memory that locks the image of cpe-1, as the transform keeps
+    it."""
+    var controller: ?cfs.UpgradeCampaignTransform = None
+    var phase = 0
+    var seen = "nothing"
+    var done = False
+    names = ["cpe-1", "cpe-2"]
+
+    def fail(message: str) -> None:
+        if not done:
+            done = True
+            t.failure(ValueError(message))
+
+    def report(name: str, status: str, at_stage: ?str) -> None:
+        cc = controller
+        if cc is not None:
+            state = _attempt_state(status, "now", "17.18.03a", 0, at_stage, None).0
+            cc.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name), state, None)
+
+    def on_output(out: gdata.Node) -> None:
+        if done:
+            return
+        vetoed, free, targeted, unnamed = _vetoed(out, "now")
+        cc = controller
+        if phase == 0 and free == ["cpe-1"]:
+            phase = 1
+            report("cpe-1", final, stage)
+        elif phase == 1 and vetoed == names and cc is not None:
+            # cpe-1 is done. It leaves the fleet, and its state goes.
+            phase = 2
+            cc.on_conf(conf, _flat_inventory(["cpe-2"]).to_gdata(), _locked_memory())
+            cc.on_rfs((rfs_name=cfs.flotilla_of("cpe-1"), device_name="cpe-1"), None, None)
+        elif phase == 2 and "cpe-1" not in vetoed + free:
+            phase = 3
+        elif phase == 4 and "cpe-1" in free:
+            fail("cpe-1 was released again")
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
+        if done or oper is None:
+            return
+        st = oper!.state
+        r = st.device_status.get("cpe-1")
+        got = "missing"
+        if r is not None:
+            freed = " freed" if r.freed is not None else ""
+            completed = "complete" if st.completed is not None else "not complete"
+            got = "{r.status}{freed}, counted {st.succeeded} {st.failed}, {completed}"
+        seen = got
+        cc = controller
+        if phase == 3 and got == "{final}, counted {counted}, not complete":
+            phase = 4
+            b = back
+            if b is not None and cc is not None:
+                cc.on_conf(conf, _flat_inventory(names).to_gdata(), _locked_memory())
+                report("cpe-1", b, None)
+            report("cpe-2", "up-to-date", None)
+        elif phase == 4 and st.completed is not None:
+            done = True
+            if got == "{final} freed, counted {complete}, complete":
+                t.success()
+            else:
+                t.failure(ValueError("completed with cpe-1 {got}"))
+
+    def timeout() -> None:
+        fail("at phase {phase}, cpe-1 is {seen}")
+
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None,
+                                       on_oper, None)
+
+    def __startup__():
+        t.timeout(10.0)
+        controller = ctl
+        ctl.on_conf(conf, _flat_inventory(names).to_gdata())
+        report("cpe-1", "upgrade-needed", None)
+        ctl.on_subscriptions_synced()
+        after 8.0: timeout()
+
+
+actor _test_campaign_keeps_a_success_while_its_device_is_out_of_the_fleet(t: testing.AsyncT):
+    """The campaign released cpe-1, which succeeded, and an edit takes cpe-1
+    out of the fleet. cpe-1 keeps its success, and the campaign completes
+    with it once cpe-2 answers up-to-date."""
+
+    def __startup__():
+        _OutOfTheFleet(t, _now_campaign("run", ["cpe-1", "cpe-2"]), "succeeded", "commit", "1 0",
+                       None, "2 0")
+
+
+actor _test_campaign_keeps_a_failure_while_its_device_leaves_the_fleet_and_comes_back(
+        t: testing.AsyncT):
+    """The campaign released cpe-1, which failed its pre-check, and an edit
+    takes cpe-1 out of the fleet. cpe-1 keeps its failure, also when its
+    device comes back and answers upgrade-needed: the campaign does not
+    release it again, and completes with the failure once cpe-2 answers
+    up-to-date."""
+
+    def __startup__():
+        _OutOfTheFleet(t, _now_campaign("run", ["cpe-1", "cpe-2"]), "failed", "precheck", "0 1",
+                       "upgrade-needed", "1 1")
+
+
+proc def _test_campaign_keeps_the_done_time_of_a_result_that_its_device_reports_again(
+        t: testing.AsyncT):
+    """A new actor of campaign now, as after a restart of fleetmgr, has a
+    memory that locks the image of cpe-1, and cpe-1 answers up-to-date.
+    Then cpe-1 leaves the fleet and comes back, and its device still
+    reports up-to-date. Pass t when the campaign completes once cpe-2
+    answers up-to-date, and cpe-1 was done at its first answer, not when
+    it came back."""
+    t.timeout(10.0)
+    names = ["cpe-1", "cpe-2"]
+    DoneTimeActor(t=t, conf=_now_campaign("run", names), both=_flat_inventory(names).to_gdata(),
+                  without=_flat_inventory(["cpe-2"]).to_gdata(), memory=_locked_memory())
+
+
+actor DoneTimeActor(t: testing.AsyncT, conf, both, without, memory):
+    var controller: ?cfs.UpgradeCampaignTransform = None
+    var phase = 0
+    var answered = 0
+    var seen = "nothing"
+    var done = False
+
+    def fail(message: str) -> None:
+        if not done:
+            done = True
+            t.failure(ValueError(message))
+
+    def report(name: str) -> None:
+        cc = controller
+        if cc is not None:
+            state = _attempt_state("up-to-date", "now", "17.18.03a", 0, None, None).0
+            cc.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name), state, None)
+
+    def move() -> None:
+        # cpe-1 leaves the fleet and comes back. Its device keeps its state.
+        cc = controller
+        if cc is not None:
+            phase = 2
+            cc.on_conf(conf, without, memory)
+            cc.on_conf(conf, both, memory)
+            report("cpe-2")
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
+        if done or oper is None:
+            return
+        st = oper!.state
+        r = st.device_status.get("cpe-1")
+        if r is not None:
+            f = r.finished
+            seen = "{r.status}, finished {f}"
+            if phase == 0 and r.status == "up-to-date":
+                phase = 1
+                answered = time.time().unix_s()
+                after 1.5: move()
+            elif phase == 2 and st.completed is not None:
+                done = True
+                if r.status == "up-to-date" and f is not None and int(f) <= answered:
+                    t.success()
+                else:
+                    t.failure(ValueError("cpe-1 is {seen}; it answered by {answered}"))
+
+    def timeout() -> None:
+        fail("at phase {phase}, cpe-1 is {seen}")
+
+    def __startup__():
+        ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), lambda o: None, lambda d: None,
+                                           None, self.on_oper, None)
+        controller = ctl
+        ctl.on_conf(conf, both, memory)
+        report("cpe-1")
+        ctl.on_subscriptions_synced()
+        after 8.0: timeout()
+
+
+proc def _test_a_failed_rollback_and_not_started_stand_through_another_image(t: testing.EnvT):
+    """A member that the campaign has not let prepare or released keeps a
+    result that is a failed rollback or not-started through another
+    image, as its device is in an unknown state: cpe-1 did not start, and
+    the rollback of cpe-2 failed when it joined the campaign. device-status
+    shows the results, the counters count them, and the campaign completes
+    with them once an edit removes cpe-9, which is not in the fleet."""
+    newer = [_m("cpe-1", image=OTHER_IMAGE), _m("cpe-2", image=OTHER_IMAGE)]
+    stand = ["cpe-1 not-started", "cpe-2 failed", "cpe-9 pending", "counted 0 2 0"]
+    _stack_cases(t, [
+        ("another image",
+         [_do_edit([_a("run", [_m("cpe-1"), _m("cpe-2"), _m("cpe-9")])]),
+          _do_report("A", "cpe-1", "not-started"),
+          _do_report("A", "cpe-2", "failed", stage="rollback"),
+          _step("sync", "A"),
+          _step("state", "A", want=stand),
+          _do_edit([_a("run", newer + [_m("cpe-9")])]),
+          _step("wait", seconds=1.5),
+          _step("state", "A", want=stand),
+          _do_edit([_a("run", newer)]),
+          _step("state", "A", want=["cpe-1 not-started freed", "cpe-2 failed freed",
+                                    "counted 0 2 0"], complete=True),
+          _step("results", "A", want=["cpe-1 not-started 0 None None",
+                                      "cpe-2 failed 0 rollback None"])]),
+    ])
 
 
 proc def _test_a_freed_member_keeps_its_result(t: testing.EnvT):

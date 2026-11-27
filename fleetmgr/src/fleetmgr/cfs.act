@@ -1557,11 +1557,19 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     the actor plans what run would do, again when what the members report
     changes: before the first run a run that starts now, and in a pause the
     run that carries on. A member that leaves the campaign is forgotten:
-    added again, it is a new member. So is a member with a new attempt. One
-    whose rollback failed stays done until its device reports another
-    final status, it gets a new attempt, or it leaves the campaign, also
-    when its status is lost. A run of an earlier attempt or target release
-    that is still under way counts in flight until it ends.
+    added again, it is a new member. So is a member with a new attempt. A
+    run of an earlier attempt or target release that is still under way
+    counts in flight until it ends.
+
+    A member's result is the last final status that its device reported
+    for the member's attempt (finals). A status that says nothing new
+    leaves it: a status that is not final, no status, or a state that goes,
+    as when the device's flotilla restarts. device-status shows the result,
+    with the attempt that its device reported with it (runs), and the
+    counters count it. Another target for a member that the campaign has
+    not let prepare or released, such as another image or version, or none
+    when its device leaves the fleet, takes the result away, unless it is a
+    failed rollback or not-started.
 
     The actor marks image-locked each member that it lets prepare or
     releases, in the write that lets or releases it. It also marks the
@@ -1594,15 +1602,14 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     use from it, and publishes it.
 
     In run, the campaign is complete when every member is done: the
-    controller is finished, and the attempt that counts for each member has
-    a final status, also a failure. Then the actor frees the members
-    (free()): it keeps each member's result, and asks the transform to keep
-    the results through dynstate (request()). A freed member reports its
-    result to the controller, done at its finished time, and its device's
-    reports count for nothing but whether it is up. device-status shows the
-    result. A new attempt acquires a freed member again, as a new member,
-    and so does adding a member. A campaign that does not run does not
-    complete.
+    controller is finished, and each member has a result, also a failure.
+    Then the actor frees the members (free()): it keeps each member's
+    result, and asks the transform to keep the results through dynstate
+    (request()). A freed member reports its result to the controller, done
+    at its finished time, and its device's reports count for nothing but
+    whether it is up. device-status shows the result. A new attempt
+    acquires a freed member again, as a new member, and so does adding a
+    member. A campaign that does not run does not complete.
     """
     var members: list[str] = []
     var member_names: set[str] = set()
@@ -1687,6 +1694,20 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                             freed: int)] = {}
     var kept: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
                          freed: int)] = {}
+    # The result of each member that the campaign has not freed: the last
+    # final status that its device reported for the member's attempt, with
+    # when it came.
+    var finals: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
+                           freed: int)] = {}
+    # The attempt of each result in finals, as its device reported it with
+    # the result.
+    var runs: dict[str, (number: u64, status: ?str, stage: ?str, reason: ?str,
+                         prepare: (state: ?str, release: ?str, prepare_attempt: ?u64,
+                                   started: ?str, ended: ?str, message: ?str, progress: ?u64),
+                         install: (state: ?str, release: ?str, started: ?str, ended: ?str,
+                                   message: ?str),
+                         precheck: (verdict: ?str, detail: ?str, at: ?str),
+                         postcheck: (verdict: ?str, detail: ?str, at: ?str))] = {}
     # The number of the last request the actor wrote, or that memory took.
     var numbered = 0
 
@@ -1757,9 +1778,11 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         status and prepare that count for the campaign, and whether its run
         waits to try its prepare again. The controller gets None for a
         device that has not answered the campaign, and for a device that
-        does not tell when it last booted. A freed member reports its result
-        instead, done at its finished time, with no prepare and no new boot,
-        whether or not its device reports."""
+        does not tell when it last booted. A final status of the member's
+        attempt is the member's result (finals), and the controller gets the
+        result in place of a status that says nothing new. A freed member
+        reports its result instead, done at its finished time, with no
+        prepare and no new boot, whether or not its device reports."""
         r = results.get(name)
         if r is not None:
             rs = controller_status(r.status, r.stage)
@@ -1774,8 +1797,23 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                 boot = int(b)
         ctl.report_last_boot(name, boot)
         a = counted(name)
-        waits = False
         if a is not None:
+            status = a.status
+            if status is not None and fctl.is_final(controller_status(status, a.stage).0):
+                f = finals.get(name)
+                finished = at
+                if f is not None and f.status == status and f.stage == a.stage \
+                   and f.reason == a.reason:
+                    finished = f.finished
+                finals[name] = (attempt=a.number, status=status, stage=a.stage,
+                                reason=a.reason, finished=finished, freed=0)
+                runs[name] = a
+        waits = False
+        f = finals.get(name)
+        if f is not None:
+            fs = controller_status(f.status, f.stage)
+            ctl.report(name, fs.0, f.finished, fs.1)
+        elif a is not None:
             s = controller_status(a.status, a.stage)
             ctl.report(name, s.0, at, s.1)
             waits = waits_to_prepare(a.status, a.stage, a.prepare.state)
@@ -1855,29 +1893,45 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             # and counts nowhere.
             ds = st.device_status.create(d)
             a = counted(d)
-            if a is not None:
-                status = a.status
-                ds.attempt = a.number
-                ds.stage = a.stage
-                ds.reason = a.reason
-                ds.prepare.state = a.prepare.state
-                ds.prepare.release = a.prepare.release
-                ds.prepare.prepare_attempt = a.prepare.prepare_attempt
-                ds.prepare.started = a.prepare.started
-                ds.prepare.ended = a.prepare.ended
-                ds.prepare.message = a.prepare.message
-                ds.prepare.progress = a.prepare.progress
-                ds.install.state = a.install.state
-                ds.install.release = a.install.release
-                ds.install.started = a.install.started
-                ds.install.ended = a.install.ended
-                ds.install.message = a.install.message
-                ds.precheck.verdict = a.precheck.verdict
-                ds.precheck.detail = a.precheck.detail
-                ds.precheck.at = a.precheck.at
-                ds.postcheck.verdict = a.postcheck.verdict
-                ds.postcheck.detail = a.postcheck.detail
-                ds.postcheck.at = a.postcheck.at
+            f = finals.get(d)
+            # The attempt that counts shows, unless its device says nothing
+            # new: then the member shows its result, with the attempt that
+            # its device reported with the result.
+            run = a
+            if f is not None:
+                shows = False
+                if a is not None:
+                    shows = a.status == f.status
+                if not shows:
+                    run = runs.get(d)
+            if run is not None:
+                status = run.status
+                ds.attempt = run.number
+                ds.stage = run.stage
+                ds.reason = run.reason
+                ds.prepare.state = run.prepare.state
+                ds.prepare.release = run.prepare.release
+                ds.prepare.prepare_attempt = run.prepare.prepare_attempt
+                ds.prepare.started = run.prepare.started
+                ds.prepare.ended = run.prepare.ended
+                ds.prepare.message = run.prepare.message
+                ds.prepare.progress = run.prepare.progress
+                ds.install.state = run.install.state
+                ds.install.release = run.install.release
+                ds.install.started = run.install.started
+                ds.install.ended = run.install.ended
+                ds.install.message = run.install.message
+                ds.precheck.verdict = run.precheck.verdict
+                ds.precheck.detail = run.precheck.detail
+                ds.precheck.at = run.precheck.at
+                ds.postcheck.verdict = run.postcheck.verdict
+                ds.postcheck.detail = run.postcheck.detail
+                ds.postcheck.at = run.postcheck.at
+            if f is not None:
+                status = f.status
+                ds.attempt = f.attempt
+                ds.stage = f.stage
+                ds.reason = f.reason
             ds.status = status if status is not None else "pending"
             observed = latest.get(d)
             if observed is not None:
@@ -1974,8 +2028,8 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             publish()
 
     def forget(name: str) -> None:
-        """Forget what the device name reports. A freed member keeps its
-        result in the controller."""
+        """Forget what the device name reports. A member keeps its
+        result."""
         if name in latest:
             del latest[name]
         if name in connected:
@@ -2018,30 +2072,24 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     def complete_results(t: int) -> dict[str, (attempt: u64, status: str, stage: ?str,
                                                reason: ?str, finished: int, freed: int)]:
         """Return the results of the members that the campaign frees at time
-        t: each member without a result, when the campaign is complete. It
-        is complete when it runs, has members, the controller is finished,
-        and each member without a result is done and the attempt that counts
-        for it has a final status. The result is that status, and the member
-        was done when the controller says. Return {} otherwise, and when
-        every member has a result."""
+        t: each member that it has not freed, when the campaign is complete.
+        It is complete when it runs, has members, the controller is
+        finished, and each member that it has not freed is done and has a
+        result (finals). The member was done when the controller says.
+        Return {} otherwise, and when the campaign has freed every
+        member."""
         fresh = {}
         current = campaign
         if current is not None and running and len(members) > 0 and ctl.is_finished():
             for member in current.device:
                 name = member.name
                 if name not in results:
+                    f = finals.get(name)
                     done = ctl.done_time_of(name)
-                    a = counted(name)
-                    final = False
-                    if a is not None and done >= 0:
-                        status = a.status
-                        if status is not None \
-                           and fctl.is_final(controller_status(status, a.stage).0):
-                            fresh[name] = (attempt=member.attempt, status=status,
-                                           stage=a.stage, reason=a.reason, finished=done,
-                                           freed=t)
-                            final = True
-                    if not final:
+                    if f is not None and done >= 0:
+                        fresh[name] = (attempt=f.attempt, status=f.status, stage=f.stage,
+                                       reason=f.reason, finished=done, freed=t)
+                    else:
                         return {}
         return fresh
 
@@ -2056,6 +2104,8 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             return False
         for name, r in fresh.items():
             results[name] = r
+            runs.pop(name)
+            finals.pop(name)
         request()
         output = _empty_output()
         return True
@@ -2136,21 +2186,12 @@ actor UpgradeCampaignTransform(path: ttt.Path,
 
     def publish_settled(gen: int) -> None:
         """Act on the changes of a debounce in a campaign that does not
-        decide. One that runs has finished: when a member is no longer done,
-        as one done without a release whose final status went, it decides
-        again; otherwise it frees the members when it is complete now, as
-        when the final status of a released member comes back."""
+        decide: one in plan, or one whose run has finished."""
         if gen != generation:
             return
         debounce_armed = False
         now = time.time().unix_s()
         take_members(now)
-        if running:
-            if not ctl.is_finished():
-                active = True
-                decide(gen)
-                return
-            free(now)
         write_changes(unheld, allowed, touched, failed_now())
         replan(now)
         publish()
@@ -2342,6 +2383,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         numbered = fctl.imax(numbered, kept_request(memory))
         # A copy: free() adds to the results, and kept stays what memory has.
         results = standing(conf, results) if campaign is not None else dict(kept.items())
+        finals = standing(conf, finals)
         ms = []
         names: set[str] = set()
         for member in conf.device:
@@ -2386,6 +2428,15 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             if name in old_names and name not in tried_again and name not in results \
                and new_targets.get(name) != targets.get(name):
                 retargeted.add(name)
+                # The result was for the old target, unless the campaign has
+                # let the member prepare or released it, so that only its
+                # device left the fleet or came back, or the device is in an
+                # unknown state.
+                f = finals.get(name)
+                if f is not None and name not in touched \
+                   and not controller_status(f.status, f.stage).1:
+                    del finals[name]
+        runs = {name: r for name, r in runs.items() if name in finals}
         # A member whose target changes, or that left, is untouched again,
         # and each member that the memory locks is touched: a new actor, as
         # after a restart, takes the touches from the memory.
