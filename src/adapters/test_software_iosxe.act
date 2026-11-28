@@ -1739,10 +1739,13 @@ actor _test_iosxe_release_follows_the_image(t: testing.EnvT):
 
 def _test_upgrade_plan_follows_the_modules():
     cli = {xecli_yang.MODULE}
-    netconf = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE, swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
-    no_files = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE}
+    netconf = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.XCOPY_EVENTS_MODULE, swxe.INSTALL_MODULE,
+               swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
+    no_files = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.XCOPY_EVENTS_MODULE, swxe.INSTALL_MODULE}
     scp_mod = {scp_yang.MODULE}
     no_xcopy = {swxe.HARDWARE_MODULE, swxe.INSTALL_MODULE, swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
+    no_status = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE, swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
+    no_status_no_rpc = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE}
     # Columns: check, transfer, listing, verify, install, delete.
     cases = [
         ("NETCONF and the CLI, as a C1111 with 17.15", netconf | cli, False,
@@ -1765,6 +1768,12 @@ def _test_upgrade_plan_follows_the_modules():
         ("a VRF without the copy RPC and the CLI", no_files, True, ("netconf", "", "", "", "netconf", "")),
         ("a VRF and SCP: the SCP adapter sends", netconf | cli | scp_mod, True,
          ("netconf", "scp", "netconf", "cli", "netconf", "netconf")),
+        ("xcopy without its status, and the CLI: copy over the CLI", no_status | cli, False,
+         ("netconf", "cli", "netconf", "cli", "netconf", "netconf")),
+        ("xcopy without its status: the copy RPC", no_status, False,
+         ("netconf", "netconf", "netconf", "", "netconf", "netconf")),
+        ("xcopy without its status, the copy RPC and the CLI", no_status_no_rpc, False,
+         ("netconf", "", "", "", "netconf", "")),
     ]
     for name, modules, vrf, want in cases:
         p = swxe.upgrade_plan(modules, vrf)
@@ -2103,13 +2112,14 @@ COPY_DONE = "\r\nAccessing " + IMAGE_URL + "...\r\nLoading " + IMAGE_URL + " !!\
 
 def new_iosxe_cli_mock_device_mgr(t: testing.EnvT, name: str,
                                   on_reconf: action(str) -> None, files: bool=True,
-                                  scp_recorder: ?_ScpRecorder=None) -> swdev.DeviceMgr:
+                                  scp_recorder: ?_ScpRecorder=None, xcopy_events: bool=True) -> swdev.DeviceMgr:
     """A mock device with NETCONF and the IOS XE CLI adapter beside it.
     Without files, its NETCONF has no Cisco-IOS-XE-platform-software-oper.
-    With scp_recorder, the device has an SCP adapter that gives its puts to
-    it."""
-    models = list(swxe_yang.models) if files else [swxe_yang.xcopy_rpc, swxe_yang.install_rpc,
-                                                   swxe_yang.install_oper, swxe_yang.device_hardware_oper]
+    Without xcopy_events, it has no Cisco-IOS-XE-xcopy-events. With
+    scp_recorder, the device has an SCP adapter that gives its puts to it."""
+    full = list(swxe_yang.models) if files else [swxe_yang.xcopy_rpc, swxe_yang.xcopy_events, swxe_yang.install_rpc,
+                                                 swxe_yang.install_oper, swxe_yang.device_hardware_oper]
+    models = [m for m in full if xcopy_events or m != swxe_yang.xcopy_events]
     schema = yang.compile(models)
     cli_schema = yang.compile(xecli_yang.models)
     dev_types = {
@@ -2138,6 +2148,7 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
                   running: str=OLD_RELEASE, committed: ?str=None, files: bool=True,
                   verify_delay: float=0.0, restamped: bool=False, upgrade_duration: float=0.0,
                   sized: bool=False, xcopy_records: bool=True, xcopy_status: bool=True,
+                  xcopy_events: bool=True,
                   scp_recorder: ?_ScpRecorder=None, image_url: bool=True, image_file: ?str=None,
                   vrf: ?str=None):
     """Drive one mock device with a sha512 image checksum from software intent
@@ -2272,7 +2283,7 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
 
 
     def __startup__():
-        dev_ref = new_iosxe_cli_mock_device_mgr(t, name, on_reconf, files, scp_recorder)
+        dev_ref = new_iosxe_cli_mock_device_mgr(t, name, on_reconf, files, scp_recorder, xcopy_events)
         after 0.01: start()
         after timeout: report_timeout()
 
@@ -2670,20 +2681,23 @@ actor _test_iosxe_vrf_copy_of_an_empty_file_fails_prepare(t: testing.EnvT):
 
 
 
-actor _test_iosxe_xcopy_without_records_ends_at_the_image_size(t: testing.EnvT):
-    """Without records and without the status of the xcopy, the transfer
-    ends when the file on bootflash has the image size of the intent."""
+actor _test_iosxe_xcopy_without_status_fetches_with_copy(t: testing.EnvT):
+    """A device that takes xcopy but sends no status of an xcopy, without
+    Cisco-IOS-XE-xcopy-events, fetches its image with copy over the CLI
+    instead: the size of the file on bootflash does not say that an xcopy
+    is done."""
     def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
-            testing.assertEqual(["xcopy", "install", "activate", "install-commit", "remove"], m.get_rpcs())
+            testing.assertEqual(["install", "activate", "install-commit", "remove"], m.get_rpcs(), "no xcopy")
+            testing.assertTrue(COPY_COMMAND in c.get_commands(), "copy over the CLI: {c.get_commands()}")
             t.success()
         except Exception as e:
             t.failure(e)
 
     def __startup__():
-        _StagingRun(t, "d-no-xcopy-record", DIR_EMPTY, VERIFY_EQUAL, settled, sized=True, xcopy_records=False,
-                    xcopy_status=False, timeout=6.0)
+        _StagingRun(t, "d-xcopy-no-status", DIR_EMPTY, VERIFY_EQUAL, settled, sized=True,
+                    xcopy_events=False, timeout=6.0)
 
 
 
@@ -3093,7 +3107,8 @@ actor LiveTransfers(t: testing.EnvT, path: str, url: str,
         # As the driver plans: from the adapters that are connected now.
         mods = set(d!.get_connected_modules().keys())
         wanted = [swxe.INSTALL_MODULE, swxe.CISCO_RPC_MODULE] + ([xecli_yang.MODULE] if c.cli else []) + \
-                 ([scp_yang.MODULE] if c.scp else []) + ([swxe.XCOPY_MODULE] if c.name == "xcopy" else [])
+                 ([scp_yang.MODULE] if c.scp else []) + \
+                 ([swxe.XCOPY_MODULE, swxe.XCOPY_EVENTS_MODULE] if c.name == "xcopy" else [])
         unwanted = ([] if c.cli else [xecli_yang.MODULE]) + ([] if c.scp else [scp_yang.MODULE])
         missing = [w for w in wanted if w not in mods]
         extra = [u for u in unwanted if u in mods]

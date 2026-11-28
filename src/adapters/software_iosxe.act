@@ -408,19 +408,24 @@ def upgrade_plan(modules: set[str], vrf: bool=False) -> (check: str, transfer: s
 
 def fetch_transfer(modules: set[str], vrf: bool=False) -> str:
     """Return how a device with these modules fetches its image from the
-    image URL: "netconf" with xcopy, else "cli" with the copy of the CLI
-    adapter, else "". With vrf the device fetches through a VRF, with copy,
-    not xcopy, because xcopy does not use a VRF: "cli" over the CLI, which
-    shows how far the copy is and leaves the NETCONF session free, else
-    "netconf" with the copy RPC."""
-    cli = "cli" if xecli_yang.MODULE in modules else ""
-    if vrf:
-        if cli != "":
-            return cli
-        return "netconf" if CISCO_RPC_MODULE in modules else ""
-    if XCOPY_MODULE in modules:
+    image URL. "netconf" with xcopy when the device also sends the status of
+    an xcopy, with Cisco-IOS-XE-xcopy-events: only the status, and the
+    records where the device has them, say when an xcopy has ended. Else
+    with copy: "cli" over the CLI, which shows how far the copy is and
+    leaves the NETCONF session free, else "netconf" with the copy RPC. Else
+    "". With vrf the device fetches through a VRF, with copy, because xcopy
+    does not use a VRF."""
+    if not vrf and xcopy_has_status(modules):
         return "netconf"
-    return cli
+    if xecli_yang.MODULE in modules:
+        return "cli"
+    return "netconf" if CISCO_RPC_MODULE in modules else ""
+
+
+def xcopy_has_status(modules: set[str]) -> bool:
+    """Return True if a device with these modules takes xcopy and sends the
+    status of an xcopy."""
+    return XCOPY_MODULE in modules and XCOPY_EVENTS_MODULE in modules
 
 
 def adapter_wait_left(down: dict[str, float], expected: set[str], wait: float,
@@ -1595,48 +1600,66 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             _transfer_scp()
             return
         if how == "" or _url == "":
-            module = CISCO_RPC_MODULE if vrf is not None else XCOPY_MODULE
+            xcopy = "" if vrf is not None else "no {XCOPY_MODULE} with {XCOPY_EVENTS_MODULE}, "
             if len(dev.get_unconnected_durations()) > 0:
                 _finish(NotConnectedError("download failed: no adapter that can transfer the image is connected"))
             elif how == "":
-                _fail("the device has no way to transfer the image: no {module} and no CLI adapter")
+                _fail("the device has no way to transfer the image: {xcopy}no CLI adapter and no {CISCO_RPC_MODULE}")
             else:
                 _fail("no image-url configured: without an SCP adapter, the device fetches its image")
             return
         if how == "cli":
             _transfer_cli()
             return
-        if vrf is not None:
+        if vrf is not None or not xcopy_has_status(_modules()):
             _transfer_copy(vrf)
             return
         _expect_stage = STAGE_DOWNLOAD
         gen = _gen
         _log.info("software: staging image",
                   {"url": redact_url(_url), "uuid": _uuid})
-        if XCOPY_EVENTS_MODULE in _modules():
-            _watch_xcopy(gen)
-        else:
-            _send_xcopy(gen)
+        _watch_xcopy(gen)
 
     def _watch_xcopy(gen: int) -> None:
         """Subscribe to the status of the xcopy, then send it. Only the
         status tells why an xcopy failed, and on IOS XE 17.9.5a only the
-        status tells that it ended. Send the xcopy also when the
-        subscription fails or is not in place after SUBSCRIBE_WAIT: then
-        the records and the file on bootflash end it."""
+        status tells that it ended. When the subscription fails, or is not
+        in place after SUBSCRIBE_WAIT, fetch with copy instead."""
         def on_event(ev: ?NotifEvent, err: ?Exception) -> None:
             if gen != _gen:
                 return
             if err is not None:
                 _log.info("software: no xcopy status from the device", {"error": swdev.error_text(err!)})
-                _send_xcopy(gen)
+                _copy_instead(gen, swdev.error_text(err!))
             elif ev is not None:
                 _on_xcopy_status(gen, ev.payload)
         def synced(owner_id: str) -> None:
             _send_xcopy(gen)
         _watching = True
         dev.declare_notif_subscriptions(XCOPY_OWNER, on_event, {NotifSpec(XCOPY_STATUS)}, synced)
-        after now SUBSCRIBE_WAIT: _send_xcopy(gen)
+        after now SUBSCRIBE_WAIT: _copy_instead(gen, "no subscription to the xcopy status after {SUBSCRIBE_WAIT} s")
+
+    def _copy_instead(gen: int, why: str) -> None:
+        """Fetch the image of generation gen with copy instead of xcopy,
+        because the device does not send the status of the xcopy: over the
+        CLI, else with the copy RPC. An xcopy that has gone out runs on: its
+        status, if the device sends it, or its records end it."""
+        if gen != _gen or _xcopy_sent == gen:
+            return
+        _xcopy_sent = gen
+        _expect_stage = ""
+        if _watching:
+            _watching = False
+            dev.remove_notif_subscriptions(XCOPY_OWNER)
+        mods = _modules()
+        if xecli_yang.MODULE in mods:
+            _log.info("software: fetching the image with copy over the CLI instead of xcopy", {"why": why})
+            _transfer_cli()
+        elif CISCO_RPC_MODULE in mods:
+            _log.info("software: fetching the image with the copy RPC instead of xcopy", {"why": why})
+            _transfer_copy(_vrf())
+        else:
+            _fail("download failed: no status of the xcopy ({why}), and no CLI adapter and no {CISCO_RPC_MODULE} to copy with")
 
     def _send_xcopy(gen: int) -> None:
         """Send the xcopy of the transfer of generation gen, once, and poll
@@ -1750,10 +1773,11 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
                     _report_transfer(n!)
             dev.get(listed, bootflash_filter(listing))
 
-    def _transfer_copy(vrf: str) -> None:
+    def _transfer_copy(vrf: ?str) -> None:
         """Copy the image with the copy RPC, which replies when the copy
-        ends, on a device without the IOS XE CLI adapter. Copy goes out
-        from the source interface that the device configuration sets for
+        ends, on a device without the IOS XE CLI adapter that fetches
+        through the VRF vrf, or that sends no status of an xcopy. Copy goes
+        out from the source interface that the device configuration sets for
         the scheme, and so through its VRF. IOS XE answers the RPCs of a
         NETCONF session in turn, so no read of the device shows how far the
         copy is until it ends."""
@@ -1818,10 +1842,9 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
 
     def _read_transfer(gen: int) -> None:
         """Report the size of the image file on bootflash while xcopy writes
-        it, from the listing over NETCONF, else over the CLI. A file of the
-        image size of the intent ends the transfer: IOS XE 17.9.5a records
-        no operation for an xcopy, so its records never say that it is done.
-        The check of the image that follows finds a file that is not whole."""
+        it, from the listing over NETCONF, else over the CLI. The size does
+        not say that the xcopy is done: IOS XE 17.18.2 lists the file at its
+        full size before all of it is written."""
         listing = upgrade_plan(_modules()).listing
         if listing == "":
             return
@@ -1831,10 +1854,6 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             n = staged_size(root, _filename)
             if n is not None:
                 _report_transfer(n!)
-                size = dev.get_dmc().software.image_size
-                if size is not None and n! == size!:
-                    _log.info("software: image on bootflash at its size", {"file": _filename, "size": n})
-                    _end_phase()
         dev.get(listed, bootflash_filter(listing))
 
     ####################################################################
