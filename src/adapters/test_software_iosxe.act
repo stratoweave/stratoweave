@@ -2037,7 +2037,13 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         if finished or m is None or c is None or d is None:
             return
         if "xcopy" in m!.get_rpcs():
-            c!.set_reply("dir bootflash:", DIR_STAGED)
+            s = m!.get_staged()
+            f = s.file
+            if files:
+                c!.set_reply("dir bootflash:", DIR_STAGED)
+            elif f is not None:
+                # dir is the only listing: it shows the file as xcopy writes it.
+                c!.set_reply("dir bootflash:", _dir(["packages.conf", f], size=s.size))
         if not cli_copied and COPY_COMMAND in c!.get_commands():
             # A copy over the CLI writes the file that NETCONF installs.
             cli_copied = True
@@ -2414,22 +2420,37 @@ actor _test_iosxe_slow_verify_runs_once(t: testing.EnvT):
 
 actor _test_iosxe_transfer_progress(t: testing.EnvT):
     """While xcopy writes the image, the prepare job shows how far it is,
-    from the size of the file on bootflash."""
-    var run: ?_StagingRun = None
+    from the size of the file on bootflash: in the listing over NETCONF, or
+    in dir bootflash: when NETCONF has no listing of the files."""
+    cases: list[(dev: str, files: bool)] = [
+        (dev="d-progress", files=True),
+        (dev="d-progress-dir", files=False),
+    ]
+    var runs: dict[str, _StagingRun] = {}
+    var left = 2
 
-    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
-        try:
-            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
-            r = run
-            seen = r!.get_progress_seen() if r is not None else []
-            testing.assertTrue(any([p > u64(0) and p < u64(100) for p in seen]), "a progress between 0 and 100: {seen}")
-            t.success()
-        except Exception as e:
-            t.failure(e)
+    def check(c: (dev: str, files: bool)) -> action(swxemock.IosXeSoftwareMock, xecli.CliMock, swdev.DeviceMgr, str) -> None:
+        def settled(m: swxemock.IosXeSoftwareMock, cm: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+            try:
+                testing.assertEqual("succeeded", status, c.dev + ": " + str(d.get_swmgr().get_reason()))
+                r = runs.get(c.dev)
+                seen = r.get_progress_seen() if r is not None else []
+                testing.assertTrue(any([p > u64(0) and p < u64(100) for p in seen]),
+                                   "{c.dev}: a progress between 0 and 100: {seen}")
+            except Exception as e:
+                t.failure(e)
+                return
+            left -= 1
+            if left == 0:
+                t.success()
+        return settled
 
     def __startup__():
-        run = _StagingRun(t, "d-progress", DIR_EMPTY, VERIFY_EQUAL, settled, upgrade_duration=2.0, sized=True,
-                          timeout=8.0)
+        # The xcopy of the mock takes about 2 s, near the default limit of 3 s.
+        t.timeout(10.0)
+        for c in cases:
+            runs[c.dev] = _StagingRun(t, c.dev, DIR_EMPTY, VERIFY_EQUAL, check(c), upgrade_duration=2.0,
+                                      sized=True, timeout=8.0, files=c.files)
 
 
 

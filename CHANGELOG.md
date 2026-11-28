@@ -557,6 +557,10 @@
   source-interface`. A copy RPC that leaves an empty file, as over scp
   when it cannot connect, fails prepare. fleetmgr carries the leaf to its
   devices.
+- While an xcopy runs on an IOS XE device whose NETCONF does not list the
+  files of bootflash, the adapter reads the size of the image file with
+  `dir bootflash:` over the IOS XE CLI adapter, for the progress and to
+  end the transfer at the image size.
 
 ### Fleet Manager
 - Campaigns show each device's pre-check and post-check verdicts, upgrade
