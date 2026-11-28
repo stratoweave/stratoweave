@@ -1299,6 +1299,9 @@
 - `ssh.ScpPut` and `ssh.ScpGet` copy one file to or from the server over SCP
   on an existing `Client`, without blocking. They run the server's `scp` on
   an exec channel and hold the whole file in memory. [acton-ssh#22] [#818]
+- `ssh.ScpPut` reports the bytes of the file sent so far to `on_progress`,
+  and `ssh.Channel` the bytes of all its writes to `on_write_progress`.
+  [acton-ssh#30]
 - Fixed a busy loop while a channel has writes queued and the peer's window
   is shut. [acton-ssh#22] [#818]
 - A failed connect or a dropped connection reports the socket's error, such
@@ -1621,6 +1624,7 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-ssh#25]: https://github.com/actonlang/acton-ssh/pull/25
 [acton-ssh#26]: https://github.com/actonlang/acton-ssh/pull/26
 [acton-ssh#27]: https://github.com/actonlang/acton-ssh/pull/27
+[acton-ssh#30]: https://github.com/actonlang/acton-ssh/pull/30
 [acton-yang#541]: https://github.com/stratoweave/acton-yang/pull/541
 [acton-yang#544]: https://github.com/stratoweave/acton-yang/pull/544
 [acton-yang#545]: https://github.com/stratoweave/acton-yang/pull/545
