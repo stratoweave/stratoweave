@@ -16,6 +16,10 @@ The device reports an error in the file only after all of the file is
 sent, as IOS XE does for a file system that it does not have. The adapter
 therefore checks what it can before it sends: the file in the image folder
 and the form of the remote file.
+
+While a put sends its file, the transfer list of stratoweave-scp has the
+put, with the bytes sent so far. The adapter serves the list without a
+command to the device.
 """
 
 import logging
@@ -113,10 +117,13 @@ def _settings(dmc: DeviceMetaConfig) -> ?gdata.Node:
 actor ScpPutRun(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig, inp: scp_data.stratoweave_scp__put__input,
                 cap: ?net.TCPConnectCap,
                 done: action(?gdata.Node, ?Exception) -> None,
-                on_login_failed: action() -> None, log_handler: logging.Handler):
+                on_login_failed: action() -> None,
+                on_progress: action(int, int) -> None, log_handler: logging.Handler):
     """One transfer: read the file from the image folder, log in, send it
     with ssh.ScpPut, close the connection and give done the RPC output or
-    the error. A failed login also calls on_login_failed."""
+    the error. A failed login also calls on_login_failed. From the start of
+    the send, on_progress gets the size of the file and the bytes sent so
+    far, before done."""
     _log = logging.Logger(log_handler)
     var client: ?ssh.Client = None
     var stamp: ?str = None
@@ -138,6 +145,10 @@ actor ScpPutRun(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig, inp: scp_data.strat
             c.close()
         done(out, err)
 
+    def _progress(p: ssh.ScpPut, sent: int):
+        if not finished:
+            on_progress(len(data), sent)
+
     def _sent(p: ssh.ScpPut, err: ?str):
         if err is not None:
             _log.warning("SCP: transfer failed", {"local_file": inp.local_file, "remote_file": inp.remote_file, "error": err})
@@ -155,8 +166,9 @@ actor ScpPutRun(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig, inp: scp_data.strat
             _finish(None, NotConnectedError("SSH login failed: " + swdev.error_text(err)))
             return
         _log.info("SCP: sending", {"local_file": inp.local_file, "remote_file": inp.remote_file, "size": len(data)})
+        on_progress(len(data), 0)
         ssh.ScpPut(c, inp.remote_file, data, _sent, name=remote_name(inp.remote_file),
-                   timeout=transfer_timeout(len(data)))
+                   timeout=transfer_timeout(len(data)), on_progress=_progress)
 
     def _on_close(c: ssh.Client, reason: str):
         # ScpPut reports a connection that closes during the transfer.
@@ -192,8 +204,8 @@ actor ScpPutRun(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig, inp: scp_data.strat
 
 
 actor ScpDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?Env, retry_first: float):
-    """Log in to the device to tell DeviceMgr whether it is connected, and
-    run the transfers.
+    """Log in to the device to tell DeviceMgr whether it is connected, run
+    the transfers, and keep the transfer list of the puts that send now.
 
     A change of the address, the credentials or the SSH settings logs in
     again. The driver reports its device type, so it can run beside the
@@ -207,6 +219,8 @@ actor ScpDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?Env, r
     var closed = False
     var ready = False
     var checking = False
+    # The size and the bytes sent of each put that sends now, by remote file.
+    var running: dict[str, (size: int, sent: int)] = {}
 
     def _type() -> ?str:
         d = dmc
@@ -276,6 +290,14 @@ actor ScpDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?Env, r
         checking = False
         _check(generation, retry_first)
 
+    def _sending(remote_file: str, size: int, sent: int):
+        """Record how far the put to remote_file is."""
+        running[remote_file] = (size=size, sent=sent)
+
+    def _ended(remote_file: str):
+        if remote_file in running:
+            del running[remote_file]
+
     def rpc(cb: action(?gdata.Node, ?Exception) -> None, request: gdata.Node):
         try:
             inp = put_input(request)
@@ -284,9 +306,27 @@ actor ScpDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?Env, r
             return
         d = dmc
         if d is not None and ready:
-            ScpPutRun(dev, d, inp, tcp, cb, _login_failed, log_handler)
+            remote = inp.remote_file
+            def progress(size: int, sent: int):
+                _sending(remote, size, sent)
+            def ended(out: ?gdata.Node, err: ?Exception):
+                _ended(remote)
+                cb(out, err)
+            ScpPutRun(dev, d, inp, tcp, ended, _login_failed, progress, log_handler)
         else:
             cb(None, NotConnectedError("the SCP adapter is not connected"))
+
+    def get(cb: action(?gdata.Node, ?Exception) -> None, filt: ?gdata.FNode):
+        """Give cb the transfer list, selected by filt."""
+        r = scp_data.root()
+        for remote_file, t in running.items():
+            r.transfer.create(remote_file, size=u64(t.size), sent=u64(t.sent))
+        try:
+            tree = gdata.filter(r.to_gdata(), filt)
+        except Exception as e:
+            cb(None, e)
+        else:
+            cb(tree, None)
 
     def close(on_close: ?action() -> None=None):
         closed = True
@@ -335,7 +375,7 @@ class ScpAdapter(DeviceAdapter):
         return gdata.Container({})
 
     def get(self, cb: action(?gdata.Node, ?Exception) -> None, filt: ?gdata.FNode=None):
-        cb(gdata.Container({}), None)
+        self._driver.get(cb, filt)
 
     def rpc(self, cb: action(?gdata.Node, ?Exception) -> None, gdata_rpc: gdata.Node):
         self._driver.rpc(cb, gdata_rpc)

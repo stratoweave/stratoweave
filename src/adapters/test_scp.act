@@ -108,19 +108,22 @@ def _test_put_input():
         testing.assertEqual(_input(c.rpc, c.local_file, c.remote_file), c.want, c.rpc + " " + c.local_file + " " + c.remote_file)
 
 
-actor _FakeScp(t: testing.EnvT, behaviour: str, on_listen: action(int) -> None, on_rejected: action() -> None):
+actor _FakeScp(t: testing.EnvT, behaviour: str, on_listen: action(int) -> None, on_rejected: action() -> None,
+               on_held: action() -> None):
     """An SSH server that acts as the SCP server of a device, for the user
     admin with the password admin. It calls on_rejected when it refuses a
     login. behaviour is "ok": it receives the file;
     "fail-data": it refuses the file after its data, as IOS XE does for a
     file system that it does not have; or "not-scp": it answers the exec as
-    IOS XE does without ip scp server enable."""
+    IOS XE does without ip scp server enable. When all of the file is in,
+    it calls on_held, and answers the data only when answer is called."""
     var execs: list[str] = []
     var headers: list[str] = []
     var received: list[bytes] = []
     var state = "header"
     var buf = b""
     var size = 0
+    var held: ?ssh.ServerChannel = None
 
     def _on_listen(s: ssh.Server, err: ?str):
         if err is not None:
@@ -164,6 +167,14 @@ actor _FakeScp(t: testing.EnvT, behaviour: str, on_listen: action(int) -> None, 
             received.append(buf[:size])
             buf = b""
             state = "done"
+            held = channel
+            on_held()
+
+    def answer():
+        """Answer the data of the file that came in."""
+        channel = held
+        held = None
+        if channel is not None:
             if behaviour == "fail-data":
                 channel.write(b"\x01Write failed\n")
             else:
@@ -214,24 +225,43 @@ proc def _adapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, dmc: Dmc, 
     return scp.ScpAdapter(dev, bundled_schema, dmc, registry, log_handler, env, retry_first=0.2)
 
 
+def _transfers(n: ?gdata.Node, err: ?Exception) -> list[str]:
+    """The puts in a read of the transfer list, one line each, or its error."""
+    if err is not None:
+        return ["error: " + swdev.error_text(err)]
+    lines = ["transfer {e.remote_file}: {e.sent} of {e.size} bytes sent"
+             for e in scp_data.root.from_gdata(n).transfer]
+    return lines if len(lines) > 0 else ["no transfer"]
+
+
+def _transfer_filter() -> gdata.FNode:
+    return gdata.FNode(children=[gdata.FNode(gdata.Id(scp_yang.NS, "transfer"))])
+
+
 # Each case puts local_file to remote_file on a _FakeScp with behaviour, as
 # admin with password. want is what the put gives, its size or the start of
-# its error, then what the server got.
+# its error; then the transfer list while the server holds its answer to
+# the data, if it got all of the data; then what the server got; then the
+# transfer list after the put.
 _PUT_CASES: list[(name: str, behaviour: str, local_file: str, remote_file: str, password: str, want: list[str])] = [
     (name="sent", behaviour="ok", local_file="iosxe/a.bin", remote_file="bootflash:a.bin", password="admin",
-     want=["size 5", "exec scp -t 'bootflash:a.bin'", "header C0644 5 a.bin", "data hello"]),
+     want=["size 5", "transfer bootflash:a.bin: 5 of 5 bytes sent",
+           "exec scp -t 'bootflash:a.bin'", "header C0644 5 a.bin", "data hello", "no transfer"]),
     (name="sent to an IOS XR path", behaviour="ok", local_file="iosxe/a.bin", remote_file="/harddisk:/a.bin", password="admin",
-     want=["size 5", "exec scp -t '/harddisk:/a.bin'", "header C0644 5 a.bin", "data hello"]),
+     want=["size 5", "transfer /harddisk:/a.bin: 5 of 5 bytes sent",
+           "exec scp -t '/harddisk:/a.bin'", "header C0644 5 a.bin", "data hello", "no transfer"]),
     (name="the device fails the write", behaviour="fail-data", local_file="iosxe/a.bin", remote_file="bootflash:a.bin", password="admin",
-     want=["error: SCP to bootflash:a.bin failed: Write failed", "exec scp -t 'bootflash:a.bin'", "header C0644 5 a.bin", "data hello"]),
+     want=["error: SCP to bootflash:a.bin failed: Write failed", "transfer bootflash:a.bin: 5 of 5 bytes sent",
+           "exec scp -t 'bootflash:a.bin'", "header C0644 5 a.bin", "data hello", "no transfer"]),
     (name="the device takes no SCP", behaviour="not-scp", local_file="iosxe/a.bin", remote_file="bootflash:a.bin", password="admin",
-     want=["error: SCP to bootflash:a.bin failed: unexpected SCP reply: Administratively disabled.", "exec scp -t 'bootflash:a.bin'"]),
+     want=["error: SCP to bootflash:a.bin failed: unexpected SCP reply: Administratively disabled.",
+           "exec scp -t 'bootflash:a.bin'", "no transfer"]),
     (name="no such file", behaviour="ok", local_file="missing.bin", remote_file="bootflash:missing.bin", password="admin",
-     want=["error: cannot read missing.bin in the image folder: "]),
+     want=["error: cannot read missing.bin in the image folder: ", "no transfer"]),
     (name="no file name", behaviour="ok", local_file="iosxe/a.bin", remote_file="bootflash:", password="admin",
-     want=["error: invalid remote file 'bootflash:': it names no file"]),
+     want=["error: invalid remote file 'bootflash:': it names no file", "no transfer"]),
     (name="the login fails", behaviour="ok", local_file="iosxe/a.bin", remote_file="bootflash:a.bin", password="wrong",
-     want=["error: the SCP adapter is not connected"]),
+     want=["error: the SCP adapter is not connected", "no transfer"]),
 ]
 
 
@@ -245,6 +275,7 @@ actor _test_put(t: testing.EnvT):
     var dev: ?swdev.DeviceMgr = None
     var asked = False
     var finished = False
+    var held_lines: list[str] = []
 
     def finish(err: ?Exception):
         if finished:
@@ -259,11 +290,43 @@ actor _test_put(t: testing.EnvT):
         else:
             t.success()
 
+    def ended(result: str):
+        """Read the transfer list after the put, then check the case."""
+        def read(n: ?gdata.Node, err: ?Exception):
+            got = [result] + held_lines
+            s = server
+            if s is not None:
+                got.extend(s.seen())
+            got.extend(_transfers(n, err))
+            check(got)
+        d = dev
+        if d is not None:
+            d.get(read, _transfer_filter())
+
+    def held():
+        """Read the transfer list while the server holds its answer to the
+        data, until the put has sent all of the file, then let the server
+        answer."""
+        read_held(100)
+
+    def read_held(tries: int):
+        def read(n: ?gdata.Node, err: ?Exception):
+            entries = list(scp_data.root.from_gdata(n).transfer) if err is None else []
+            if tries > 0 and (len(entries) == 0 or any([e.sent != e.size for e in entries])):
+                after now 0.01: read_held(tries - 1)
+                return
+            held_lines = _transfers(n, err)
+            s = server
+            if s is not None:
+                s.answer()
+        d = dev
+        if d is not None:
+            d.get(read, _transfer_filter())
+
     def check(got: list[str]):
         c = _PUT_CASES[index]
         s = server
         if s is not None:
-            got.extend(s.seen())
             s.close()
         server = None
         try:
@@ -283,11 +346,11 @@ actor _test_put(t: testing.EnvT):
         c = _PUT_CASES[index]
         def done(out: ?scp_data.stratoweave_scp__put__output, err: ?Exception):
             if err is not None:
-                check(["error: " + swdev.error_text(err)])
+                ended("error: " + swdev.error_text(err))
             elif out is not None:
-                check(["size " + str(out.size)])
+                ended("size " + str(out.size))
             else:
-                check(["no output"])
+                ended("no output")
         scp_data.rpc_root(swdev.DeviceTreeProvider(d)).put(done, scp_data.stratoweave_scp__put__input(c.local_file, c.remote_file))
 
     def ask():
@@ -327,7 +390,8 @@ actor _test_put(t: testing.EnvT):
         if index >= len(_PUT_CASES):
             finish(None)
             return
-        server = _FakeScp(t, _PUT_CASES[index].behaviour, listening, rejected)
+        held_lines = []
+        server = _FakeScp(t, _PUT_CASES[index].behaviour, listening, rejected, held)
 
     def __startup__():
         t.timeout(20.0)

@@ -365,6 +365,9 @@
   `DeviceRegistry` and `DeviceMgr` take `images`, an
   `image_dir.ImageReader` of the image folder; StratoWeave gives them one
   when `software.image_dir` is set.
+- The `transfer` list of the SCP adapter has each `put` that sends its file
+  now, with the file's `size` and the bytes `sent` so far. The adapter
+  answers a read of it without a command to the device.
 
 ### Software Images & Upgrades
 - Software images can be uploaded over HTTP into an image folder, set with
