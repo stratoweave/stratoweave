@@ -31,7 +31,9 @@ originates one prefix into each VRF so every CE receives at least one route.
 
 ## Prerequisites
 
-- containerlab, docker, sshpass, jq, just
+- docker, sshpass, jq, just, and containerlab or its image: where
+  `containerlab` is not installed, the recipes run it from
+  `ghcr.io/srl-labs/clab` (`CLAB_IMAGE`), as the minisys tests do
 - pull access to the private packages `just pull` fetches with your
   registry login (`docker login ghcr.io` once): the vrnetlab c8000v image
   `ghcr.io/stratoweave/vr-c8000v:17.18.02`, override with `C8000V_IMAGE`,
@@ -100,6 +102,8 @@ is back at the pre-check's baseline before the commit goes out.
 
 ## Transfer tests
 
+    just NODES=ce1,image-server start           # only what the tests need
+    just CES=ce1 wait
     just transfer-test ce1                      # the live transfer tests of the library on ce1
 
 The IOS XE adapter stages a file of random bytes on the CE in each way it
