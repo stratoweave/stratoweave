@@ -1377,6 +1377,13 @@
   fails.
 
 ### Testing & CI
+- A live test with the tag `iosxe-transfer` stages a file on a real IOS XE
+  device in each way the IOS XE adapter transfers an image: over SCP, with
+  xcopy, with copy over the CLI and with the copy RPC. It checks the
+  progress that prepare showed and the file on bootflash. The `scp` live
+  test reads the transfer list of the SCP adapter while it sends. `just
+  transfer-test` runs both on a CE of the fleetmgr lab, and the testing
+  guide lists the tags of the tests against real devices.
 - Downstream upgrade PRs run `make gen`, so changes to generated code don't
   break the downstream's checks. [#706]
 - Removed the actor pipe restart stress test, which was too slow for CI.
