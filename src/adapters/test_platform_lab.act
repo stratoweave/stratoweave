@@ -9,6 +9,7 @@
 #
 
 import testing
+import time
 import std.xml as xml
 import yang
 import yang.gdata as ygdata
@@ -48,13 +49,16 @@ WANT: dict[str, str] = {
     "arcos": "arcos 8.2.1A.P4 Virtual None",
 }
 
+# The uptime in XRD_VERSION, 19 minutes. XRd tells only its uptime, so the
+# probe subtracts it from our clock.
+XRD_UPTIME = 19 * 60
+
 # The last boot in each device's recorded replies. The cRPD refuses the RPC
 # of the uptime. The XRv 9000 replies were recorded before the probes read
-# the last boot. XRd and ArcOS answer the reads of the probes
-# without one.
+# the last boot.
 LAST_BOOT: dict[str, ?int] = {
     "crpd": None,
-    "xrd": None,
+    "xrd": lab.XRD_VERSION_TIME - XRD_UPTIME,
     "xrv9k": None,
     # 2026-11-28T19:40:36Z
     "srl": 1795894836,
@@ -64,7 +68,8 @@ LAST_BOOT: dict[str, ?int] = {
     "sros": 1795895608,
     # 2026-11-28T19:31:27Z
     "srsim": 1795894287,
-    "arcos": None,
+    # 2026-11-28T19:50:44Z less 18 minutes
+    "arcos": 1795894364,
 }
 
 # The Junos probe reads no YANG, but the mock lists the modules of its
@@ -144,9 +149,9 @@ def _test_lab_replies():
         "crpd": junos.platform(xml.decode(lab.CRPD_SOFTWARE_INFORMATION),
                                xml.decode(lab.CRPD_SYSTEM_INFORMATION), None),
         "xrd": iosxr.platform(_data(xr_yang.models, [lab.XRD_VERSION]),
-                              _data(xr_yang.models, [lab.XRD_INVENTORY]), None, 0),
+                              _data(xr_yang.models, [lab.XRD_INVENTORY]), lab.XRD_VERSION_TIME),
         "xrv9k": iosxr.platform(_data(xr_yang.models, [lab.XRV9K_VERSION]),
-                                _data(xr_yang.models, [lab.XRV9K_INVENTORY]), None, 0),
+                                _data(xr_yang.models, [lab.XRV9K_INVENTORY]), lab.XRD_VERSION_TIME),
         "srl": srlinux.platform(_data(srl_yang.models, [lab.SRL_VERSION]),
                                 _data(srl_yang.models, [lab.SRL_CHASSIS])),
         "c8000v": iosxe.platform(_data(xe_yang.models, [lab.C8000V_HARDWARE])),
@@ -162,16 +167,18 @@ def _test_lab_replies():
 
 
 proc def _OverNetconf(t: testing.EnvT, device: str, models: list[str],
-                      replies: list[str], rpcs: dict[str, str]):
+                      replies: list[str], rpcs: dict[str, str], uptime: ?int=None):
     schema = yang.compile(models)
-    _OverNetconfActor(t, device, models, replies, rpcs, schema)
+    _OverNetconfActor(t, device, models, replies, rpcs, uptime, schema)
 
 
 actor _OverNetconfActor(t: testing.EnvT, device: str, models: list[str],
-                        replies: list[str], rpcs: dict[str, str], schema):
+                        replies: list[str], rpcs: dict[str, str], uptime: ?int, schema):
     """A mock NETCONF server serves the device's recorded replies: replies
     to a get, rpcs by the name of the RPC. DeviceMgr with the default probes
-    must publish WANT[device] and LAST_BOOT[device].
+    must publish WANT[device] and LAST_BOOT[device]. When the device tells
+    only its uptime, the last boot must be that uptime before our clock
+    while the test runs.
 
     The replies are attached after the connect, so the first read can find
     none, or only part of them when the probe does two gets. So the platform
@@ -179,10 +186,14 @@ actor _OverNetconfActor(t: testing.EnvT, device: str, models: list[str],
     values."""
     var finished = False
     var last = "nothing"
+    var started = time.time().unix_s()
     want = WANT[device]
     want_boot = LAST_BOOT[device]
 
     def boot_ok(b: ?u64) -> bool:
+        u = uptime
+        if u is not None:
+            return b is not None and int(b) >= started - u and int(b) <= time.time().unix_s() - u
         w = want_boot
         if w is not None:
             return b is not None and int(b) == w
@@ -249,7 +260,8 @@ actor _OverNetconfActor(t: testing.EnvT, device: str, models: list[str],
         end(ValueError("no mock server"))
 
     def timeout() -> None:
-        end(ValueError("{device}: timed out, last published {last}, want {want} {want_boot}"))
+        boot = "{want_boot}" if uptime is None else "{uptime} seconds before our clock"
+        end(ValueError("{device}: timed out, last published {last}, want {want} {boot}"))
 
     def __startup__():
         dev.set_platform_retry(0.05)
@@ -275,7 +287,7 @@ actor _test_lab_xrd_over_netconf(t: testing.EnvT):
 
     def __startup__():
         # The mock has no inventory, as XRd has none.
-        _OverNetconf(t, "xrd", xr_yang.models, [lab.XRD_VERSION], {})
+        _OverNetconf(t, "xrd", xr_yang.models, [lab.XRD_VERSION], {}, XRD_UPTIME)
 
 
 actor _test_lab_xrv9k_over_netconf(t: testing.EnvT):
