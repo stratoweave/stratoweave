@@ -324,7 +324,7 @@
   probe the one in `show version`, from StratoWeave's clock. A new read of
   the same boot keeps the published last boot. The IOS XE CLI adapter has
   the uptime in `version/uptime`. `ncurl platform` prints the last boot.
-  [#865]
+  [#865] [#893]
 - Fixed a NETCONF resync or checked edit that never finished when the device
   configuration does not match the schema, like a value outside a range. The
   resync now fails with the decode error. A checked edit fails with it before
@@ -1629,6 +1629,7 @@ next. Give it a spin. We’d love to hear what you think.
 [#870]: https://github.com/stratoweave/stratoweave/pull/870
 [#871]: https://github.com/stratoweave/stratoweave/pull/871
 [#872]: https://github.com/stratoweave/stratoweave/pull/872
+[#893]: https://github.com/stratoweave/stratoweave/pull/893
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
