@@ -29,10 +29,17 @@
 # Install RPCs are asynchronous. An <ok/> reply means accepted, not complete.
 # The adapter polls operational state for completion.
 #
+# Each step plans from the adapters that are connected. Before staging,
+# after a reload, and before commit, rollback and cleanup, the driver waits
+# for the adapters that are not connected: EXPECTED_ADAPTER_WAIT for an
+# adapter that DeviceMgr expects back, because it had a connection before,
+# and ADAPTER_WAIT for another one.
+#
 # While a job runs, the driver reports its step to the SoftwareManager: the
 # transaction of the operation that runs, as "add: extract", from the
 # records, or the step line of an install command over the CLI; the bytes
-# of a transfer; and "waiting for the device to boot" while it reloads.
+# of a transfer; "waiting for the device to boot" while it reloads; and
+# "waiting for iosxe to connect" while it waits for adapters.
 #
 # See src/adapters/test_software_iosxe.act for the device side, mocked.
 #
@@ -79,13 +86,20 @@ STAGE_ADD_END = "install-txn-add-postchk"
 
 POLL_PERIOD = 10.0
 RELOAD_POLL_PERIOD = 20.0
-# Seconds that an adapter can be without a connection before staging stops
+# Seconds that an adapter can be without a connection before a step stops
 # waiting for it, such as an IOS XE CLI adapter that connects after NETCONF.
 # Without it the plan lacks its steps: without the CLI, the image cannot be
 # checked, so it is transferred again. The time counts from when the adapter
-# lost its connection, so later stages of the same upgrade do not wait for
+# lost its connection, so later steps of the same upgrade do not wait for
 # an adapter that never connects, like NETCONF on IOS XE 16.8.
 ADAPTER_WAIT = 120.0
+# Seconds that a step waits for an adapter that DeviceMgr expects back,
+# because it had a connection before, as after a reload. NETCONF on IOS XE
+# starts minutes after the CLI: about 3 minutes later on a real device.
+EXPECTED_ADAPTER_WAIT = 600.0
+# Seconds before the auto-abort timer ends that the commit needs. A commit
+# that waits for adapters goes on with the adapters that are there by then.
+COMMIT_ROOM = 60.0
 ADAPTER_POLL = 5.0
 # Seconds that a transfer waits for its subscription to the status of the
 # xcopy before it sends the xcopy without it.
@@ -409,15 +423,31 @@ def fetch_transfer(modules: set[str], vrf: bool=False) -> str:
     return cli
 
 
-def adapter_wait_left(down: dict[str, float], wait: float) -> float:
-    """Return the seconds that staging still waits for the adapters that
-    are not connected, from the seconds that each has been without a
-    connection. 0 means stage now: no adapter is missing, or each missing
-    one has been without a connection for wait."""
+def adapter_wait_left(down: dict[str, float], expected: set[str], wait: float,
+                      expected_wait: float) -> float:
+    """Return the seconds that a step still waits for the adapters that are
+    not connected, from the seconds that each has been without a
+    connection. A step waits expected_wait for an adapter in expected,
+    which had a connection before, and wait for another one. 0 means go
+    on now: no adapter is missing, or each missing one has been without a
+    connection for its wait."""
     left = 0.0
-    for d in down.values():
-        if wait - d > left:
-            left = wait - d
+    for t, d in down.items():
+        w = expected_wait if t in expected else wait
+        if w - d > left:
+            left = w - d
+    return left
+
+
+def commit_wait_left(left: float, activated_at: ?int, now: int) -> float:
+    """Return the seconds that the commit still waits for adapters: left,
+    but no longer than until COMMIT_ROOM before the auto-abort timer of the
+    activate at activated_at ends. activated_at and now are monotonic
+    seconds; without an activate time, left."""
+    a = activated_at
+    if a is not None:
+        window = float(AUTO_ABORT_TIMER_MIN * 60 - (now - a)) - COMMIT_ROOM
+        return window if window < left else left
     return left
 
 
@@ -1002,7 +1032,8 @@ def remove_inactive_input(uuid: str) -> ixrpc.Cisco_IOS_XE_install_rpc__remove__
 actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
                           poll_period: float=POLL_PERIOD,
                           reload_poll_period: float=RELOAD_POLL_PERIOD,
-                          adapter_wait: float=ADAPTER_WAIT):
+                          adapter_wait: float=ADAPTER_WAIT,
+                          expected_adapter_wait: float=EXPECTED_ADAPTER_WAIT):
     """Serializes IOS XE software jobs and owns their polling state.
 
     One job at a time. Install is two phases: add, then activate the added
@@ -1279,28 +1310,49 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         if not _image_source(release):
             return
         _then_add = False
-        _stage_when_connected(_gen, False)
+        _when_connected(_gen, False, "stage")
 
-    def _stage_when_connected(gen: int, waited: bool) -> None:
-        """Stage once every adapter of the device is connected, because the
-        plan follows the modules of the adapters that are connected. Stage
-        with the adapters that are there once each missing one has been
-        without a connection for adapter_wait."""
+    def _when_connected(gen: int, waited: bool, then: str) -> None:
+        """Go on with the step then once every adapter of the device is
+        connected, because the plan follows the modules of the adapters
+        that are connected. Go on with the adapters that are there once
+        each missing one has been without a connection for its wait:
+        expected_adapter_wait for an adapter that DeviceMgr expects back,
+        adapter_wait for another one. The commit waits no longer than
+        commit_wait_left allows."""
         if gen != _gen:
             return
         down = dev.get_unconnected_durations()
         missing = list(down.keys())
-        left = adapter_wait_left(down, adapter_wait)
+        left = adapter_wait_left(down, dev.get_expected_adapters(), adapter_wait, expected_adapter_wait)
+        if then == "commit":
+            secs, nanos = time.get_monotonic()
+            left = commit_wait_left(left, _activated_at, secs)
         if len(missing) == 0:
-            _stage()
+            _go(then)
         elif left <= 0.0:
-            _log.warning("software: staging without adapters that are not connected", {"adapters": missing})
-            _stage()
+            _log.warning("software: going on without adapters that are not connected",
+                         {"step": then, "adapters": missing})
+            _go(then)
         else:
             if not waited:
-                _log.info("software: waiting for adapters before staging", {"adapters": missing, "wait": left})
+                _log.info("software: waiting for adapters", {"step": then, "adapters": missing, "wait": left})
+                _step("waiting for " + ", ".join(missing) + " to connect")
             step = ADAPTER_POLL if ADAPTER_POLL < left else left
-            after now step: _stage_when_connected(gen, True)
+            after now step: _when_connected(gen, True, then)
+
+    def _go(then: str) -> None:
+        """Run the step that _when_connected waited for."""
+        if then == "stage":
+            _stage()
+        elif then == "booted":
+            _end_phase()
+        elif then == "commit":
+            _commit()
+        elif then == "abort":
+            _abort()
+        else:
+            _remove_inactive("cleanup")
 
     def _stage(removed: bool=False) -> None:
         """Make sure that the device has the image. A release that the
@@ -1804,7 +1856,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         _abort_then_install = False
         _leaving = ""
         _room_removed = False
-        _stage_when_connected(_gen, False)
+        _when_connected(_gen, False, "stage")
 
     def _install_mode() -> None:
         """Refuse to install when the running configuration has changes
@@ -2104,6 +2156,9 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             _log.info("software: committed with the activation", {"release": _release})
             _finish(None)
             return
+        _when_connected(_gen, False, "commit")
+
+    def _commit() -> None:
         if upgrade_plan(_modules()).install == "cli":
             gen = _gen
             _log.info("software: committing over the CLI", {"release": _release})
@@ -2154,6 +2209,10 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         if _committed:
             _fail("the conversion to install mode committed {_release}: nothing to abort")
             return
+        _when_connected(_gen, False, "abort")
+
+    def _abort() -> None:
+        previous = _want
         if upgrade_plan(_modules()).install == "cli":
             gen = _gen
             _log.info("software: aborting over the CLI, device will reload", {"previous": str(previous)})
@@ -2343,7 +2402,10 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
                 return
             if _reached(got!):
                 _log.info("software: device booted", {"release": got!})
-                _end_phase()
+                # Stop the polls, then let the adapters that the device had
+                # before the reload come back before the next step.
+                _gen += 1
+                _when_connected(_gen, False, "booted")
             else:
                 _log.debug("software: the device runs another release, reading again",
                            {"release": got!})
@@ -2360,7 +2422,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         and the next upgrade needs the room."""
         if not _start("cleanup", done, _release):
             return
-        _remove_inactive("cleanup")
+        _when_connected(_gen, False, "cleanup")
 
 
 class IosXeSoftwareAdapter(swdev.SoftwareAdapter):
@@ -2386,13 +2448,14 @@ class IosXeSoftwareAdapter(swdev.SoftwareAdapter):
                  log_handler: logging.Handler, env: ?Env,
                  poll_period: float=POLL_PERIOD,
                  reload_poll_period: float=RELOAD_POLL_PERIOD,
-                 adapter_wait: float=ADAPTER_WAIT):
+                 adapter_wait: float=ADAPTER_WAIT,
+                 expected_adapter_wait: float=EXPECTED_ADAPTER_WAIT):
         # The periods are parameters only so a test can drive them fast.
         # A device type names a small factory that calls this with defaults;
         # `_fast_adapter` in adapters.test_software_iosxe is the pattern.
         self._log_handler = log_handler
         self._driver = IosXeSoftwareDriver(dev, log_handler, poll_period,
-                                          reload_poll_period, adapter_wait)
+                                          reload_poll_period, adapter_wait, expected_adapter_wait)
 
     def supports_mocking(self) -> bool:
         return True

@@ -206,10 +206,17 @@ While prepare or install runs, the adapter can tell the device's
 over NETCONF when the device has the module for it, and over the IOS XE CLI
 adapter when the device has that as an extra adapter and lacks the module,
 as IOS XE 16.8 on a C1111 lacks NETCONF. It plans from the adapters that are
-connected, so after a reload a step runs over whichever adapter is back.
-Before it stages, it waits for an adapter that is not connected until that
-adapter has been without a connection for 2 minutes. An adapter that never
-connects, like NETCONF on 16.8, holds up only the first stage of an upgrade.
+connected. Before it stages, after a reload, and before a commit, a rollback
+or a cleanup, it waits for the adapters that are not connected. It waits up
+to 10 minutes from the loss of the connection for an adapter that the device
+manager expects back, because it had a connection with its present address,
+credentials and SSH settings, and up to 2 minutes for another one. After a
+reload, NETCONF on IOS XE starts minutes after the CLI, about 3 minutes later
+on a real device, so the upgrade goes on over the adapters it started with.
+An adapter that never connects, like NETCONF on 16.8, holds up only the first
+step that waits. The wait ends as soon as every adapter is back, and the job
+says `waiting for <adapters> to connect` meanwhile. A commit waits no longer
+than until a minute before the device goes back on its own.
 
 | Step | NETCONF | CLI |
 | --- | --- | --- |

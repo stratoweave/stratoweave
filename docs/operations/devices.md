@@ -231,6 +231,14 @@ servers on one device can need different settings: on a C1111 with IOS XE
 17.9, an RSA key needs `public-key-algorithm ssh-rsa` on the CLI port but not
 on the NETCONF port. `state/adapter` shows whether each adapter is connected.
 
+The device manager remembers which adapters have had a connection with their
+present address, credentials and SSH settings, and expects those back after
+a lost connection, as after a reload: `DeviceMgr.get_expected_adapters()`. An
+adapter is no longer expected when it is built again, removed, or its
+connection settings change. A software adapter waits longer for an expected
+adapter than for one that has never connected; the IOS XE adapter waits 10
+minutes instead of 2.
+
 An adapter runs as an extra adapter when it reports its device type with its
 modules, `dev.on_connect(modules, schema_key, dmc.type)`, and a lost
 connection with `dev.on_disconnect(dmc.type)`. A report without the device type

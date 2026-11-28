@@ -16,7 +16,8 @@ import device as swdev
 import device_oper as swdevoper
 import adapters.netconf as swna
 import test_devicemgr_netconf as fixture
-from adapters.adapter import DeviceAdapter, NoAdapter, MockAdapter, NotifSpec, NotifEvent, ModCap
+from adapters.adapter import DeviceAdapter, NoAdapter, MockAdapter, NotifSpec, NotifEvent, ModCap, \
+    SubscriptionStatus
 from device_schema import DeviceSchema
 
 from device_meta_config import \
@@ -754,6 +755,122 @@ actor TestUnconnectedDurationsActor(t: testing.EnvT, dev):
 
     def __startup__():
         check()
+
+
+
+class _QuietAdapter(DeviceAdapter):
+    """An adapter that reports no connection by itself: the test reports
+    them. It mocks, so that mock mode keeps it, and it is no NoAdapter,
+    which DeviceMgr replaces at each configuration."""
+    def __init__(self, log_handler, env: ?Env):
+        self._log_handler = log_handler
+        self._env = env
+
+    def supports_mocking(self) -> bool:
+        return True
+
+    def set_dmc(self, new_dmc):
+        pass
+
+    def configure(self, done, new_diff, new_conf, running_conf):
+        done(None, None)
+
+    def get_capabilities(self):
+        return []
+
+    def subscription_method(self) -> str:
+        return "poll"
+
+    def subscription_status(self) -> SubscriptionStatus:
+        return SubscriptionStatus("poll")
+
+    def get_modules(self):
+        return {}
+
+    def fetch_config(self, done: action(?ygdata.Node, ?Exception) -> None):
+        done(ygdata.Container({}), None)
+
+    def get_config(self):
+        return ygdata.Container({})
+
+    def rpc(self, cb: action(?ygdata.Node, ?Exception) -> None, gdata_rpc: ygdata.Node) -> None:
+        cb(None, None)
+
+    def rpc_xml(self, cb: action(?xml.Node, ?Exception) -> None, xml_rpc: xml.Node) -> None:
+        cb(None, None)
+
+    def get(self, cb: action(?ygdata.Node, ?Exception) -> None, filt: ?ygdata.FNode=None) -> None:
+        cb(ygdata.Container({}), None)
+
+    def declare_subscriptions(self, owner_id: str, cb: action(?ygdata.Node, ?Exception) -> None,
+                              want: set[ygdata.SubscriptionSpec], synced: ?action(str) -> None=None):
+        pass
+
+    def remove_subscriptions(self, owner_id: str):
+        pass
+
+
+def _quiet(dev: swdev.DeviceMgr, schema: DeviceSchema, dmc: DeviceMetaConfig,
+           registry: swdev.SchemaRegistry, log_handler: logging.Handler,
+           env: ?Env) -> DeviceAdapter:
+    return _QuietAdapter(log_handler, env)
+
+
+def _expecting_dmc(config: str) -> DeviceMetaConfig:
+    """A device of type "a" with the extra adapter "b", in one of the
+    configurations of _test_expected_adapters."""
+    password = "other" if config == "credentials" else "admin"
+    dmc = DeviceMetaConfig("expected", Credentials("admin", password), type="a")
+    dmc.address.create("mgmt", "192.0.2.1", port=u64(830))
+    if config != "no b":
+        b = dmc.extra_adapter.create("b")
+        if config == "b port":
+            b.port = u64(2022)
+    return dmc
+
+
+proc def _test_expected_adapters(t: testing.EnvT):
+    """An adapter is expected once it has had a connection, also after it
+    lost it, until it is built again, removed, or its address, credentials
+    or SSH settings change."""
+    types = {"a": swdev.DeviceType("a", _quiet, yang.compile([MODEL_A])),
+             "b": swdev.DeviceType("b", _quiet, yang.compile([MODEL_B]))}
+    dev = swdev.DeviceMgr(types, None, "expected", t.log_handler, lambda n: None, swdev.SchemaRegistry())
+    TestExpectedAdaptersActor(t=t, dev=dev)
+
+
+actor TestExpectedAdaptersActor(t: testing.EnvT, dev):
+    # Each step: what the test does to the device, and the adapters that
+    # the device expects then.
+    steps: list[(what: str, arg: str, want: list[str])] = [
+        (what="config", arg="base", want=[]),
+        (what="connect", arg="a", want=["a"]),
+        (what="connect", arg="b", want=["a", "b"]),
+        (what="disconnect", arg="b", want=["a", "b"]),
+        (what="disconnect", arg="a", want=["a", "b"]),
+        (what="config", arg="base", want=["a", "b"]),
+        (what="config", arg="b port", want=["a"]),
+        (what="connect", arg="b", want=["a", "b"]),
+        (what="config", arg="no b", want=["a"]),
+        (what="config", arg="base", want=["a"]),
+        (what="connect", arg="b", want=["a", "b"]),
+        (what="config", arg="credentials", want=[]),
+        (what="connect", arg="a", want=["a"]),
+    ]
+
+    def __startup__():
+        try:
+            for s in steps:
+                if s.what == "config":
+                    dev.set_dmc(_expecting_dmc(s.arg))
+                elif s.what == "connect":
+                    dev.on_connect({}, None, s.arg)
+                else:
+                    dev.on_disconnect(s.arg)
+                testing.assertEqual(s.want, sorted(list(dev.get_expected_adapters())), s.what + " " + s.arg)
+            t.success()
+        except Exception as e:
+            t.failure(e)
 
 
 
