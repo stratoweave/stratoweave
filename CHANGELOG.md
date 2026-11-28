@@ -365,6 +365,9 @@
   `DeviceRegistry` and `DeviceMgr` take `images`, an
   `image_dir.ImageReader` of the image folder; StratoWeave gives them one
   when `software.image_dir` is set.
+- The `transfer` list of the SCP adapter has each `put` that sends its file
+  now, with the file's `size` and the bytes `sent` so far. The adapter
+  answers a read of it without a command to the device.
 
 ### Software Images & Upgrades
 - Software images can be uploaded over HTTP into an image folder, set with
@@ -526,8 +529,10 @@
   Gbit/s by default. [#856]
 - The software intent of a device has `image-file`, the image's file in the
   image folder. The IOS XE adapter sends `image-file` with the SCP adapter
-  when the device has one, and needs no `image-url` then; it reports the
-  size of the file on bootflash while it sends. A device that answers
+  when the device has one, and needs no `image-url` then; while it sends,
+  it reports the bytes sent from the transfer list of the SCP adapter, or
+  the size of the file on bootflash when the adapter does not answer. A
+  device that answers
   `Administratively disabled.` needs `ip scp server enable`, and the
   prepare fails with that.
 - A failed IOS XE xcopy fails prepare at once, with the reason of the
@@ -552,6 +557,10 @@
   source-interface`. A copy RPC that leaves an empty file, as over scp
   when it cannot connect, fails prepare. fleetmgr carries the leaf to its
   devices.
+- While an xcopy runs on an IOS XE device whose NETCONF does not list the
+  files of bootflash, the adapter reads the size of the image file with
+  `dir bootflash:` over the IOS XE CLI adapter, for the progress and to
+  end the transfer at the image size.
 
 ### Fleet Manager
 - Campaigns show each device's pre-check and post-check verdicts, upgrade
@@ -1299,6 +1308,9 @@
 - `ssh.ScpPut` and `ssh.ScpGet` copy one file to or from the server over SCP
   on an existing `Client`, without blocking. They run the server's `scp` on
   an exec channel and hold the whole file in memory. [acton-ssh#22] [#818]
+- `ssh.ScpPut` reports the bytes of the file sent so far to `on_progress`,
+  and `ssh.Channel` the bytes of all its writes to `on_write_progress`.
+  [acton-ssh#30]
 - Fixed a busy loop while a channel has writes queued and the peer's window
   is shut. [acton-ssh#22] [#818]
 - A failed connect or a dropped connection reports the socket's error, such
@@ -1352,6 +1364,9 @@
   `Build.act`, with minisys and fleetmgr as the examples, where it described
   a generator program and `make gen`. It says how a new application gets its
   `device_types.act`, from `device_types_source()`.
+- The software upgrade reference has tables of the IOS XE image transfers:
+  when each one runs, where its progress comes from, how it ends and how it
+  fails.
 
 ### Testing & CI
 - Downstream upgrade PRs run `make gen`, so changes to generated code don't
@@ -1621,6 +1636,7 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-ssh#25]: https://github.com/actonlang/acton-ssh/pull/25
 [acton-ssh#26]: https://github.com/actonlang/acton-ssh/pull/26
 [acton-ssh#27]: https://github.com/actonlang/acton-ssh/pull/27
+[acton-ssh#30]: https://github.com/actonlang/acton-ssh/pull/30
 [acton-yang#541]: https://github.com/stratoweave/acton-yang/pull/541
 [acton-yang#544]: https://github.com/stratoweave/acton-yang/pull/544
 [acton-yang#545]: https://github.com/stratoweave/acton-yang/pull/545

@@ -270,6 +270,15 @@ of the file is sent; that error is a `PermanentError`. A connection that
 ends the transfer gives a `TransientError`. Transfers of one file at the
 same time share one copy of it in memory.
 
+While a `put` sends its file, the `transfer` list of `stratoweave-scp`
+(config false, keyed by `remote-file`) has it, with the `size` of the file
+and the bytes `sent` so far. The adapter answers a read of the list without
+a command to the device, so a software driver can show the progress of a
+transfer on any platform. A byte counts as sent when the SSH connection has
+taken it; the device may not have written it yet. How the IOS XE software
+adapter picks a transfer and follows it is in
+[Image transfer](../reference/software-upgrade.md#image-transfer).
+
 ## Device logs
 
 Every device writes its own log file, `devices/<name>.log` in the log
