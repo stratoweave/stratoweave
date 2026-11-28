@@ -16,7 +16,7 @@ the function `derive_modules` in `minisys/src/spec.act`:
 ```acton
 mibs = []
 for name in ["IANAifType-MIB", "IF-MIB", "SNMPv2-MIB"]:
-    mibs.append(inputs["gen/mibs/ietf-snmp/" + name].read().decode())
+    mibs.append(inputs["spec/mibs/ietf-snmp/" + name].read().decode())
 snmp_device = swbuild.DeviceType.from_mib_texts("ietf_snmp", mibs, ["SNMPv2-MIB", "IF-MIB"])
 ```
 
@@ -32,7 +32,7 @@ derived_modules = {
         mini.sysspec
     }: (
         function=spec.derive_modules,
-        inputs=["gen/yang/", "gen/mibs/ietf-snmp/IANAifType-MIB", "gen/mibs/ietf-snmp/IF-MIB", "gen/mibs/ietf-snmp/SNMPv2-MIB"]
+        inputs=["spec/yang/", "spec/mibs/ietf-snmp/IANAifType-MIB", "spec/mibs/ietf-snmp/IF-MIB", "spec/mibs/ietf-snmp/SNMPv2-MIB"]
     )
 }
 ```
@@ -125,7 +125,7 @@ Changing the password reconnects the client with the new community.
 ## Mini example
 
 The mini system's `ietf_snmp` device type uses `SNMPv2-MIB` and `IF-MIB`, vendored
-with the imported `IANAifType-MIB` in `minisys/gen/mibs/ietf-snmp`. The translated
+with the imported `IANAifType-MIB` in `minisys/spec/mibs/ietf-snmp`. The translated
 model preserves the MIB structure and names: interface rows are at
 `IF-MIB/ifTable/ifEntry`, and the `ifXEntry` augmentation adds the 64-bit
 counters to those rows. This is a different schema from the `ietf-interfaces`

@@ -77,9 +77,9 @@
   and `mini.devices.ietf_snmp`, are derived modules. The entry in
   `derived_modules` of `minisys/Build.act` names them, with the function
   `spec.derive_modules` of `minisys/src/spec.act`, and with the YANG files
-  below `gen/yang/` and the three MIB files below `gen/mibs/ietf-snmp/` as
+  below `spec/yang/` and the three MIB files below `spec/mibs/ietf-snmp/` as
   its input files. The 23 modules have no file under `src/` and are not
-  committed. The generator program of `minisys/gen`, `minisys/Justfile`, and
+  committed. The generator program of minisys, `minisys/Justfile`, and
   the Makefile targets `gen-mini`, `gen-mini-ldep` and
   `check-mini-is-up-to-date` are removed.
 
