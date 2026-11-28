@@ -561,6 +561,14 @@
   files of bootflash, the adapter reads the size of the image file with
   `dir bootflash:` over the IOS XE CLI adapter, for the progress and to
   end the transfer at the image size.
+- The device manager remembers which adapters have had a connection with
+  their present connection settings, and `DeviceMgr.get_expected_adapters()`
+  gives them. The IOS XE adapter waits up to 10 minutes for such an adapter
+  after a reload, and before staging, a commit, a rollback or a cleanup;
+  for an adapter that has never connected it still waits 2 minutes. Before,
+  only staging waited, so NETCONF, which an IOS XE device starts minutes
+  after the CLI, missed the steps after the reload, and the upgrade went on
+  over the CLI.
 
 ### Fleet Manager
 - Campaigns show each device's pre-check and post-check verdicts, upgrade

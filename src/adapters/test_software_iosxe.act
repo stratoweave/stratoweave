@@ -19,6 +19,7 @@
 
 import logging
 import testing
+import time
 import yang
 import yang.schema as yschema
 import yang.gdata as ygdata
@@ -624,6 +625,118 @@ actor _test_iosxe_staging_waits_for_adaptersActor(t: testing.EnvT, schema: ysche
         dmc = DeviceMetaConfig("d-waits", Credentials("admin", "admin"), type="iosxe")
         dmc.mock.enabled = True
         dmc.extra_adapter.create("never")
+        d.set_dmc(dmc)
+        dev_ref = d
+        after 0.01: start()
+
+
+
+proc def _expecting_adapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
+                            log_handler: logging.Handler,
+                            env: ?Env) -> swdev.SoftwareAdapter:
+    """The fast adapter, which waits 5 s for an adapter that the device
+    manager expects back."""
+    return swxe.IosXeSoftwareAdapter(dev, dmc, log_handler, env, 0.02, 0.02, 0.3, 5.0)
+
+
+proc def _test_iosxe_waits_for_an_expected_adapter_after_the_reload(t: testing.EnvT):
+    """An adapter that had a connection, and lost it in the install, is
+    expected back: after the reload the run waits for it longer than the
+    0.3 s it waits for an adapter that never connected, and commits once it
+    is back."""
+    t.timeout(10.0)
+    schema = yang.compile(swxe_yang.models)
+    _ExpectedAdapterActor(t=t, schema=schema)
+
+
+actor _ExpectedAdapterActor(t: testing.EnvT, schema: yschema.DRoot):
+    var dev_ref: ?swdev.DeviceMgr = None
+    var mock: ?swxemock.IosXeSoftwareMock = None
+    var lost = False
+    var lost_at = 0.0
+    var back = False
+    var finished = False
+
+    def on_reconf(n: str) -> None:
+        pass
+
+    def fail(e: Exception) -> None:
+        if not finished:
+            finished = True
+            t.failure(e)
+
+    def poll() -> None:
+        m = mock
+        d = dev_ref
+        if not finished and m is not None and d is not None:
+            _poll_device(m, d)
+
+    def _poll_device(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr) -> None:
+        rpcs = m.get_rpcs()
+        secs, nanos = time.get_monotonic()
+        now = float(secs) + float(nanos) / 1e9
+        if not lost and "install" in rpcs:
+            # The adapter drops as the device installs.
+            lost = True
+            lost_at = now
+            d.on_disconnect("late")
+        elif lost and not back and now - lost_at > 0.6 and \
+                d.get_swmgr().get_job_message("install") == "waiting for late to connect":
+            try:
+                testing.assertTrue("activate" in rpcs, "waits after the reload: {rpcs}")
+                testing.assertTrue("install-commit" not in rpcs, "no commit before the adapter is back: {rpcs}")
+            except Exception as e:
+                fail(e)
+                return
+            back = True
+            d.on_connect({}, None, "late")
+        st = d.get_swmgr().get_status()
+        if st == "unknown" or st == "in-progress":
+            after 0.02: poll()
+            return
+        finished = True
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertTrue(back, "the run waited for the adapter")
+            testing.assertEqual(["xcopy", "install", "activate", "install-commit", "remove"], m.get_rpcs())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def start() -> None:
+        d = dev_ref
+        if d is not None:
+            if swxe.INSTALL_MODULE not in d.get_modules().0:
+                after 0.01: start()
+                return
+            a = d.get_adapter()
+            if isinstance(a, swna.NetconfAdapter):
+                ms = a.get_mock_server()
+                if ms is not None:
+                    m = swxemock.IosXeSoftwareMock(ms, t.log_handler, running=OLD_RELEASE)
+                    mock = m
+                    m.attach()
+                    d.on_connect({}, None, "late")
+                    dmc = DeviceMetaConfig("d-expected", Credentials("admin", "admin"), type="iosxe",
+                                           software=Software("camp-1", NEW_REQUESTED, image_url=IMAGE_URL))
+                    dmc.mock.enabled = True
+                    dmc.extra_adapter.create("late")
+                    d.set_dmc(dmc)
+                    after 0.02: poll()
+                    return
+            fail(ValueError("no NETCONF mock server"))
+
+    dev_types = {
+        "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
+                                  oper_src_dnode=schema, software_adapter_type=_expecting_adapter),
+        "late": swdev.DeviceType(name="late", adapter_type=_never_connects, src_dnode=schema),
+    }
+    d = swdev.DeviceMgr(dev_types, t.env, "d-expected", t.log_handler, on_reconf, swdev.SchemaRegistry())
+
+    def __startup__():
+        dmc = DeviceMetaConfig("d-expected", Credentials("admin", "admin"), type="iosxe")
+        dmc.mock.enabled = True
+        dmc.extra_adapter.create("late")
         d.set_dmc(dmc)
         dev_ref = d
         after 0.01: start()
@@ -1763,15 +1876,34 @@ def _test_check_still_holds():
 
 
 def _test_adapter_wait_left():
-    cases = [
-        ("nothing missing", {}, 0.0),
-        ("just lost", {"iosxe": 0.0}, 120.0),
-        ("lost a while ago", {"iosxe": 100.0}, 20.0),
-        ("lost before a whole wait", {"iosxe": 600.0}, 0.0),
-        ("the most recent loss counts", {"iosxe": 600.0, "iosxe-cli": 30.0}, 90.0),
+    cases: list[(name: str, down: dict[str, float], expected: set[str], want: float)] = [
+        (name="nothing missing", down={}, expected=set(), want=0.0),
+        (name="just lost", down={"iosxe": 0.0}, expected=set(), want=120.0),
+        (name="lost a while ago", down={"iosxe": 100.0}, expected=set(), want=20.0),
+        (name="lost before a whole wait", down={"iosxe": 600.0}, expected=set(), want=0.0),
+        (name="the most recent loss counts", down={"iosxe": 600.0, "iosxe-cli": 30.0}, expected=set(), want=90.0),
+        (name="expected back, just lost", down={"iosxe": 0.0}, expected={"iosxe"}, want=600.0),
+        (name="expected back, lost 3 minutes ago", down={"iosxe": 180.0}, expected={"iosxe"}, want=420.0),
+        (name="expected back, lost before its wait", down={"iosxe": 700.0}, expected={"iosxe"}, want=0.0),
+        (name="only the expected one waits longer", down={"iosxe": 180.0, "iosxe-cli": 180.0},
+         expected={"iosxe"}, want=420.0),
+        (name="another adapter is expected", down={"iosxe": 180.0}, expected={"iosxe-cli"}, want=0.0),
     ]
-    for name, down, want in cases:
-        testing.assertEqual(want, swxe.adapter_wait_left(down, 120.0), name)
+    for c in cases:
+        testing.assertEqual(c.want, swxe.adapter_wait_left(c.down, c.expected, 120.0, 600.0), c.name)
+
+
+def _test_commit_wait_left():
+    # Activated at 1000 s; the device goes back at 1000 + 30 * 60 = 2800 s.
+    cases: list[(name: str, left: float, activated_at: ?int, now: int, want: float)] = [
+        (name="no activate time", left=600.0, activated_at=None, now=5000, want=600.0),
+        (name="time enough", left=600.0, activated_at=1000, now=1300, want=600.0),
+        (name="cut to the room before the timer", left=600.0, activated_at=1000, now=2300, want=440.0),
+        (name="no time left", left=600.0, activated_at=1000, now=2790, want=-50.0),
+        (name="no wait", left=0.0, activated_at=1000, now=1300, want=0.0),
+    ]
+    for c in cases:
+        testing.assertEqual(c.want, swxe.commit_wait_left(c.left, c.activated_at, c.now), c.name)
 
 
 def _test_usable_checksum_prefers_sha512():
