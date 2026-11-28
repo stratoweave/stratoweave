@@ -1364,6 +1364,9 @@
   `Build.act`, with minisys and fleetmgr as the examples, where it described
   a generator program and `make gen`. It says how a new application gets its
   `device_types.act`, from `device_types_source()`.
+- The software upgrade reference has tables of the IOS XE image transfers:
+  when each one runs, where its progress comes from, how it ends and how it
+  fails.
 
 ### Testing & CI
 - Downstream upgrade PRs run `make gen`, so changes to generated code don't

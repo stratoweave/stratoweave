@@ -228,37 +228,6 @@ connects, like NETCONF on 16.8, holds up only the first stage of an upgrade.
   reads `install-oper-data` for the records with its UUID until the
   operation ends. A CLI command returns when it ends, or when the session
   ends as the device reloads.
-- Before it sends `xcopy`, the adapter subscribes to `xcopy-status` of
-  `Cisco-IOS-XE-xcopy-events`, which IOS XE sends on the
-  `yang-notif-native` stream. `xcopy-failed` fails prepare at once with the
-  reason of the device, as `download failed: derr-http-returned-error:
-  Curl error - 22` for a file that the http server does not have:
-  `install-oper-data` says only `install-download-fail`, and IOS XE 17.9.5a
-  records no `xcopy` at all. `xcopy-success` ends the transfer. Without the
-  subscription, the records and the size of the file end it.
-- The adapter gives `xcopy` a `timeout` of 29 minutes, a minute less than
-  it waits, where `Cisco-IOS-XE-xcopy-rpc` has the leaf, from IOS XE 17.8.
-  The device then ends a transfer from a server that stops sending, with
-  `derr-oper-tout`.
-- `xcopy` takes a `vrf` but does not use it, and does not follow the
-  source interface of the configuration (C8000V with 17.18.2). With
-  `file-transfer/vrf` on the device, a device that fetches its image
-  fetches it with `copy` instead: over the IOS XE CLI adapter when the
-  device has one, else with the `copy` RPC of `Cisco-IOS-XE-rpc`. The SCP
-  adapter sends an image without a VRF. `copy` goes out from the source
-  interface that the device configuration sets for the scheme of
-  `image-url`: `ip http client source-interface` for http and https, `ip
-  ssh source-interface` for scp, `ip ftp source-interface` for ftp. That
-  interface puts the copy in its VRF. Over the CLI, prepare shows how far
-  the copy is from the marks that it prints, and the NETCONF session stays
-  free. The reply of the `copy` RPC comes when the copy ends, and the
-  device answers no other RPC of the NETCONF session before it, so prepare
-  shows no progress. A failed `copy` fails prepare with the error line of
-  copy, as `%Error opening http://10.0.0.9/a.bin (HTTP error: Connection
-  failure)`. Over the CLI, a copy over scp that cannot connect says `%
-  Destination unreachable; gateway or host down`; the `copy` RPC replies
-  that it succeeded and leaves an empty file, so prepare fails on an empty
-  file.
 - `activate` names the image by the version the device gave it during the
   add, for example `17.18.03a.0.5540`.
 - The device reboots after `activate` and after `abort`. Read errors during
@@ -277,22 +246,6 @@ connects, like NETCONF on 16.8, holds up only the first stage of an upgrade.
   again, also deleted and copied anew, gets another index. A check of a
   735 MB image takes about a minute on a C1111. The driver keeps the
   checks in memory: after a restart it checks again.
-- A device with the SCP adapter as an extra adapter gets its image sent
-  from the image folder: the `put` RPC of the adapter copies `image-file`
-  to bootflash, and the device needs no `image-url`. A device without it
-  fetches its image from `image-url`. The device needs `ip scp server
-  enable`; the adapter says so when the device answers `Administratively
-  disabled.`, and the prepare fails.
-- While the image transfers, the adapter reports how far it is: over
-  NETCONF from the size of the file on bootflash at each poll of the
-  `xcopy`; during the SCP `put` from the bytes `sent` in the `transfer`
-  list of the SCP adapter, or, when the adapter does not answer, from the
-  size of the file on bootflash, which IOS XE writes as it arrives, in the
-  listing over NETCONF, else in `dir bootflash:`; over
-  the CLI from the marks that `copy` prints, one `!` per
-  196608 bytes over http (measured on 16.8.1 and 17.15.06). The CLI adapter answers a
-  read of `copy-progress` from what the running copy printed, without a
-  command.
 - While the install runs, the adapter reports its step: over NETCONF the
   `txn-cmd` of the last transaction that the operation began, without
   `install-txn-`, as `add: extract` or `activate: reload`; over the CLI
@@ -317,6 +270,62 @@ connects, like NETCONF on 16.8, holds up only the first stage of an upgrade.
   17.9.5a `install abort` back to 16.8.1 failed, so a commit window cannot
   take the device back. A release that it has added is removed first: the
   one command adds it again from the image file.
+
+### Image transfer
+
+Prepare puts the image on `bootflash:` in one of four ways. The adapter
+takes the first that the device can do, from the adapters that are
+connected:
+
+| Transfer | When | How |
+| --- | --- | --- |
+| SCP push | The device has the SCP adapter as an extra adapter, and the intent has `image-file` | The `put` RPC of the SCP adapter sends `image-file` from the image folder. The device needs `ip scp server enable`, and no `image-url`. |
+| `xcopy` | NETCONF has `Cisco-IOS-XE-xcopy-rpc`, and the device has no `file-transfer/vrf` | The device fetches `image-url`. |
+| `copy` over the CLI | The device has the IOS XE CLI adapter, and has no `xcopy` or has `file-transfer/vrf` | The device fetches `image-url` with `copy`. |
+| `copy` RPC | The device has `file-transfer/vrf`, no IOS XE CLI adapter, and `Cisco-IOS-XE-rpc` | The device fetches `image-url` with the `copy` RPC. |
+
+Without any of them, or without `image-url` when the device fetches its
+image, prepare fails. When an adapter is not connected, that failure is
+transient, and prepare runs again later.
+
+While a transfer runs, the adapter reports how far it is every 10 seconds,
+in percent of `image-size` and in bytes. The check of the image follows the
+transfer and replaces both.
+
+| Transfer | Progress | End | Failure |
+| --- | --- | --- | --- |
+| SCP push | The bytes `sent` in the `transfer` list of the SCP adapter, which it answers without a command to the device. When the SCP adapter does not answer, the size of the file on bootflash. | The `put` returns when the device has written the file. | The device answers the file only after all of it is sent, as `Write failed` for a file system that it does not have. Without `ip scp server enable` it answers `Administratively disabled.`. A lost connection is a transient error, retried later. |
+| `xcopy` | The size of the file on bootflash, in the listing over NETCONF, else in `dir bootflash:` over the CLI. | `xcopy-success`, the operation records, or a file of `image-size`, whichever comes first. | `xcopy-failed`, at once, with the reason of the device. |
+| `copy` over the CLI | The `!` marks that `copy` printed so far, 196608 bytes each over http (C1111 with 16.8.1 and 17.15.06), which the CLI adapter answers from the output of the running copy, without a command. | `copy` returns. | The error line of `copy`, as `%Error opening http://10.0.0.9/a.bin (HTTP error: Connection failure)`. Over scp, a server that copy cannot reach gives `% Destination unreachable; gateway or host down`. |
+| `copy` RPC | None: the device answers no other RPC of the NETCONF session before the reply of the copy. | The reply of the RPC. When NETCONF lists the files, the file must then be on bootflash and not empty. | The error line of `copy`. Over scp, a server that copy cannot reach gives a reply of success and an empty file, so prepare fails on the empty file. |
+
+- The SCP adapter gives a transfer 300 seconds plus 10 seconds per MB. The
+  adapter gives `xcopy` a `timeout` of 29 minutes, a minute less than it
+  waits, where `Cisco-IOS-XE-xcopy-rpc` has the leaf, from IOS XE 17.8.
+  The device then ends a transfer from a server that stops sending, with
+  `derr-oper-tout`. A `copy` over the CLI can run for an hour.
+- Before it sends `xcopy`, the adapter subscribes to `xcopy-status` of
+  `Cisco-IOS-XE-xcopy-events`, which IOS XE sends on the
+  `yang-notif-native` stream when the copy starts, about every 9 seconds
+  while it runs, and when it ends. Only the notification has the reason
+  of a failure, as `download failed: derr-http-returned-error: Curl error -
+  22` for a file that the http server does not have: `install-oper-data`
+  says only `install-download-fail`, and IOS XE 17.9.5a records no `xcopy`
+  at all. The percentage and the sizes in the notification are not used:
+  on a C8000V with 17.18.2 they stay 0 over http, and over scp the
+  percentage is above 100.
+- `xcopy` takes a `vrf` but does not use it, and does not follow the
+  source interface of the configuration (C8000V with 17.18.2). So with
+  `file-transfer/vrf`, the device fetches with `copy`. `copy` goes out from
+  the source interface that the device configuration sets for the scheme
+  of `image-url`: `ip http client source-interface` for http and https,
+  `ip ssh source-interface` for scp, `ip ftp source-interface` for ftp. That
+  interface puts the copy in its VRF. The SCP adapter connects from
+  StratoWeave to the device, so it needs no VRF.
+- The size of the file on bootflash shows progress because IOS XE writes
+  the file as it arrives. The size counts what the device has written; the
+  bytes `sent` of the SCP adapter count what the SSH connection has taken,
+  which the device may not have written yet.
 
 The YANG for these RPCs and oper nodes is a trimmed copy in
 `src/adapters/software_iosxe_yang.act`. The bindings are the derived modules
