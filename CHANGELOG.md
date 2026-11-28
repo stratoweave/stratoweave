@@ -529,8 +529,10 @@
   Gbit/s by default. [#856]
 - The software intent of a device has `image-file`, the image's file in the
   image folder. The IOS XE adapter sends `image-file` with the SCP adapter
-  when the device has one, and needs no `image-url` then; it reports the
-  size of the file on bootflash while it sends. A device that answers
+  when the device has one, and needs no `image-url` then; while it sends,
+  it reports the bytes sent from the transfer list of the SCP adapter, or
+  the size of the file on bootflash when the adapter does not answer. A
+  device that answers
   `Administratively disabled.` needs `ip scp server enable`, and the
   prepare fails with that.
 - A failed IOS XE xcopy fails prepare at once, with the reason of the

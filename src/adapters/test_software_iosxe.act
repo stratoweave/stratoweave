@@ -1712,6 +1712,24 @@ def _test_staged_file_reads_both_listings():
         testing.assertEqual(swxe.staged_file(root, image), want, name)
 
 
+def _test_scp_sent_reads_the_transfer_list():
+    two = scp_data.root()
+    two.transfer.create("bootflash:a.bin", size=u64(1000), sent=u64(250))
+    two.transfer.create("bootflash:b.bin", size=u64(2000), sent=u64(1500))
+    other = scp_data.root()
+    other.transfer.create("bootflash:b.bin", size=u64(2000), sent=u64(1500))
+    cases: list[(name: str, root: ?ygdata.Node, want: ?u64)] = [
+        (name="the put to the file, beside another", root=two.to_gdata(), want=u64(250)),
+        (name="only another put", root=other.to_gdata(), want=None),
+        (name="no put", root=scp_data.root().to_gdata(), want=None),
+    ]
+    for c in cases:
+        r = c.root
+        selected = ygdata.filter(r, swxe.scp_transfer_filter("bootflash:a.bin")) if r is not None else None
+        testing.assertEqual(c.want, swxe.scp_sent(selected, "bootflash:a.bin"), c.name)
+    testing.assertEqual(None, swxe.scp_sent(None, "bootflash:a.bin"), "no data")
+
+
 def _test_file_stamp():
     cli = xecli_data.root()
     fs = cli.file_systems.file_system.create("bootflash:")
@@ -1808,15 +1826,17 @@ IMAGE_UNSIGNED = IMAGE_SIGNED.replace("Computed Hash   SHA1 : A6C3", "Computed H
     .replace("Digital signature successfully verified in file bootflash:" + IMAGE_FILE, "")
 
 
-actor _ScpRecorder(error: ?str=None, permanent: bool=False, slow: bool=False):
+actor _ScpRecorder(error: ?str=None, permanent: bool=False, slow: bool=False, listed: bool=True):
     """What the SCP adapter of a mock device does. It records each put, and
     gives it error, a PermanentError when permanent and else a
     TransientError, or puts the image on the bootflash of the mock and its
     CliMock. When slow, the image is first there with 400 of its bytes for
-    0.3 s."""
+    0.3 s, while the transfer list has the put with 250 of them sent.
+    Without listed, a read of the transfer list fails."""
     var calls: list[str] = []
     var mock: ?swxemock.IosXeSoftwareMock = None
     var cli: ?xecli.CliMock = None
+    var running: dict[str, (size: int, sent: int)] = {}
 
     def set_device(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock) -> None:
         mock = m
@@ -1833,8 +1853,10 @@ actor _ScpRecorder(error: ?str=None, permanent: bool=False, slow: bool=False):
         if c is not None:
             c.set_reply("dir bootflash:", _dir(["packages.conf", file], size=size))
 
-    def _done(file: str, size: int, cb: action(?ygdata.Node, ?Exception) -> None) -> None:
+    def _done(file: str, remote_file: str, size: int, cb: action(?ygdata.Node, ?Exception) -> None) -> None:
         _written(file, size)
+        if remote_file in running:
+            del running[remote_file]
         cb(scp_data.stratoweave_scp__put__output(size=u64(size)).to_gdata(), None)
 
     def put(cb: action(?ygdata.Node, ?Exception) -> None, request: ygdata.Node) -> None:
@@ -1852,9 +1874,25 @@ actor _ScpRecorder(error: ?str=None, permanent: bool=False, slow: bool=False):
         size = swxemock.IMAGE_SIZE
         if slow:
             _written(file, 400)
-            after 0.3: _done(file, size, cb)
+            running[inp.remote_file] = (size=size, sent=250)
+            after 0.3: _done(file, inp.remote_file, size, cb)
         else:
-            _done(file, size, cb)
+            _done(file, inp.remote_file, size, cb)
+
+    def get(cb: action(?ygdata.Node, ?Exception) -> None, filt: ?ygdata.FNode) -> None:
+        """Give cb the transfer list, selected by filt."""
+        if not listed:
+            cb(None, NotConnectedError("the SCP adapter is not connected"))
+            return
+        r = scp_data.root()
+        for remote_file, t in running.items():
+            r.transfer.create(remote_file, size=u64(t.size), sent=u64(t.sent))
+        try:
+            tree = ygdata.filter(r.to_gdata(), filt)
+        except Exception as e:
+            cb(None, e)
+        else:
+            cb(tree, None)
 
     def get_calls() -> list[str]:
         return calls
@@ -1897,7 +1935,7 @@ class _FakeScpAdapter(DeviceAdapter):
         return ygdata.Container({})
 
     def get(self, cb: action(?ygdata.Node, ?Exception) -> None, filt: ?ygdata.FNode=None):
-        cb(ygdata.Container({}), None)
+        self._recorder.get(cb, filt)
 
     def rpc(self, cb: action(?ygdata.Node, ?Exception) -> None, gdata_rpc: ygdata.Node):
         self._recorder.put(cb, gdata_rpc)
@@ -2291,23 +2329,38 @@ actor _test_iosxe_scp_refusal_fails_prepare(t: testing.EnvT):
 
 actor _test_iosxe_scp_progress(t: testing.EnvT):
     """While the SCP adapter sends the image, the prepare job shows how far
-    it is, from the size of the file on bootflash."""
-    recorder = _ScpRecorder(slow=True)
-    var run: ?_StagingRun = None
+    it is. The adapter has sent 250 of the 1000 bytes, and bootflash has
+    400 of them. The progress comes from the transfer list of the adapter,
+    or from the size of the file on bootflash when the adapter does not
+    answer a read of the list."""
+    cases: list[(dev: str, listed: bool, want: u64, not_want: u64)] = [
+        (dev="d-scp-progress", listed=True, want=u64(25), not_want=u64(40)),
+        (dev="d-scp-progress-listing", listed=False, want=u64(40), not_want=u64(25)),
+    ]
+    var runs: dict[str, _StagingRun] = {}
+    var left = 2
 
-    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
-        try:
-            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
-            r = run
-            seen = r!.get_progress_seen() if r is not None else []
-            testing.assertTrue(u64(40) in seen, "the progress of 400 of 1000 bytes: {seen}")
-            t.success()
-        except Exception as e:
-            t.failure(e)
+    def check(c: (dev: str, listed: bool, want: u64, not_want: u64)) -> action(swxemock.IosXeSoftwareMock, xecli.CliMock, swdev.DeviceMgr, str) -> None:
+        def settled(m: swxemock.IosXeSoftwareMock, cm: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+            try:
+                testing.assertEqual("succeeded", status, c.dev + ": " + str(d.get_swmgr().get_reason()))
+                r = runs.get(c.dev)
+                seen = r.get_progress_seen() if r is not None else []
+                testing.assertTrue(c.want in seen, "{c.dev}: progress {c.want} in {seen}")
+                testing.assertTrue(c.not_want not in seen, "{c.dev}: no progress {c.not_want} in {seen}")
+            except Exception as e:
+                t.failure(e)
+                return
+            left -= 1
+            if left == 0:
+                t.success()
+        return settled
 
     def __startup__():
-        run = _StagingRun(t, "d-scp-progress", DIR_EMPTY, VERIFY_EQUAL, settled, scp_recorder=recorder,
-                          sized=True, image_url=False, image_file="iosxe/" + IMAGE_FILE, timeout=5.0)
+        for c in cases:
+            runs[c.dev] = _StagingRun(t, c.dev, DIR_EMPTY, VERIFY_EQUAL, check(c),
+                                      scp_recorder=_ScpRecorder(slow=True, listed=c.listed),
+                                      sized=True, image_url=False, image_file="iosxe/" + IMAGE_FILE, timeout=5.0)
 
 
 

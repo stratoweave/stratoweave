@@ -569,6 +569,21 @@ def copied_bytes(root: ?ygdata.Node) -> ?u64:
     return p.bytes if p.file is not None else None
 
 
+def scp_transfer_filter(remote_file: str) -> ygdata.FNode:
+    """Select the put to remote_file in the transfer list of the SCP adapter."""
+    s = lambda name: ygdata.Id(scp_yang.NS, name)
+    return ygdata.FNode(children=[ygdata.FNode(s("transfer"), children=[
+        ygdata.FNode(s("remote-file"), value_match=remote_file)])])
+
+
+def scp_sent(root: ?ygdata.Node, remote_file: str) -> ?u64:
+    """Return the bytes that the put to remote_file has sent so far, in a
+    read of the transfer list of the SCP adapter, or None when the list has
+    no such put."""
+    t = scp_data.root.from_gdata(root).transfer.get(remote_file)
+    return t.sent if t is not None else None
+
+
 def install_step(root: ?ygdata.Node) -> ?str:
     """Return the step line in a read of install-progress, or None while no
     install command runs or before its first step."""
@@ -1629,7 +1644,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     def _transfer_scp() -> None:
         """Send the image file of the intent with the SCP adapter, which
         returns when the device has written the file. While it runs, report
-        the size of the file on bootflash. Then check it, as after xcopy."""
+        how far it is. Then check it, as after xcopy."""
         gen = _gen
         remote = "bootflash:" + _filename
         _log.info("software: sending image over SCP", {"file": _image_file, "to": remote})
@@ -1650,11 +1665,29 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         _scp.put(sent, scp_data.stratoweave_scp__put__input(_image_file, remote))
 
     def _poll_sent(gen: int) -> None:
-        """Report the size of the image file on bootflash every poll period
-        while the SCP adapter sends it, from the listing over NETCONF or the
-        CLI. IOS XE writes the file as it arrives."""
+        """Report how far the SCP adapter is with the image every poll
+        period while it sends it, from the transfer list of the adapter.
+        When the adapter does not answer, report the size of the file on
+        bootflash instead."""
         if gen != _gen or not _sending:
             return
+        remote = "bootflash:" + _filename
+        def read(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen or not _sending:
+                return
+            if err is not None:
+                _list_sent(gen)
+                return
+            n = scp_sent(root, remote)
+            if n is not None:
+                _report_transfer(n!)
+        dev.get(read, scp_transfer_filter(remote))
+        after now poll_period: _poll_sent(gen)
+
+    def _list_sent(gen: int) -> None:
+        """Report the size of the image file on bootflash while the SCP
+        adapter sends it, from the listing over NETCONF or the CLI. IOS XE
+        writes the file as it arrives."""
         listing = upgrade_plan(_modules()).listing
         if listing != "":
             def listed(root: ?ygdata.Node, err: ?Exception) -> None:
@@ -1664,7 +1697,6 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
                 if n is not None:
                     _report_transfer(n!)
             dev.get(listed, bootflash_filter(listing))
-        after now poll_period: _poll_sent(gen)
 
     def _transfer_copy(vrf: str) -> None:
         """Copy the image with the copy RPC, which replies when the copy
@@ -1724,8 +1756,8 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         after now poll_period: _poll_copy(gen)
 
     def _report_transfer(transferred: u64) -> None:
-        """Pass on how many bytes of the image are on bootflash, up to the
-        image size of the intent."""
+        """Pass on how many bytes of the image the transfer has moved, up
+        to the image size of the intent."""
         size = dev.get_dmc().software.image_size
         n = transferred
         if size is not None and n > size!:

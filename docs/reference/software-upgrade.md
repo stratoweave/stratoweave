@@ -285,8 +285,10 @@ connects, like NETCONF on 16.8, holds up only the first stage of an upgrade.
   disabled.`, and the prepare fails.
 - While the image transfers, the adapter reports how far it is: over
   NETCONF from the size of the file on bootflash at each poll of the
-  `xcopy`; during the SCP `put`, which IOS XE writes as it arrives, from
-  that size in the listing over NETCONF, else in `dir bootflash:`; over
+  `xcopy`; during the SCP `put` from the bytes `sent` in the `transfer`
+  list of the SCP adapter, or, when the adapter does not answer, from the
+  size of the file on bootflash, which IOS XE writes as it arrives, in the
+  listing over NETCONF, else in `dir bootflash:`; over
   the CLI from the marks that `copy` prints, one `!` per
   196608 bytes over http (measured on 16.8.1 and 17.15.06). The CLI adapter answers a
   read of `copy-progress` from what the running copy printed, without a
