@@ -355,6 +355,3 @@ device's.
   `IosXeSoftwareMock` never serve it.
 - An IOS XE reply with a version but no chassis entry is an answer, so it
   removes the model and serial number.
-- The mock NETCONF server's subtree filter returns no data at all when a node
-  the filter selects is absent, where a device returns the other nodes. A
-  mocked device must serve every node that the probe selects.
