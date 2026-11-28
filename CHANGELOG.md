@@ -59,6 +59,29 @@
   the layer below under a source name taken from its (actor wrapper) object
   address on the heap, which obviously does not work across restarts. The
   source name is now a hash of the transform's path. [#857]
+- `yang_files(inputs, dir)` in `stratoweave.build` gives the text of each
+  `.yang` file directly in a directory, from the input files of a
+  `derived_modules` entry. The function of the entry makes a layer or a
+  device type from it, as in `Layer(yang_files(inputs, "spec/yang/cfs"))`,
+  where a generator program calls `Layer.from_dir`. `stratoweave.build`
+  imports `std.build.derive`, so the library needs an Acton with derived
+  modules.
+- The thirteen modules that the library makes from its YANG text, such as
+  `device_oper` and `server_yang`, are derived modules. `Build.act` names
+  them in `derived_modules` with the function `gen_adata.derive_modules`,
+  and `acton build` runs the function when the YANG text that they are made
+  from changes. The modules have no file under `src/` and are not
+  committed: a build writes their source below `out/derived/src/`. `make`
+  runs no generator program, and `make gen` and `make gen-ldep` are removed.
+- The modules of the system specification of mini, such as `mini.sysspec`
+  and `mini.devices.ietf_snmp`, are derived modules. The entry in
+  `derived_modules` of `minisys/Build.act` names them, with the function
+  `spec.derive_modules` of `minisys/src/spec.act`, and with the YANG files
+  below `spec/yang/` and the three MIB files below `spec/mibs/ietf-snmp/` as
+  its input files. The 23 modules have no file under `src/` and are not
+  committed. The generator program of minisys, `minisys/Justfile`, and
+  the Makefile targets `gen-mini`, `gen-mini-ldep` and
+  `check-mini-is-up-to-date` are removed.
 
 ### Northbound APIs
 - Fixed NETCONF `<get-config>` returning the operational state published by
@@ -129,6 +152,10 @@
   adapter uses `credentials/password` as the community. Mini has an example
   `ietf_snmp` device type with SNMPv2-MIB and IF-MIB. See the SNMP devices
   reference. [#701]
+- `DeviceType.from_mib_texts` in `stratoweave.build` makes an SNMP device
+  type from the text of MIB files, for code that has the content of the
+  files and no `FileCap`. It looks up the modules and what they import among
+  the texts. `from_mibs` reads a search path as before.
 - Device and software adapters get the `Env` instead of a `TCPConnectCap`, so
   they can use other transports, like UDP for SNMP, or start subprocesses.
   [#702]
@@ -1123,6 +1150,14 @@
   that fetch their image. The top gives its flotillas the image folder of
   its command line. The lab CEs take SCP, and `just SCP=1 add-devices`
   onboards them with the SCP adapter.
+- The modules of the system specifications of fleetmgr and flotilla, such as
+  `fleetmgr.sysspec` and `flotilla.layers.y_0`, are derived modules. The
+  entry in `derived_modules` of `fleetmgr/Build.act` names them, with the
+  function `spec.derive_modules` of `fleetmgr/src/spec.act` and the YANG
+  files below `spec/yang/` as its input files. A build runs the function when
+  a YANG file is changed, added or removed. The 33 modules have no file under
+  `src/` and are not committed. The generator program of `fleetmgr/spec`,
+  `just gen` and the CI steps that ran it and compared its output are removed.
 
 ### Dependencies
 
@@ -1312,6 +1347,11 @@
   of the guide. [#697] [#699]
 - The guide has a Releases page, which includes this changelog, and a
   Roadmap page. [#800]
+- The guide describes how an application derives the modules of its system
+  specification: the function of a `derived_modules` entry and the entry in
+  `Build.act`, with minisys and fleetmgr as the examples, where it described
+  a generator program and `make gen`. It says how a new application gets its
+  `device_types.act`, from `device_types_source()`.
 
 ### Testing & CI
 - Downstream upgrade PRs run `make gen`, so changes to generated code don't
@@ -1337,6 +1377,8 @@
 ### Compatibility Notes
 - Requires Acton newer than 0.31.0. Regenerate generated code with `make gen`
   after upgrading. [#704] [#714] [#764]
+- Requires an Acton with derived modules. The first build of a project that
+  depends on the library makes the derived modules of the library.
 - An actor body can no longer call a `proc` or wait for another actor's
   reply [acton#3442]. Move such calls into `proc def __startup__()`, like
   `stratoweave.main()` in an application's `main` actor and the system

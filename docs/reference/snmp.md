@@ -1,6 +1,6 @@
 # SNMP devices
 
-An SNMP device type starts with its MIB modules. The system generator uses
+An SNMP device type starts with its MIB modules. `stratoweave.build` uses
 [actsnmp](https://github.com/stratoweave/actsnmp) to resolve the MIBs and translate
 them to YANG using [RFC 6643](https://www.rfc-editor.org/rfc/rfc6643.html). ActYang
 then generates the same operational data classes and subscription paths used
@@ -8,36 +8,57 @@ for other device types.
 
 ## Build a device type
 
-Use `DeviceType.from_mibs` in the system specification. This example runs from
-`minisys/gen`:
+Use `DeviceType.from_mib_texts` in the function that makes the system
+specification. It takes the name of the device type, the text of the MIB
+files and the names of the MIB modules to translate. This example is from
+the function `derive_modules` in `minisys/src/spec.act`:
 
 ```acton
-import stratoweave.build as swbuild
-
-snmp_device = swbuild.DeviceType.from_mibs(
-    fc,
-    "ietf_snmp",
-    ["mibs/ietf-snmp"],
-    ["SNMPv2-MIB", "IF-MIB"],
-)
-spec = swbuild.SysSpec("mini", [cfs_layer, rfs_layer], [snmp_device])
-spec.compile().gen_app(fc, "../src/")
+mibs = []
+for name in ["IANAifType-MIB", "IF-MIB", "SNMPv2-MIB"]:
+    mibs.append(inputs["spec/mibs/ietf-snmp/" + name].read().decode())
+snmp_device = swbuild.DeviceType.from_mib_texts("ietf_snmp", mibs, ["SNMPv2-MIB", "IF-MIB"])
 ```
 
-The directory list is the MIB import search path. Imported MIBs are resolved
-automatically; the base SMI modules and textual conventions are bundled with
-actsnmp. Missing modules, MIB errors, and failed translations stop generation.
-The generator translates the MIBs to YANG in memory and generates Acton code
-directly from that translation, so only the source MIBs are committed. To
-inspect the translated YANG, set `yang_dir="out/snmp-yang"`.
+`derive_modules` is the function of the `derived_modules` entry in
+`minisys/Build.act`. The entry names the three MIB files among its input
+files, and `inputs` holds the description of each input file by its path:
 
-Alongside `ietf_snmp.act`, `ietf_snmp_schema.act`, and `ietf_snmp_oper.act`,
-generation writes `ietf_snmp_mib.act`. It holds the MIB metadata that the
-adapter reads by: object OIDs, table index encodings, textual conventions, and
-value conversions. It also defines the `adapter` function that the generated
-device registry uses for the device type. YANG and metadata come from one
-translation, so their paths agree. Generated application packages import
-actsnmp through this module and need the dependency:
+```acton
+derived_modules = {
+    {
+        mini.devices.*,
+        mini.layers.*,
+        mini.sysspec
+    }: (
+        function=spec.derive_modules,
+        inputs=["spec/yang/", "spec/mibs/ietf-snmp/IANAifType-MIB", "spec/mibs/ietf-snmp/IF-MIB", "spec/mibs/ietf-snmp/SNMPv2-MIB"]
+    )
+}
+```
+
+The MIB modules to translate and the MIB modules that they import are looked
+up among the texts: `IF-MIB` imports `IANAifType-MIB`, so the function passes
+its text too. The base SMI modules and textual conventions are bundled with
+actsnmp. Missing modules, MIB errors, and failed translations stop the build.
+The function translates the MIBs to YANG in memory and makes Acton code
+directly from that translation, so only the source MIBs are committed. To
+inspect the translated YANG, read the `SRC_YANG_` strings in the source of
+the derived module `ietf_snmp_oper`,
+`minisys/out/derived/src/mini/devices/ietf_snmp_oper.act`.
+
+A generator program, which has a `FileCap`, calls
+`DeviceType.from_mibs(fc, name, dirs, modules)` instead. Its directory list
+is the MIB import search path, and with `yang_dir="out/snmp-yang"` it writes
+the translated YANG there.
+
+Alongside the modules `ietf_snmp`, `ietf_snmp_schema` and `ietf_snmp_oper`,
+the device type gets the module `ietf_snmp_mib`. It holds the MIB metadata
+that the adapter reads by: object OIDs, table index encodings, textual
+conventions, and value conversions. It also defines the `adapter` function
+that the derived module `mini.sysspec` uses for the device type. YANG and
+metadata come from one translation, so their paths agree. An application
+imports actsnmp through this module and needs the dependency:
 
 ```acton
 "snmp": (
@@ -104,7 +125,7 @@ Changing the password reconnects the client with the new community.
 ## Mini example
 
 The mini system's `ietf_snmp` device type uses `SNMPv2-MIB` and `IF-MIB`, vendored
-with the imported `IANAifType-MIB` in `minisys/gen/mibs/ietf-snmp`. The translated
+with the imported `IANAifType-MIB` in `minisys/spec/mibs/ietf-snmp`. The translated
 model preserves the MIB structure and names: interface rows are at
 `IF-MIB/ifTable/ifEntry`, and the `ifXEntry` augmentation adds the 64-bit
 counters to those rows. This is a different schema from the `ietf-interfaces`

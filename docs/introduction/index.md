@@ -44,14 +44,12 @@ StratoWeave projects have a specific directory structure that organizes the
 various components of the project. Here is an overview of the typical project
 with files that you will be interested in modifying as you develop your system
 specification and transform code.
-```bash hl_lines="3 6-9 11-12 14 23-25" title="Project structure"
+```bash hl_lines="5-7 9-10 12 23-25 27" title="Project structure"
+├── Build.act
 ├── spec
-│   ├── src
-│   │   └── sorespo_gen.act
 │   └── yang
 │       ├── cfs
 │       │   ├── ietf-l3vpn-svc.yang
-│       │   ├── ietf-yang-types.yang
 │       │   ├── netinfra.yang
 │       │   └── sorespo-ietf-l3vpn-svc.yang
 │       ├── inter
@@ -61,6 +59,8 @@ specification and transform code.
 │       │   └── sorespo-rfs.yang
 │       ├── CiscoIosXr_25_3_1
 │       │   └── ... (Cisco IOS-XR Device Adapter YANG models)
+│       ├── HuaweiNE40E_8_22_0
+│       │   └── ... (Huawei NE40E Device Adapter YANG models)
 │       ├── JuniperCRPD_24_4R1_9
 │       │   └── ... (Juniper cRPD Device Adapter YANG models)
 │       └── NokiaSRLinux_25_3_2
@@ -70,51 +70,40 @@ specification and transform code.
     │   ├── cfs.act
     │   ├── inter.act
     │   ├── rfs.act
-    │   ├── device_types.act
-    │   ├── devices
-    │   │   └── ... (Auto-generated device definitions based on YANG models)
-    │   ├── layers
-    │   │   └── ... (Auto-generated layer definitions based on YANG models)
-    │   └── sysspec.act
+    │   └── device_types.act
+    ├── spec.act
     └── sorespo.act
 ```
 
 A quick overview of the most important files:
 
-* `spec/src/sorespo_gen.act` This is the main entry point for generating the
- system specification. Here you define the layers of your system and how they
+* `src/spec.act` holds the function that makes the system
+ specification. Here you define the layers of your system and how they
  are composed together. You also specify which YANG models to use for each layer.
+* `Build.act` - Its table `derived_modules` has the entry that names this
+ function, the YANG models as its input files, and the modules that the
+ build makes from them.
 * `spec/yang/` - This directory contains the YANG models that make up the
  system specification.
     * `cfs/`, `inter/`, and `rfs/` contain the service models for the 3 transform layers in SORESPO, e.g. Customer-facing, Resource-facing, and an intermediate layer.
-    * `CiscoIosXr_25_3_1/`, `JuniperCRPD_24_4R1_9/`, and `NokiaSRLinux_25_3_2/` contain the vendor YANG for the relevant device adapters.
+    * `CiscoIosXr_25_3_1/`, `HuaweiNE40E_8_22_0/`, `JuniperCRPD_24_4R1_9/`, and `NokiaSRLinux_25_3_2/` contain the vendor YANG for the relevant device adapters.
 * `src/sorespo/` - This directory contains all the Acton code from which the orchestrator is built.
     * `cfs.act`, `inter.act`, and `rfs.act` contain the transform code for the 3 transform layers in SORESPO.
 
+The layer and device definitions that the transform code imports have no
+file under `src/`: the modules below `sorespo.layers` and `sorespo.devices`,
+and `sorespo.sysspec`. They are derived modules. The build makes them from
+the YANG models and writes their source below `out/derived/src/sorespo/`.
+See [System specification](../developer/system-spec.md#deriving-the-modules-of-the-system).
+
 ## Development Workflow
-There are two distinct phases in the StratoWeave development workflow,
-the first involves modifications to the ***System Specification***, and the second
-resolves primarily around modifications to the ***Transform Code***.
+A change in the StratoWeave development workflow is a modification to the
+***System Specification*** or to the ***Transform Code***. Both end with a
+build. The build compiles the YANG models again when the system
+specification has changed.
 
-``` mermaid
-graph LR
-  A[Start] --> B{System Specification Modifications?};
-  B -->|Yes| C[Regenerate Project];
-  B -->|No| D{Transform Code Modifications?};
-  D ---->|Yes| E[Build Project];
-  C --> E;
-  D ---->|No| F[Done!];
-  E --> F;
-```
-
-After modifying the system specification, e.g. any YANG models,
-you will need to (re)generate the project.
-``` bash hl_lines="1" title="(Re)generate project"
-make gen
-```
-
-After modifying the system specification and/or the transform code,
-you will need to (re)build the project [^1].
+After modifying the system specification, for example a YANG model, or the
+transform code, you will need to (re)build the project [^1].
 ``` bash hl_lines="1" title="(Re)build project"
 make build
 ```
