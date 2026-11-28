@@ -98,6 +98,18 @@ server. The CEs take SCP on port 22 with `ip scp server enable` from their
 day-0 config. A C8000V wrote 100 MB in 12 s that way. The post-check then waits for a BGP sample taken after the reload that
 is back at the pre-check's baseline before the commit goes out.
 
+## Transfer tests
+
+    just transfer-test ce1                      # the live transfer tests of the library on ce1
+
+The IOS XE adapter stages a file of random bytes on the CE in each way it
+transfers an image: sent over SCP, fetched from the image server with
+xcopy, with copy over the CLI and with the copy RPC. Each case checks the
+progress that prepare showed and the file on bootflash, under a veto, so
+nothing is installed. Then the SCP adapter sends a file and checks its
+transfer list while it runs. `size=` sets the size of the file, 64 MiB by
+default. The tests delete what they put on the CE.
+
 ## The demo fleets in the running lab
 
     just load-big                               # just demo-big's thousand mocks and their campaign, in plan

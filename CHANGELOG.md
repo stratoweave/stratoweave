@@ -475,8 +475,7 @@
 - The prepare job tells how far a transfer is, in `progress` and in its
   message: over NETCONF from the size of the file on bootflash, over the
   CLI from the output of the copy. A software adapter reports it with the
-  new `SoftwareManager.report_transfer`. An xcopy also ends when the file
-  has the image size, as IOS XE 17.9.5a records no xcopy. [#799]
+  new `SoftwareManager.report_transfer`. [#799]
 - No upgrade runs while the device is not connected: the software manager
   waits as under a veto and reads the release again when an adapter
   connects. [#799]
@@ -559,8 +558,7 @@
   devices.
 - While an xcopy runs on an IOS XE device whose NETCONF does not list the
   files of bootflash, the adapter reads the size of the image file with
-  `dir bootflash:` over the IOS XE CLI adapter, for the progress and to
-  end the transfer at the image size.
+  `dir bootflash:` over the IOS XE CLI adapter, for the progress.
 - The device manager remembers which adapters have had a connection with
   their present connection settings, and `DeviceMgr.get_expected_adapters()`
   gives them. The IOS XE adapter waits up to 10 minutes for such an adapter
@@ -569,6 +567,14 @@
   only staging waited, so NETCONF, which an IOS XE device starts minutes
   after the CLI, missed the steps after the reload, and the upgrade went on
   over the CLI.
+- The IOS XE adapter fetches an image with xcopy only from a device that
+  sends the status of an xcopy, with `Cisco-IOS-XE-xcopy-events`, and the
+  status or the records end the transfer. Before, a file on bootflash at
+  the image size ended it too, but IOS XE 17.18.2 lists the file at its
+  full size before all of it is written, so the check of the image that
+  followed could fail. Without the status, and when the subscription to it
+  fails or is not in place after 30 seconds, the device fetches the image
+  with copy: over the IOS XE CLI adapter, else with the copy RPC.
 
 ### Fleet Manager
 - Campaigns show each device's pre-check and post-check verdicts, upgrade
@@ -1377,6 +1383,13 @@
   fails.
 
 ### Testing & CI
+- A live test with the tag `iosxe-transfer` stages a file on a real IOS XE
+  device in each way the IOS XE adapter transfers an image: over SCP, with
+  xcopy, with copy over the CLI and with the copy RPC. It checks the
+  progress that prepare showed and the file on bootflash. The `scp` live
+  test reads the transfer list of the SCP adapter while it sends. `just
+  transfer-test` runs both on a CE of the fleetmgr lab, and the testing
+  guide lists the tags of the tests against real devices.
 - Downstream upgrade PRs run `make gen`, so changes to generated code don't
   break the downstream's checks. [#706]
 - Removed the actor pipe restart stress test, which was too slow for CI.

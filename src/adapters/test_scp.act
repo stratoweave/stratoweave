@@ -413,9 +413,12 @@ actor _test_put(t: testing.EnvT):
 #
 # SCP_ADDRESS (default 127.0.0.1), SCP_PORT (default 22), SCP_USERNAME and
 # SCP_PASSWORD (default admin, as in the lab) select the device. The test
-# sends a file of SCP_SIZE bytes (default 1048576) to SCP_REMOTE. With
-# SCP_BAD_REMOTE, it also sends the file there and wants the device to
-# refuse it, as IOS XE does for a file system that it does not have.
+# sends a file of SCP_SIZE bytes (default 20971520) to SCP_REMOTE, and reads
+# the transfer list of the adapter every 0.1 s while the put runs: it wants
+# a reading with part of the file sent, sent never going down, and an empty
+# list after the put. With SCP_BAD_REMOTE, it also sends the file there and
+# wants the device to refuse it, as IOS XE does for a file system that it
+# does not have.
 
 proc def _setting(t: testing.EnvT, name: str, default: str) -> str:
     value = t.env.vars.getenv(name)
@@ -425,15 +428,41 @@ proc def _setting(t: testing.EnvT, name: str, default: str) -> str:
 def _pattern(size: int) -> bytes:
     """size bytes of a repeating pattern."""
     block = bytes([i % 251 for i in range(65536)])
-    out = b""
-    while len(out) + len(block) <= size:
-        out += block
-    return out + block[:size - len(out)]
+    blocks = []
+    for i in range(size // len(block)):
+        blocks.append(block)
+    blocks.append(block[:size % len(block)])
+    return b"".join(blocks)
+
+
+def _sent_problem(readings: list[int], size: int) -> ?str:
+    """What is wrong with the bytes sent that reads of the transfer list
+    gave while a put of size bytes ran, or None."""
+    if not any([0 < n and n < size for n in readings]):
+        return "no reading with part of the file sent: {readings}"
+    for i in range(1, len(readings)):
+        if readings[i] < readings[i - 1]:
+            return "sent went down from {readings[i - 1]} to {readings[i]}"
+    return None
+
+
+def _test_sent_problem():
+    cases: list[(name: str, readings: list[int], want: str)] = [
+        (name="part, then all", readings=[0, 400, 1000], want="-"),
+        (name="part only", readings=[400], want="-"),
+        (name="the same twice", readings=[400, 400], want="-"),
+        (name="no reading", readings=[], want="no reading with part of the file sent: []"),
+        (name="none or all only", readings=[0, 1000], want="no reading with part of the file sent: [0, 1000]"),
+        (name="down", readings=[400, 300], want="sent went down from 400 to 300"),
+    ]
+    for c in cases:
+        p = _sent_problem(c.readings, 1000)
+        testing.assertEqual(c.want, p if p is not None else "-", c.name)
 
 
 proc def _test_live_put(t: testing.EnvT):
     t.require("scp")
-    size = int(_setting(t, "SCP_SIZE", "1048576"))
+    size = int(_setting(t, "SCP_SIZE", "20971520"))
     t.timeout(30.0 + 2.0 * scp.transfer_timeout(size))
     _LivePut(t, _setting(t, "SCP_ADDRESS", "127.0.0.1"), int(_setting(t, "SCP_PORT", "22")),
              _setting(t, "SCP_USERNAME", "admin"), _setting(t, "SCP_PASSWORD", "admin"),
@@ -447,6 +476,8 @@ actor _LivePut(t: testing.EnvT, address: str, port: int, username: str, password
     var dev: ?swdev.DeviceMgr = None
     var started = False
     var finished = False
+    var putting = False
+    var readings: list[int] = []
 
     def finish(err: ?Exception):
         if finished:
@@ -471,7 +502,35 @@ actor _LivePut(t: testing.EnvT, address: str, port: int, username: str, password
         else:
             finish(ValueError("the device took the file at {bad_remote}"))
 
+    def watch():
+        """Read the transfer list every 0.1 s while the put runs."""
+        def read(n: ?gdata.Node, err: ?Exception):
+            if err is None and putting:
+                entry = scp_data.root.from_gdata(n).transfer.get(remote)
+                s = entry.sent if entry is not None else None
+                if s is not None:
+                    readings.append(int(s))
+        d = dev
+        if putting and d is not None:
+            d.get(read, _transfer_filter())
+            after 0.1: watch()
+
+    def after_put(n: ?gdata.Node, err: ?Exception):
+        if err is not None:
+            finish(err)
+            return
+        left = _transfers(n, None)
+        if left != ["no transfer"]:
+            finish(ValueError("the transfer list after the put: {left}"))
+            return
+        d = dev
+        if bad_remote != "" and d is not None:
+            _put(d, bad_remote, refused)
+        else:
+            finish(None)
+
     def sent(out: ?scp_data.stratoweave_scp__put__output, err: ?Exception):
+        putting = False
         d = dev
         if err is not None:
             finish(err)
@@ -480,11 +539,13 @@ actor _LivePut(t: testing.EnvT, address: str, port: int, username: str, password
         if got != u64(size):
             finish(ValueError("sent {got} bytes, not {size}"))
             return
-        print("sent {size} bytes to {remote}")
-        if bad_remote != "" and d is not None:
-            _put(d, bad_remote, refused)
-        else:
-            finish(None)
+        print("sent {size} bytes to {remote}; {len(readings)} readings of the transfer list")
+        problem = _sent_problem(readings, size)
+        if problem is not None:
+            finish(ValueError(problem))
+            return
+        if d is not None:
+            d.get(after_put, _transfer_filter())
 
     def on_oper(n: ?gdata.Node):
         d = dev
@@ -493,7 +554,9 @@ actor _LivePut(t: testing.EnvT, address: str, port: int, username: str, password
                 c = e.connected
                 if e.type == "scp" and c is not None and c:
                     started = True
+                    putting = True
                     _put(d, remote, sent)
+                    watch()
 
     def __startup__():
         if remote == "":
