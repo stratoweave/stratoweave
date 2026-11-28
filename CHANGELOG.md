@@ -323,7 +323,8 @@
   IOS XR probe subtracts the uptime in `install/version`, and the IOS XE CLI
   probe the one in `show version`, from StratoWeave's clock. A new read of
   the same boot keeps the published last boot. The IOS XE CLI adapter has
-  the uptime in `version/uptime`. [#865]
+  the uptime in `version/uptime`. `ncurl platform` prints the last boot.
+  [#865]
 - Fixed a NETCONF resync or checked edit that never finished when the device
   configuration does not match the schema, like a value outside a range. The
   resync now fails with the decode error. A checked edit fails with it before
