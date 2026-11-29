@@ -510,7 +510,7 @@
   `iosxe/17.18/c8000v-universalk9.17.18.03a.SPA.bin`. Without it, the file is
   the image's name. A device's URL is `url-base` followed by the file.
   Campaigns keep naming the image, so moving its file changes only the
-  `file` leaf, and the campaigns give their members the new URL. Members
+  `file` leaf, and the campaigns give their members the new path. Members
   that answered or finished keep their status, since the target release
   stays the same. `GET /image-file` lists the files in every folder, by
   path, and the folders under `folders`. `PUT /image-file/<path>` makes the
@@ -527,9 +527,13 @@
   gives to prepares: the most that the members of one software campaign
   use together to copy their images, when the campaign sets none. It is 1
   Gbit/s by default. [#856]
-- The software intent of a device has `image-file`, the image's file in the
-  image folder. The IOS XE adapter sends `image-file` with the SCP adapter
-  when the device has one, and needs no `image-url` then; while it sends,
+- The software intent of a device has `image-path` and `url-base` instead
+  of `image-url`, as the image list has them: the image's path in the image
+  folder, and where the device fetches images from. The device fetches
+  `url-base` followed by `image-path`, and the file on the device is the
+  last part of the path, without its folders. The IOS XE adapter sends
+  `image-path` with the SCP adapter when the device has one, and needs no
+  `url-base` then; while it sends,
   it reports the bytes sent from the transfer list of the SCP adapter, or
   the size of the file on bootflash when the adapter does not answer. A
   device that answers
@@ -1169,9 +1173,10 @@
   same way. Before, a new version made a member that was done upgrade again,
   and a new attempt made a member that succeeded read its release again.
 - A fleet device with an `extra-adapter` of type `scp` gets its image sent
-  from the image folder over SCP. Campaigns write the image's file into the
-  software intent, and alarm on a missing `url-base` only for the members
-  that fetch their image. The top gives its flotillas the image folder of
+  from the image folder over SCP. Campaigns write the image's `file` and the
+  list's `url-base` into the software intent of each member, as
+  `image-path` and `url-base`, and alarm on a missing `url-base` only for
+  the members that fetch their image. The top gives its flotillas the image folder of
   its command line. The lab CEs take SCP, and `just SCP=1 add-devices`
   onboards them with the SCP adapter.
 - The modules of the system specifications of fleetmgr and flotilla, such as
@@ -1454,6 +1459,11 @@
   `target-release` and `image-url`. Add the images to `/images/image`, with
   their `version`, set `/images/url-base`, and name an image for each member.
   [#743]
+- The device software intent takes `image-path` and `url-base` instead of
+  `image-url`. Split an `image-url` such as
+  `http://192.0.2.10/images/x.bin` into the `url-base`
+  `http://192.0.2.10/images/` and the `image-path` `x.bin`. The file on the
+  device is the last part of `image-path`. [#895]
 - One Fleet Manager campaign at most acquires a device. Before you upgrade,
   remove each device that two campaigns name from one of them. Otherwise
   Fleet Manager cannot load its configuration and does not start. [#783]
@@ -1630,6 +1640,7 @@ next. Give it a spin. We’d love to hear what you think.
 [#871]: https://github.com/stratoweave/stratoweave/pull/871
 [#872]: https://github.com/stratoweave/stratoweave/pull/872
 [#893]: https://github.com/stratoweave/stratoweave/pull/893
+[#895]: https://github.com/stratoweave/stratoweave/pull/895
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78

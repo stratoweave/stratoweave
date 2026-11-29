@@ -27,8 +27,8 @@ Set under `stratoweave-rfs:device=<name>/software`:
 | Leaf | Meaning |
 | --- | --- |
 | `target-release` | Release the device should run. Setting it makes the manager read the device, and upgrade it if no veto holds the install. |
-| `image-url` | URL the device downloads the image from. The last part of the path is the file name on the device. |
-| `image-file` | The image's file in the image folder (`software.image_dir`), for an adapter that sends the image to the device. The last part of the path is the file name on the device, also with `image-url`. |
+| `image-path` | The image's path in the image folder (`software.image_dir`), e.g. `iosxe/17.18/c8000v-universalk9.17.18.03a.SPA.bin`. An adapter that sends the image reads this file. The last part of the path is the file name on the device; the folders are not made on the device. |
+| `url-base` | Where the device fetches the image from, e.g. `http://192.0.2.10/images/`. The device fetches `url-base` followed by `image-path`. An adapter that sends the image does not use it. |
 | `veto[holder]` | While any entry exists, no install starts. The manager still reads the device. An install already running goes on. |
 | `upgrade-campaign` | Campaign whose intent this is. The manager answers each attempt at `target-release` in this campaign as an entry of `state/attempt`. |
 | `attempt` | A number, 0 by default. A new value is a new attempt: the manager reads the device again, and runs a failed upgrade again. A run of another attempt that is under way finishes first. |
@@ -37,8 +37,8 @@ Set under `stratoweave-rfs:device=<name>/software`:
 
 The manager acts when `target-release`, `upgrade-campaign`, `attempt`,
 `prepare-attempt`, `allow-staging` or a veto changes, when the device type
-changes, and when the device connects. A new `image-url` alone does not make
-it act. A status that ends a read or a run (`up-to-date`, `succeeded`,
+changes, and when the device connects. A new `image-path` or `url-base`
+alone does not make it act. A status that ends a read or a run (`up-to-date`, `succeeded`,
 `failed`, `rolled-back` or `not-started`) stands for its attempt. A
 reconnect, another config change, a new device type, or `target-release`
 removed and set again does not run the attempt again. To run a failed
@@ -224,8 +224,8 @@ than until a minute before the device goes back on its own.
 | read the versions | `install-version-state-info` | `show install summary` |
 | list bootflash | `Cisco-IOS-XE-platform-software-oper` | `dir bootflash:` |
 | check the image | none | `verify /sha512`, `verify /md5`, or `verify` for the signature |
-| prepare | `xcopy` from `image-url` to bootflash, or `copy` of `Cisco-IOS-XE-rpc` with a transfer VRF | `copy` |
-| prepare with the SCP adapter | `put` of `image-file` to bootflash | `put` of `image-file` to bootflash |
+| prepare | `xcopy` from `url-base` + `image-path` to bootflash, or `copy` of `Cisco-IOS-XE-rpc` with a transfer VRF | `copy` |
+| prepare with the SCP adapter | `put` of `image-path` to bootflash | `put` of `image-path` to bootflash |
 | install | `install` (add only), then `activate` with a 30 minute auto-abort timer | `install add`, then `install activate auto-abort-timer 30` |
 | commit | `install-commit` | `install commit` |
 | rollback | `abort` | `install abort` |
@@ -286,14 +286,14 @@ connected:
 
 | Transfer | When | How |
 | --- | --- | --- |
-| SCP push | The device has the SCP adapter as an extra adapter, and the intent has `image-file` | The `put` RPC of the SCP adapter sends `image-file` from the image folder. The device needs `ip scp server enable`, and no `image-url`. |
-| `xcopy` | NETCONF has `Cisco-IOS-XE-xcopy-rpc` and `Cisco-IOS-XE-xcopy-events`, and the device has no `file-transfer/vrf` | The device fetches `image-url`. |
-| `copy` over the CLI | The device has the IOS XE CLI adapter, and has `file-transfer/vrf` or no `xcopy` with its status | The device fetches `image-url` with `copy`. |
-| `copy` RPC | NETCONF has `Cisco-IOS-XE-rpc`, the device has no IOS XE CLI adapter, and has `file-transfer/vrf` or no `xcopy` with its status | The device fetches `image-url` with the `copy` RPC. |
+| SCP push | The device has the SCP adapter as an extra adapter | The `put` RPC of the SCP adapter sends `image-path` from the image folder. The device needs `ip scp server enable`, and no `url-base`. |
+| `xcopy` | NETCONF has `Cisco-IOS-XE-xcopy-rpc` and `Cisco-IOS-XE-xcopy-events`, and the device has no `file-transfer/vrf` | The device fetches `url-base` + `image-path`. |
+| `copy` over the CLI | The device has the IOS XE CLI adapter, and has `file-transfer/vrf` or no `xcopy` with its status | The device fetches `url-base` + `image-path` with `copy`. |
+| `copy` RPC | NETCONF has `Cisco-IOS-XE-rpc`, the device has no IOS XE CLI adapter, and has `file-transfer/vrf` or no `xcopy` with its status | The device fetches `url-base` + `image-path` with the `copy` RPC. |
 
 When the subscription to the status of the `xcopy` fails, or is not in
 place after 30 seconds, the adapter fetches with `copy` instead, as in the
-rows below `xcopy`. Without any of them, or without `image-url` when the
+rows below `xcopy`. Without any of them, or without `url-base` when the
 device fetches its image, prepare fails. When an adapter is not connected,
 that failure is transient, and prepare runs again later.
 
@@ -328,7 +328,7 @@ transfer and replaces both.
   source interface of the configuration (C8000V with 17.18.2). So with
   `file-transfer/vrf`, the device fetches with `copy`. `copy` goes out from
   the source interface that the device configuration sets for the scheme
-  of `image-url`: `ip http client source-interface` for http and https,
+  of `url-base`: `ip http client source-interface` for http and https,
   `ip ssh source-interface` for scp, `ip ftp source-interface` for ftp. That
   interface puts the copy in its VRF. The SCP adapter connects from
   StratoWeave to the device, so it needs no VRF.

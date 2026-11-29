@@ -550,8 +550,9 @@ device list entry links its name to the referenced `/fleet/device` entry,
 routing each member to its flotilla before merging all software intent into the
 same device entry that the inventory transform writes. Each member names its
 `image` from `/images`: the device's target release is the image's
-`version`, and its image URL is the list's `url-base` followed by the image
-name. A member whose image is not in the list, or has no version, gets only
+`version`, its `image-path` is the image's `file`, and its `url-base` is the
+list's `url-base`. The device fetches `url-base` followed by `image-path`. A
+member whose image is not in the list, or has no version, gets only
 the campaign's name, its attempt and the veto, with no target release, and the
 campaign's plan alarms say so.
 
@@ -569,8 +570,7 @@ A fleet device with an `extra-adapter` of type `scp` gets its image sent
 instead: its flotilla copies the image's file from the image folder to the
 device over SCP, on port 22 unless the entry sets `port`, and the device
 needs no `url-base`. The top gives each flotilla the image folder of its
-command line. The campaign writes the image's file into the software
-intent of every member, and alarms on a missing `url-base` only for the
+command line. The campaign alarms on a missing `url-base` only for the
 members that fetch their image.
 
 The RFS transform renders that entry directly into the flotilla's standard

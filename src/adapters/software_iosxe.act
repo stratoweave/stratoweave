@@ -900,28 +900,12 @@ def conversion_boot_lines(image: str) -> list[str]:
     return ["no boot system", "boot system flash bootflash:packages.conf", "boot system flash " + image]
 
 
-def image_filename(url: str) -> str:
-    """The filename an image URL will land under on bootflash.
-
-    The last path component, which is right for every scheme the device
-    supports: an scp source is scp://user:password@host:/path/to/file, so the
-    credentials and the colon before the path fall to the left of the last
-    slash.
-    """
-    parts = url.split("/")
-    return parts[len(parts) - 1]
-
-
-def staged_filename(url: ?str, image_file: ?str) -> str:
+def image_filename(path: str) -> str:
     """Return the filename that the image lands under on bootflash: the
-    final path component of image_file, else that of url. "" without
-    either."""
-    if image_file is not None and image_file != "":
-        parts = image_file.split("/")
-        return parts[len(parts) - 1]
-    if url is not None and url != "":
-        return image_filename(url)
-    return ""
+    last component of path, the image's path in the image folder. The
+    folders of the path are not made on the device."""
+    parts = path.split("/")
+    return parts[len(parts) - 1]
 
 
 def scp_failure(detail: str) -> str:
@@ -1072,9 +1056,11 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     var _unreachable = False
     # Monotonic seconds when activate was sent; the device timer runs from there.
     var _activated_at: ?int = None
+    # The URL that the device fetches the image from: url-base followed by
+    # image-path. "" without url-base.
     var _url = ""
-    # The image's file in the image folder, which the SCP adapter sends.
-    var _image_file = ""
+    # The image's path in the image folder, which the SCP adapter sends.
+    var _image_path = ""
     # The checksum that staging checks the image against, if any.
     var _check: ?(algorithm: str, digest: str) = None
     # The file, its stamp and the check that it passed last, so that a later
@@ -1214,25 +1200,22 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             return vrf
         return None
 
-    def _image_url() -> ?str:
-        """Read the image URL at job start so configuration changes take effect."""
-        url = dev.get_dmc().software.image_url
-        if url is None or url! == "":
-            return None
-        return url
-
     def _image_source(release: str) -> bool:
-        """Read where the image comes from at job start: the image URL and
-        the image's file. False, after ending the job, without either."""
-        url = _image_url()
-        f = dev.get_dmc().software.image_file
-        name = staged_filename(url, f)
-        if name == "":
-            _finish(ValueError("no image-url or image-file configured for release {release}"))
+        """Read where the image comes from at job start, so that
+        configuration changes take effect: the image's path in the image
+        folder, and the URL that the device fetches, url-base followed by
+        the path. False, after ending the job, without a path."""
+        software = dev.get_dmc().software
+        p = software.image_path
+        path = p if p is not None else ""
+        if path == "":
+            _finish(ValueError("no image-path configured for release {release}"))
             return False
-        _url = url if url is not None else ""
-        _image_file = f if f is not None else ""
-        _filename = name
+        b = software.url_base
+        base = b if b is not None else ""
+        _url = base + path if base != "" else ""
+        _image_path = path
+        _filename = image_filename(path)
         return True
 
     def _start(phase: str, done: action(?Exception) -> None, release: str) -> bool:
@@ -1594,8 +1577,6 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         _step("transferring the image")
         vrf = _vrf()
         how = upgrade_plan(_modules(), vrf is not None).transfer
-        if how == "scp" and _image_file == "":
-            how = fetch_transfer(_modules(), vrf is not None)
         if how == "scp":
             _transfer_scp()
             return
@@ -1606,7 +1587,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             elif how == "":
                 _fail("the device has no way to transfer the image: {xcopy}no CLI adapter and no {CISCO_RPC_MODULE}")
             else:
-                _fail("no image-url configured: without an SCP adapter, the device fetches its image")
+                _fail("no url-base configured: without an SCP adapter, the device fetches its image")
             return
         if how == "cli":
             _transfer_cli()
@@ -1722,7 +1703,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         how far it is. Then check it, as after xcopy."""
         gen = _gen
         remote = "bootflash:" + _filename
-        _log.info("software: sending image over SCP", {"file": _image_file, "to": remote})
+        _log.info("software: sending image over SCP", {"file": _image_path, "to": remote})
         def sent(out: ?scp_data.stratoweave_scp__put__output, err: ?Exception) -> None:
             if gen != _gen:
                 return
@@ -1737,7 +1718,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             _end_phase()
         _sending = True
         after now poll_period: _poll_sent(gen)
-        _scp.put(sent, scp_data.stratoweave_scp__put__input(_image_file, remote))
+        _scp.put(sent, scp_data.stratoweave_scp__put__input(_image_path, remote))
 
     def _poll_sent(gen: int) -> None:
         """Report how far the SCP adapter is with the image every poll
