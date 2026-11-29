@@ -62,10 +62,9 @@
 - `yang_files(inputs, dir)` in `stratoweave.build` gives the text of each
   `.yang` file directly in a directory, from the input files of a
   `derived_modules` entry. The function of the entry makes a layer or a
-  device type from it, as in `Layer(yang_files(inputs, "spec/yang/cfs"))`,
-  where a generator program calls `Layer.from_dir`. `stratoweave.build`
-  imports `std.build.derive`, so the library needs an Acton with derived
-  modules.
+  device type from it, as in `Layer(yang_files(inputs, "spec/yang/cfs"))`.
+  `stratoweave.build` imports `std.build.derive`, so the library needs an
+  Acton with derived modules.
 - The thirteen modules that the library makes from its YANG text, such as
   `device_oper` and `server_yang`, are derived modules. `Build.act` names
   them in `derived_modules` with the function `gen_adata.derive_modules`,
@@ -146,16 +145,15 @@
   system. [#853]
 
 ### Devices & Adapters
-- SNMP device adapters are generated from MIBs. The system generator
+- SNMP device adapters are generated from MIBs. `stratoweave.build`
   translates the MIBs to YANG and generates Acton types and subscription
   paths from them. Transforms choose the polling period, and the SNMPv2c
   adapter uses `credentials/password` as the community. Mini has an example
   `ietf_snmp` device type with SNMPv2-MIB and IF-MIB. See the SNMP devices
   reference. [#701]
 - `DeviceType.from_mib_texts` in `stratoweave.build` makes an SNMP device
-  type from the text of MIB files, for code that has the content of the
-  files and no `FileCap`. It looks up the modules and what they import among
-  the texts. `from_mibs` reads a search path as before.
+  type from the text of MIB files. It looks up the modules and what they
+  import among the texts.
 - Device and software adapters get the `Env` instead of a `TCPConnectCap`, so
   they can use other transports, like UDP for SNMP, or start subprocesses.
   [#702]
@@ -1396,8 +1394,6 @@
   test reads the transfer list of the SCP adapter while it sends. `just
   transfer-test` runs both on a CE of the fleetmgr lab, and the testing
   guide lists the tags of the tests against real devices.
-- Downstream upgrade PRs run `make gen`, so changes to generated code don't
-  break the downstream's checks. [#706]
 - Removed the actor pipe restart stress test, which was too slow for CI.
   [#696]
 - Fixed the build of the multi-arch `ghcr.io/stratoweave/ncurl:latest` image
@@ -1417,16 +1413,29 @@
   shows as a changed drawing. [#826]
 
 ### Compatibility Notes
-- Requires Acton newer than 0.31.0. Regenerate generated code with `make gen`
-  after upgrading. [#704] [#714] [#764]
+- Requires Acton newer than 0.31.0. [#704] [#714] [#764]
 - Requires an Acton with derived modules. The first build of a project that
   depends on the library makes the derived modules of the library.
+- `stratoweave.build` has no `SysSpec.gen_app`, `CompiledSysSpec.gen_app`,
+  `Layer.from_dir`, `DeviceType.from_dir`, `DeviceType.from_mibs` and
+  `apply_schema_transforms_to_dir`, and `stratoweave.snmp_build` has no
+  `from_dirs`. An application that made the modules of its system
+  specification with a generator program derives them: the function of a
+  `derived_modules` entry in its `Build.act` makes a layer or a device type
+  from `yang_files(inputs, dir)`, makes an SNMP device type with
+  `DeviceType.from_mib_texts`, and returns `compile().modules()`.
+  `minisys/src/spec.act` is an example. `from_mib_texts` takes the text
+  of each MIB file that the modules need, where `from_mibs` took a search
+  path. Remove the generator program, `make gen` and the modules that the
+  program wrote below `src/`, and keep `device_types.act`. Where the program
+  called `apply_schema_transforms_to_dir`, the function applies each
+  `SchemaTransformChain` to the text of an input file with `matches` and
+  `apply`.
 - An actor body can no longer call a `proc` or wait for another actor's
   reply [acton#3442]. Move such calls into `proc def __startup__()`, like
-  `stratoweave.main()` in an application's `main` actor and the system
-  generator's `compile()` and `gen_app()`. A transform actor that took
-  `dev.tree_provider()` in its body can build `swdev.DeviceTreeProvider(dev)`
-  there instead. [#846]
+  `stratoweave.main()` in an application's `main` actor. A transform actor
+  that took `dev.tree_provider()` in its body can build
+  `swdev.DeviceTreeProvider(dev)` there instead. [#846]
 - `adapter_type` and `software_adapter_type` in a `DeviceType` take `?Env`
   instead of `?net.TCPConnectCap`. Adapters in other repositories, like
   sw-adapter-cisco-ios-cli, need the same change. [#702]
@@ -1446,8 +1455,8 @@
 - An app with its own `device_types.act` must add
   `import stratoweave.platform_probes as swplat` and
   `platform_probes: list[swdev.PlatformProbe] = swplat.PROBES` to it. The
-  generated `sysspec.act` reads `platform_probes` from it, and the generator
-  does not change an existing `device_types.act`. [#712]
+  generated `sysspec.act` reads `platform_probes` from it, and a build does
+  not write `device_types.act`. [#712]
 - Fleet Manager has no `/fleet/node` and `/fleet/device/shard`. Remove them
   from its configuration. [#713]
 - Fleet Manager campaigns take `target-concurrency` and `max-concurrency`
@@ -1522,7 +1531,6 @@ next. Give it a spin. We’d love to hear what you think.
 [#702]: https://github.com/stratoweave/stratoweave/pull/702
 [#703]: https://github.com/stratoweave/stratoweave/pull/703
 [#704]: https://github.com/stratoweave/stratoweave/pull/704
-[#706]: https://github.com/stratoweave/stratoweave/pull/706
 [#707]: https://github.com/stratoweave/stratoweave/pull/707
 [#709]: https://github.com/stratoweave/stratoweave/pull/709
 [#712]: https://github.com/stratoweave/stratoweave/pull/712
