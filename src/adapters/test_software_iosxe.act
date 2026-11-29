@@ -2148,7 +2148,7 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
                   running: str=OLD_RELEASE, committed: ?str=None, files: bool=True,
                   verify_delay: float=0.0, restamped: bool=False, upgrade_duration: float=0.0,
                   sized: bool=False, xcopy_records: bool=True, xcopy_status: bool=True,
-                  xcopy_events: bool=True,
+                  xcopy_events: bool=True, xcopy_status_refused: bool=False,
                   scp_recorder: ?_ScpRecorder=None, image_url: bool=True, image_file: ?str=None,
                   vrf: ?str=None):
     """Drive one mock device with a sha512 image checksum from software intent
@@ -2234,7 +2234,8 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         m = swxemock.IosXeSoftwareMock(ms, t.log_handler, upgrade_duration=upgrade_duration,
                                        failure=swxemock.FAILURE_NONE, running=running,
                                        prestaged=prestaged, preadded=preadded, committed_release=committed,
-                                       xcopy_records=xcopy_records, xcopy_status=xcopy_status)
+                                       xcopy_records=xcopy_records, xcopy_status=xcopy_status,
+                                       xcopy_status_refused=xcopy_status_refused)
         mock = m
         cli = c
         if scp_recorder is not None:
@@ -2681,6 +2682,25 @@ actor _test_iosxe_vrf_copy_of_an_empty_file_fails_prepare(t: testing.EnvT):
 
 
 
+actor _test_iosxe_refused_xcopy_status_fetches_with_copy(t: testing.EnvT):
+    """A device that has Cisco-IOS-XE-xcopy-events but refuses the
+    subscription to the status of an xcopy fetches its image with copy over
+    the CLI instead, and sends no xcopy."""
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
+            testing.assertEqual(["install", "activate", "install-commit", "remove"], m.get_rpcs(), "no xcopy")
+            testing.assertTrue(COPY_COMMAND in c.get_commands(), "copy over the CLI: {c.get_commands()}")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-xcopy-status-refused", DIR_EMPTY, VERIFY_EQUAL, settled, sized=True,
+                    xcopy_status_refused=True, timeout=6.0)
+
+
+
 actor _test_iosxe_xcopy_without_status_fetches_with_copy(t: testing.EnvT):
     """A device that takes xcopy but sends no status of an xcopy, without
     Cisco-IOS-XE-xcopy-events, fetches its image with copy over the CLI
@@ -2955,13 +2975,15 @@ proc def _live_transfer_adapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig, log
                                      swxe.RELOAD_POLL_PERIOD, swxe.ADAPTER_WAIT)
 
 # Each case: the extra adapters of the device, whether it has a transfer
-# VRF, the transfer that upgrade_plan must pick, and whether prepare shows
-# how far the transfer is while it runs.
-_LIVE_TRANSFERS: list[(name: str, scp: bool, cli: bool, vrf: bool, transfer: str, progress: bool)] = [
-    (name="scp", scp=True, cli=True, vrf=False, transfer="scp", progress=True),
-    (name="xcopy", scp=False, cli=True, vrf=False, transfer="netconf", progress=True),
-    (name="cli-copy", scp=False, cli=True, vrf=True, transfer="cli", progress=True),
-    (name="copy-rpc", scp=False, cli=False, vrf=True, transfer="netconf", progress=False),
+# VRF, the transfer that upgrade_plan must pick, and the progress that
+# prepare shows while the transfer runs: "partway", "none", or "any". An
+# xcopy shows any: IOS XE 17.18.2 lists its file at the full size seconds
+# before all of it is written, so a poll may see only that.
+_LIVE_TRANSFERS: list[(name: str, scp: bool, cli: bool, vrf: bool, transfer: str, progress: str)] = [
+    (name="scp", scp=True, cli=True, vrf=False, transfer="scp", progress="partway"),
+    (name="xcopy", scp=False, cli=True, vrf=False, transfer="netconf", progress="any"),
+    (name="cli-copy", scp=False, cli=True, vrf=True, transfer="cli", progress="partway"),
+    (name="copy-rpc", scp=False, cli=False, vrf=True, transfer="netconf", progress="none"),
 ]
 
 
@@ -2985,25 +3007,27 @@ def _test_hex():
         testing.assertEqual(c.want, _hex(c.data), repr(c.data))
 
 
-def _progress_problem(seen: list[u64], want_progress: bool) -> ?str:
+def _progress_problem(seen: list[u64], want: str) -> ?str:
     """What is wrong with the progress that a prepare job showed while its
-    transfer ran, or None: a transfer that reports progress shows a value
-    between 0 and 100, one that does not shows none."""
+    transfer ran, or None. want is "partway": a value between 0 and 100;
+    "none": no value; "any": anything."""
     partway = any([p > u64(0) and p < u64(100) for p in seen])
-    if want_progress and not partway:
+    if want == "partway" and not partway:
         return "no progress between 0 and 100: {seen}"
-    if not want_progress and len(seen) > 0:
+    if want == "none" and len(seen) > 0:
         return "progress {seen}, want none"
     return None
 
 
 def _test_progress_problem():
-    cases: list[(seen: list[u64], want_progress: bool, want: str)] = [
-        (seen=[u64(0), u64(40), u64(100)], want_progress=True, want="-"),
-        (seen=[u64(0), u64(100)], want_progress=True, want="no progress between 0 and 100: [0, 100]"),
-        (seen=[], want_progress=True, want="no progress between 0 and 100: []"),
-        (seen=[], want_progress=False, want="-"),
-        (seen=[u64(100)], want_progress=False, want="progress [100], want none"),
+    cases: list[(seen: list[u64], want_progress: str, want: str)] = [
+        (seen=[u64(0), u64(40), u64(100)], want_progress="partway", want="-"),
+        (seen=[u64(0), u64(100)], want_progress="partway", want="no progress between 0 and 100: [0, 100]"),
+        (seen=[], want_progress="partway", want="no progress between 0 and 100: []"),
+        (seen=[], want_progress="none", want="-"),
+        (seen=[u64(100)], want_progress="none", want="progress [100], want none"),
+        (seen=[u64(100)], want_progress="any", want="-"),
+        (seen=[], want_progress="any", want="-"),
     ]
     for c in cases:
         p = _progress_problem(c.seen, c.want_progress)
@@ -3022,7 +3046,7 @@ proc def _test_live_transfers(t: testing.EnvT):
 
 
 actor LiveTransfers(t: testing.EnvT, path: str, url: str,
-                    cases: list[(name: str, scp: bool, cli: bool, vrf: bool, transfer: str, progress: bool)]):
+                    cases: list[(name: str, scp: bool, cli: bool, vrf: bool, transfer: str, progress: str)]):
     """Run each case on one DeviceMgr: give the device the extra adapters
     and the VRF of the case, wait for their modules, delete the file on
     bootflash, then set an intent with the next prepare attempt and watch
