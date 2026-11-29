@@ -193,9 +193,8 @@ For a probe that needs an RPC or more than one read, subclass
 to `dev`: that call would wait for `read` to end. A reply from `dev` must go
 to an action, and a nested function in a class method is not one. So `read`
 starts an actor that sends the requests and receives the replies, one step
-after the other. The IOS XR probe's `_IosXrRead` sends three gets, the SR
-Linux probe's `_SrLinuxRead` two, and the Junos probe's `_JunosRead` three
-RPCs.
+after the other. The IOS XR probe's `_IosXrRead` and the SR Linux probe's
+`_SrLinuxRead` send two gets, the Junos probe's `_JunosRead` three RPCs.
 
 Give each get one subtree. Some devices take only one subtree in a filter,
 so a probe that reads two subtrees sends two gets.
@@ -206,11 +205,11 @@ so a probe that reads two subtrees sends two gets.
 | --- | --- | --- | --- | --- | --- |
 | `ios-xe` | `Cisco-IOS-XE-device-hardware-oper` | one get: inventory, version banner and boot time | chassis part number | chassis entry | `boot-time` of `device-system-data` |
 | `ios-xe-cli` | `stratoweave-iosxe-cli`, from the IOS XE CLI adapter | one get: `show version` | the word after `cisco` on the processor line | `Processor board ID` | `<hostname> uptime is` before StratoWeave's clock |
-| `ios-xr` | `Cisco-IOS-XR-install-oper` | three gets: `install/version`, the rack inventory, `system-time` | `chassis-pid`, else the rack's model | the rack with the lowest name | `uptime` before the clock of `system-time` |
+| `ios-xr` | `Cisco-IOS-XR-install-oper` | two gets: `install/version`, the rack inventory | `chassis-pid`, else the rack's model | the rack with the lowest name | `uptime` of `install/version` before StratoWeave's clock |
 | `junos` | `junos-rpc-version`, or the capability `http://xml.juniper.net/netconf/junos/1.0` | RPCs `get-software-information`, `get-system-information`, `get-system-uptime-information` | `product-model` | `serial-number` of system information | `junos:seconds` of `system-booted-time` |
 | `srlinux` | `srl_nokia-system-info` and `srl_nokia-platform-chassis` | two gets: `system/information`, `platform/chassis` | chassis `type` | chassis | `last-booted` of `system/information` |
 | `sros` | `nokia-state` | one get: `/state/system`, `/state/chassis` and `/state/cpm` | `system/platform` | router chassis with the lowest number | `software-last-boot-time` of the active CPM |
-| `arcos` | `arcos-openconfig-system-augments` | one get: `system/version/state` and `system/state/boot-time` | `platform` | `serial-number` | `boot-time` of `system/state` |
+| `arcos` | `arcos-openconfig-system-augments` | one get: `system/version/state` and `system/state` | `platform` | `serial-number` | `uptime` before `current-datetime`, both in `system/state` |
 
 Each probe but Junos reads through YANG that its module ships pruned in
 `platform_<os>_yang.act` (`software_iosxe_yang.act` for IOS XE), with the
@@ -273,15 +272,12 @@ its model and serial number.
 - The inventory get is optional: when it fails, the probe still answers from
   `install/version`.
 
-`system-time` in `Cisco-IOS-XR-shellutil-oper` holds the clock, as `show
-clock` prints it, and the uptime in seconds. The last boot is the uptime
-before the clock when the clock's `time-zone` is `UTC`. The clock shows the
-time in its time zone, and the zone's name does not say its offset, so in
-another time zone the probe subtracts the uptime from StratoWeave's clock
-when the reply comes. The clock and the uptime count whole seconds, so the
-last boot's tolerance is 2 seconds, plus `REPLY_DELAY` on StratoWeave's
-clock. The `system-time` get is optional too: when it fails, the probe
-answers without a last boot.
+`install/version` also holds the uptime of IOS XR to the minute, as
+`1 hour, 2 minutes`. It comes without the device's clock, so the last boot is that
+uptime before StratoWeave's clock when the reply comes, with a tolerance of 60
+seconds plus `REPLY_DELAY`. The uptime in `system-time` of
+`Cisco-IOS-XR-shellutil-oper` counts from when the kernel started, and an XRd
+shares the kernel of its host, so the probe does not read it.
 
 ### Junos
 
@@ -302,7 +298,8 @@ no modules but has the Junos capability in its hello.
   system uptime` calls: the `junos:seconds` attribute of the `date-time` in
   `system-booted-time`. It counts from the epoch, whatever time zone the
   device prints the date in. When that RPC fails, the probe still answers,
-  without a last boot.
+  without a last boot. A cRPD refuses it: `command is not valid on the
+  crpd`.
 
 ### SR Linux
 
@@ -328,9 +325,12 @@ started, which need not be a boot, so the probe does not read it.
 platform is `Virtual` and there is no serial number. The OpenConfig chassis
 component has neither part nor serial number there.
 
-`boot-time` in `system/state` of `openconfig-system` counts nanoseconds since
-the epoch; the probe drops the fraction of a second. A `boot-time` of 0 gives
-no last boot.
+`system/state` holds the device's clock, `current-datetime`, and the uptime
+of ArcOS to the minute, as `up 1 hour 1 minute`. The last boot is that uptime
+before the clock in the same reply, with a tolerance of 60 seconds.
+`boot-time` in `system/state`, and the uptime in `system/version/state`,
+count from when the kernel started, and an ArcOS container shares the kernel
+of its host, so the probe reads neither.
 
 ## Testing
 
@@ -355,6 +355,3 @@ device's.
   `IosXeSoftwareMock` never serve it.
 - An IOS XE reply with a version but no chassis entry is an answer, so it
   removes the model and serial number.
-- The mock NETCONF server's subtree filter returns no data at all when a node
-  the filter selects is absent, where a device returns the other nodes. A
-  mocked device must serve every node that the probe selects.
