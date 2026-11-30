@@ -27,6 +27,8 @@ export const DEVICE_FIELDS =
   'name;type;description;schedule;address(address;port);redundancy-group;redundancy-priority;state(connected;platform(model;version;serial-number))';
 /** The fleet as parseFleet reads it. */
 export const FLEET_LIST = `${FLEET_ROOT}?fields=device(${DEVICE_FIELDS})`;
+/** The models the fleet's devices report, for the image forms. */
+export const FLEET_MODELS = `${FLEET_ROOT}?fields=device(state/platform/model)`;
 /** The devices bound to a schedule, with the binding. Config only: the
  * state of 100k devices doubles the time of the read. */
 export const FLEET_SCHEDULES = `${FLEET_ROOT}?content=config&fields=device/schedule`;
@@ -937,6 +939,17 @@ export function parseStateNode(json: unknown): StateParts | null {
 export function parseFleet(json: unknown): { devices: Device[] } {
   const fleet = (json as DataTreeJson)?.['fleetmgr:fleet'];
   return { devices: (fleet?.device ?? []).map(parseDevice) };
+}
+
+/** The models in a GET of FLEET_MODELS, with how many devices report each,
+ * most first. A device that has not connected reports none. */
+export function parseFleetModels(json: unknown): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const d of (json as DataTreeJson)?.['fleetmgr:fleet']?.device ?? []) {
+    const m = d.state?.platform?.model;
+    if (m) counts.set(m, (counts.get(m) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
 /** Parse a GET of data/software:software. */

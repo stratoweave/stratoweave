@@ -18,10 +18,10 @@
     OS_NAMES,
     checksumsLabel,
     familyFromName,
-    imageCountLabel,
+    deviceCountLabel,
     imageErrors,
     imageFromFileName,
-    knownModels,
+    modelSuggestions,
     otherDefaults,
     parseChecksums,
     previousImage,
@@ -46,9 +46,11 @@
     /** Why `images` could not be read. An upload reads them again, so the
      * form works without them; only its checks and suggestions miss them. */
     loadError?: string;
+    /** The models the devices report, with how many report each. */
+    fleetModels?: [string, number][];
   }
 
-  let { files, typed = null, images, folder = '', loadError = '' }: Props = $props();
+  let { files, typed = null, images, folder = '', loadError = '', fleetModels = [] }: Props = $props();
 
   type Upload =
     | { state: 'waiting' }
@@ -132,7 +134,7 @@
     };
   });
 
-  let modelOptions = $derived(knownModels(images).map(([value, count]) => ({ value, count })));
+  let modelOptions = $derived(modelSuggestions(images, fleetModels));
   let osOptions = $derived([...new Set([...OS_NAMES, ...images.map((i) => i.os)])]);
   // The name is the file's and cannot be changed here, so its errors say
   // how to get past them instead.
@@ -477,7 +479,7 @@
                   selected={row.models}
                   label={`Models of ${row.name}`}
                   placeholder="add model"
-                  countLabel={imageCountLabel}
+                  countLabel={deviceCountLabel}
                   required={true}
                   compact={true}
                   invalid={!!shown.models}

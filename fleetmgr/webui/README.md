@@ -243,7 +243,10 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   `/image-file/{file}`, where a 404 counts as removed. The form requires
   `os`, `version` and a model, though the YANG does not. A model is added
   by Enter or by picking a suggestion; other text left in the model field
-  blocks the save, so a half-typed model is neither lost nor saved.
+  blocks the save, so a half-typed model is neither lost nor saved. The
+  suggestions are the models the fleet's devices report in
+  `state/platform/model`, with how many devices report each, read with
+  `fields`, then the models only other images list.
 - An image also has a `family` and a `default` flag. A family has at most
   one default; the YANG says so, but the server does not check it yet, so
   the UI keeps it. Ticking Default in the form takes the default over

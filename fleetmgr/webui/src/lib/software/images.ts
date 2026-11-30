@@ -219,8 +219,8 @@ export function sizeText(bytes: number): string {
 }
 
 /** What a model's count in a pick list means. */
-export function imageCountLabel(count: number): string {
-  return count === 1 ? 'in 1 image' : `in ${count.toLocaleString()} images`;
+export function deviceCountLabel(count: number): string {
+  return count === 1 ? 'on 1 device' : `on ${count.toLocaleString()} devices`;
 }
 
 /** Models in use, most used first, for pick lists. */
@@ -228,4 +228,19 @@ export function knownModels(images: CatalogImage[]): [string, number][] {
   const counts = new Map<string, number>();
   for (const i of images) for (const m of i.models) counts.set(m, (counts.get(m) ?? 0) + 1);
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+/** The models to pick from: those the devices report, from parseFleetModels,
+ * with how many report each, then those only images list, most used first. */
+export function modelSuggestions(
+  images: CatalogImage[],
+  fleetModels: [string, number][]
+): { value: string; count?: number }[] {
+  const reported = new Set(fleetModels.map(([m]) => m));
+  return [
+    ...fleetModels.map(([value, count]) => ({ value, count })),
+    ...knownModels(images)
+      .filter(([m]) => !reported.has(m))
+      .map(([value]) => ({ value }))
+  ];
 }

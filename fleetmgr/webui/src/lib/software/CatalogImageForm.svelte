@@ -27,10 +27,10 @@
     checksumsLabel,
     checksumsText,
     familyFromName,
-    imageCountLabel,
+    deviceCountLabel,
     imageErrors,
     imageFromFileName,
-    knownModels,
+    modelSuggestions,
     otherDefaults,
     parseChecksums,
     previousImage,
@@ -71,9 +71,20 @@
     loadError?: string;
     /** The campaigns that name the image. */
     campaigns?: string[];
+    /** The models the devices report, with how many report each. */
+    fleetModels?: [string, number][];
   }
 
-  let { image, images, onfiles, folder = '', file = '', loadError = '', campaigns = [] }: Props = $props();
+  let {
+    image,
+    images,
+    onfiles,
+    folder = '',
+    file = '',
+    loadError = '',
+    campaigns = [],
+    fleetModels = []
+  }: Props = $props();
 
   const uid = $props.id();
   const isNew = untrack(() => image === null);
@@ -109,7 +120,7 @@
   let statusMessage = $state('');
   let form: HTMLElement | null = $state(null);
 
-  let modelOptions = $derived(knownModels(images).map(([value, count]) => ({ value, count })));
+  let modelOptions = $derived(modelSuggestions(images, fleetModels));
   let osOptions = $derived([...new Set([...OS_NAMES, ...images.map((i) => i.os)])]);
   let familyOptions = $derived([...new Set(images.map((i) => i.family).filter((f) => f))]);
 
@@ -333,7 +344,7 @@
       selected={models}
       label="Models"
       placeholder="add model"
-      countLabel={imageCountLabel}
+      countLabel={deviceCountLabel}
       required={true}
       invalid={!!shown.models}
       describedby={modelsMeta ? `${uid}-models-meta` : undefined}
