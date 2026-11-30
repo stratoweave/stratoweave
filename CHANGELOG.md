@@ -1065,6 +1065,8 @@
   gives a device with an address the `scp` extra adapter, which sends it
   its images from the image folder. A device's page offers `scp` as an
   extra adapter, and sets the device's `file-transfer/vrf`.
+- The web UI's images page sets the image list's `prepare-max-bandwidth`
+  next to the URL base.
 - The web UI works on narrow screens and has better contrast and
   accessibility. The campaign page leads with live progress and failures.
   [#679]

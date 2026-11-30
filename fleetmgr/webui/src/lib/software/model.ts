@@ -280,6 +280,9 @@ interface CampaignEntryJson {
 interface ImagesJson {
   'stratoweave-images:images'?: {
     'url-base'?: string;
+    /** Bits/s, a uint64, so a string in RFC 7951 JSON; a GET omits the
+     * default. */
+    'prepare-max-bandwidth'?: number | string;
     image?: ImageJson[];
   };
 }
@@ -295,7 +298,7 @@ export interface RedundancyGroupsPatchJson {
 }
 
 interface ImagesPatchJson {
-  'stratoweave-images:images': { 'url-base'?: string; image?: ImageJson[] };
+  'stratoweave-images:images': { 'url-base'?: string; 'prepare-max-bandwidth'?: string; image?: ImageJson[] };
 }
 
 interface SoftwarePatchJson {
@@ -1073,8 +1076,22 @@ export function parseUrlBase(json: unknown): string {
   return (json as ImagesJson)?.['stratoweave-images:images']?.['url-base'] ?? '';
 }
 
-export function urlBasePatch(urlBase: string): ImagesPatchJson {
-  return { 'stratoweave-images:images': { 'url-base': urlBase } };
+/** The image list's prepare-max-bandwidth in a GET of
+ * data/stratoweave-images:images, in bits/s; null for the default. */
+export function parsePrepareMaxBandwidth(json: unknown): number | null {
+  const bits = (json as ImagesJson)?.['stratoweave-images:images']?.['prepare-max-bandwidth'];
+  return bits == null ? null : num(bits);
+}
+
+/** The image list's prepare-max-bandwidth when it has none: 1 Gbit/s. */
+export const DEFAULT_PREPARE_MAX_BANDWIDTH = 1e9;
+
+/** Sets the leaves of the image list that are given. */
+export function imageListPatch(set: { urlBase?: string; prepareMaxBandwidth?: number }): ImagesPatchJson {
+  const images: ImagesPatchJson['stratoweave-images:images'] = {};
+  if (set.urlBase !== undefined) images['url-base'] = set.urlBase;
+  if (set.prepareMaxBandwidth !== undefined) images['prepare-max-bandwidth'] = String(set.prepareMaxBandwidth);
+  return { 'stratoweave-images:images': images };
 }
 
 /** Parse a GET of data/stratoweave-images:images/image={name}. */

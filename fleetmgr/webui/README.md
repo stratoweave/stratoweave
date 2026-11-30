@@ -59,7 +59,10 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   and sets schedule and pace.
 - The image list's `url-base`, set on the images page, is where devices
   fetch images from: url-base followed by the image's `file`. A device
-  with the `scp` extra adapter gets its images sent over SCP instead.
+  with the `scp` extra adapter gets its images sent over SCP instead. The
+  same card sets `prepare-max-bandwidth`, the cap of a campaign that sets
+  none, in Mbit/s in the form and bits/s as a string in the leaf. An empty
+  field stores the default, 1 Gbit/s.
 - Each fleet device entry carries config-false `state/platform`: `os`,
   `version`, `model` and `serial-number` as the device reports them, absent
   until it has connected. The devices list shows them and filters by model.
