@@ -9,13 +9,47 @@ import db as swdb
 actor LmdbAdapter(db: lmdb.Db):
     """Adapter actor for LMDB's callback-based write acquisition."""
 
+    var writing = 0
+    var closed = False
+    var closing: list[action(?Exception) -> None] = []
+
+    def close_db() -> None:
+        error: ?Exception = None
+        try:
+            await async db.close()
+        except Exception as e:
+            error = e
+        callbacks = closing
+        closing = []
+        for callback in callbacks:
+            callback(error)
+
+    def written(done: action(?Exception) -> None, error: ?Exception) -> None:
+        writing -= 1
+        done(error)
+        if closed and writing == 0:
+            close_db()
+
+    def close(done: action(?Exception) -> None) -> None:
+        """Take no more writes and close the database once the writes
+        already taken are done."""
+        closed = True
+        closing.append(done)
+        if writing == 0:
+            close_db()
+
     def write(
         writes: list[(key: bytes, value: ?bytes)],
         done: action(?Exception) -> None
     ) -> None:
+        if closed:
+            done(ValueError("LMDB store is closed"))
+            return
+        writing += 1
+
         def granted(error: ?Exception, txn: ?lmdb.WriteTransaction) -> None:
             if error is not None:
-                done(error)
+                written(done, error)
                 return
             if txn is not None:
                 try:
@@ -32,15 +66,15 @@ actor LmdbAdapter(db: lmdb.Db):
                     for msg in msgs:
                         await msg
                     await async txn.commit()
-                    done(None)
+                    written(done, None)
                 except Exception as e:
                     try:
                         await async txn.abort()
                     except Exception:
                         pass
-                    done(e)
+                    written(done, e)
             else:
-                done(lmdb.InvalidStateError("Writer request returned neither transaction nor error"))
+                written(done, lmdb.InvalidStateError("Writer request returned neither transaction nor error"))
                 return
 
 
@@ -144,8 +178,4 @@ class LmdbStore(swdb.Store):
         self.adapter.write(writes, done)
 
     proc def close(self, done: action(?Exception) -> None) -> None:
-        try:
-            self.db.close()
-            done(None)
-        except Exception as e:
-            done(e)
+        self.adapter.close(done)
