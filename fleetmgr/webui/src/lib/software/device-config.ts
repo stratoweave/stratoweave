@@ -262,6 +262,11 @@ export const changeLeaves = leafSection({
   syncCheck: { path: ['sync-check'], kind: 'bool', fallback: true }
 });
 
+// No VRF: the global routing table.
+export const transferLeaves = leafSection({
+  vrf: { path: ['file-transfer', 'vrf'], kind: 'text' }
+});
+
 // No schedule: each campaign's default schedule.
 export const scheduleLeaves = leafSection({
   schedule: { path: ['schedule'], kind: 'enum' }
@@ -588,6 +593,7 @@ export const membershipSection: Section<MembershipDraft> = {
 export const SECTIONS = {
   general: generalLeaves,
   connection: connectionSection,
+  transfer: transferLeaves,
   schedule: scheduleLeaves,
   membership: membershipSection,
   checks: checkLeaves,

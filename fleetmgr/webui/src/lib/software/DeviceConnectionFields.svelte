@@ -15,7 +15,7 @@
     type KeyRow,
     type SectionFields
   } from '#lib/software/device-config.ts';
-  import { CLI_ADAPTER } from '#lib/software/inventory.ts';
+  import { CLI_ADAPTER, SCP_ADAPTER } from '#lib/software/inventory.ts';
 
   interface Props extends SectionFields<ConnectionDraft> {
     /** Frames a section of the form: its name, its YANG path, its fields. */
@@ -35,7 +35,7 @@
     username: 'The adapters log in as this user, unless an extra adapter has credentials of its own.',
     password: 'Write-only: the stored password never shows. Type a new one to replace it.',
     keyName: 'Name of the key, e.g. its file name. The private key file must have no passphrase; a stored one never shows.',
-    adapterType: 'Device type of the adapter, e.g. iosxe-cli beside the NETCONF adapter of an IOS XE device.',
+    adapterType: 'Device type of the adapter, e.g. iosxe-cli for the CLI of an IOS XE device, or scp to send it images over SCP.',
     adapterAddress: 'The address to connect to. Default: the first.',
     adapterPort: "Port to connect to. Default: the adapter's own. The address's port is for the device type's adapter."
   };
@@ -86,11 +86,14 @@
     void added(id);
   }
 
+  /** The known types that no other row has, as each type may appear once. */
+  function freeTypes(id: string): string[] {
+    return [CLI_ADAPTER, SCP_ADAPTER].filter((t) => !draft.adapters.some((r) => r.id !== id && r.type.trim() === t));
+  }
+
   function addAdapter(): void {
     const id = newRowId();
-    // The first adapter is most likely the CLI of an IOS XE device.
-    const type = draft.adapters.some((r) => r.type.trim() === CLI_ADAPTER) ? '' : CLI_ADAPTER;
-    set({ ...draft, adapters: [...draft.adapters, { id, type, address: '', port: '', original: null }] });
+    set({ ...draft, adapters: [...draft.adapters, { id, type: '', address: '', port: '', original: null }] });
     void added(id);
   }
 </script>
@@ -237,8 +240,8 @@
         value={row.type}
         error={errors[`adapter.type.${row.id}`]}
         mono={true}
-        placeholder={CLI_ADAPTER}
-        suggestions={[CLI_ADAPTER]}
+        placeholder={`${CLI_ADAPTER} or ${SCP_ADAPTER}`}
+        suggestions={freeTypes(row.id)}
         tooltip={TIP.adapterType}
         {disabled}
         onchange={(v) => setAdapter(row.id, { type: v })}
@@ -275,7 +278,7 @@
         value={row.port}
         error={errors[`adapter.port.${row.id}`]}
         mono={true}
-        placeholder={row.type.trim() === CLI_ADAPTER ? '22 (default)' : 'Default'}
+        placeholder={[CLI_ADAPTER, SCP_ADAPTER].includes(row.type.trim()) ? '22 (default)' : 'Default'}
         tooltip={TIP.adapterPort}
         {disabled}
         onchange={(v) => setAdapter(row.id, { port: v })}

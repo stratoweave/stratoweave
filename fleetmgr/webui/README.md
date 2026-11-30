@@ -58,7 +58,8 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   from their defaults, and opens the campaign page, which shows the plan
   and sets schedule and pace.
 - The image list's `url-base`, set on the images page, is where devices
-  fetch images from: url-base followed by the image name.
+  fetch images from: url-base followed by the image's `file`. A device
+  with the `scp` extra adapter gets its images sent over SCP instead.
 - Each fleet device entry carries config-false `state/platform`: `os`,
   `version`, `model` and `serial-number` as the device reports them, absent
   until it has connected. The devices list shows them and filters by model.
@@ -204,9 +205,12 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   `key` entry named by the file name; the file is read in the browser, and
   one with a passphrase is refused, since the adapters take none. With an
   address the entry gets an `address` named `oob` and needs a password or a
-  key; without one it is a mock. CLI over SSH adds `extra-adapter`
-  `iosxe-cli`, with the port typed; Import adds it only to the lines with
-  an address, as the CLI of a mock never connects.
+  key; without one it is a mock. Over SSH adds the `extra-adapter` entries
+  `iosxe-cli` (IOS XE CLI) and `scp` (SCP, on by default), both with the
+  port typed, only to a device with an address.
+- A device's page sets its settings in one form, `file-transfer/vrf`
+  among them, and its `extra-adapter` list, which offers `iosxe-cli` and
+  `scp`.
 - A device binds to a schedule with the `schedule` leaf on its fleet
   entry. Binding merges, so one PATCH binds any number of devices (1000
   in about a second). Unbinding PUTs each entry back without the leaf,

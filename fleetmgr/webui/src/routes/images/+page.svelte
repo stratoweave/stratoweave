@@ -17,7 +17,7 @@
   let { data }: PageProps = $props();
 
   const uid = $props.id();
-  const URL_BASE_TIP = 'Devices fetch an image from this URL followed by its file path.';
+  const URL_BASE_TIP = 'Devices fetch an image from this URL followed by its file path. A device with the SCP adapter gets its images sent instead.';
   let dragging = $state(false);
   let statusMessage = $state<{ type: 'success' | 'error'; text: string } | null>(null);
   let drive: ReturnType<typeof ImageDrive> | undefined = $state();

@@ -60,6 +60,7 @@
   ];
   const TIP = {
     type: 'The platform type the flotilla knows the device by, e.g. iosxe.',
+    vrf: 'The VRF through which the device fetches its images. Empty: the global routing table. An IOS XE device in a VRF fetches with copy, not xcopy.',
     schedule: "The maintenance windows campaigns upgrade the device in. Default: each campaign's default schedule.",
     checks:
       "Whether the BGP, interface and OSPF checks gate the device's upgrade. Unless they are off, the pre-check fails on a device whose adapters cannot read them.",
@@ -328,6 +329,20 @@
   </div>
 {/snippet}
 
+{#snippet transfer()}
+  <FieldText
+    label="VRF"
+    value={draft.transfer.vrf}
+    error={shown('transfer')['vrf']}
+    mono={true}
+    placeholder="global (default)"
+    tooltip={TIP.vrf}
+    disabled={saving}
+    onchange={(vrf) => set('transfer', { vrf })}
+    ontouch={touch}
+  />
+{/snippet}
+
 {#snippet schedule()}
   <select
     class="select compact"
@@ -486,6 +501,7 @@
     <div class="form">
       {@render section('General', '', general)}
       <DeviceConnectionFields {...fieldsOf('connection')} {section} />
+      {@render section('File transfer', '/fleet/device/file-transfer', transfer)}
       {@render section('Schedule', '/fleet/device/schedule', schedule, true)}
       {@render section('Redundancy', '/fleet/device/redundancy-group', redundancy)}
       {@render section('Upgrade checks', '/fleet/device/upgrade-checks', checks)}

@@ -1060,6 +1060,11 @@
   CLI over SSH box that gives the device the `iosxe-cli` extra adapter, on
   port 22 or the port typed. A device with an address needs a password or a
   key. Import gives the CLI only to the devices with an address. [#823]
+- The web UI's add and import device forms have IOS XE CLI and SCP boxes
+  under Over SSH, on port 22 or the port typed. SCP is on by default and
+  gives a device with an address the `scp` extra adapter, which sends it
+  its images from the image folder. A device's page offers `scp` as an
+  extra adapter, and sets the device's `file-transfer/vrf`.
 - The web UI works on narrow screens and has better contrast and
   accessibility. The campaign page leads with live progress and failures.
   [#679]
