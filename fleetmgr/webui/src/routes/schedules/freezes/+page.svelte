@@ -7,6 +7,7 @@
   import {
     getListEntryPath,
     restconfDelete,
+    restconfGetOrNull,
     restconfPatchJson,
     restconfPutJson,
     wrapListEntryBody
@@ -25,7 +26,7 @@
     freezesKey,
     type FreezeDraft
   } from '#lib/maintenance/schedule-form.ts';
-  import { DATA_ROOT, FREEZE_LIST_ROOT } from '#lib/software/model.ts';
+  import { DATA_ROOT, FREEZE_LIST_ROOT, SCHEDULES_ROOT, parseSharedFreezes } from '#lib/software/model.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -80,7 +81,11 @@
   }
 
   // One write per freeze: a PUT of a list would need the whole schedules
-  // container, and a merging PATCH cannot remove an entry or a label.
+  // container, and a merging PATCH cannot remove an entry or a label. Each
+  // write re-plans the campaigns, so the adds and changes go before the
+  // deletes: a day that moves to a new freeze, or out of a removed one,
+  // stays frozen. A day that moves from one changed freeze to another can
+  // be open between their writes.
   async function save(): Promise<void> {
     confirmSave = false;
     const next = draftFreezes(rows);
@@ -92,8 +97,15 @@
     try {
       saving = true;
       statusMessage = '';
-      for (const f of removed) {
-        await restconfDelete(getListEntryPath(FREEZE_LIST_ROOT, String(f.id)));
+      // The writes go by id, so another operator's save meanwhile would be
+      // merged into or overwritten.
+      const current = parseSharedFreezes(await restconfGetOrNull<unknown>(SCHEDULES_ROOT));
+      if (freezesKey(current.map(freezeDraft)) !== loadedKey) {
+        statusMessage = 'Not saved: the freeze dates changed since this page loaded. Reload to see them.';
+        return;
+      }
+      if (added.length > 0) {
+        await restconfPatchJson(DATA_ROOT, { 'maintenance:schedules': { freeze: added.map(freezeToJson) } });
         written++;
       }
       for (const f of changed) {
@@ -103,8 +115,9 @@
         );
         written++;
       }
-      if (added.length > 0) {
-        await restconfPatchJson(DATA_ROOT, { 'maintenance:schedules': { freeze: added.map(freezeToJson) } });
+      for (const f of removed) {
+        await restconfDelete(getListEntryPath(FREEZE_LIST_ROOT, String(f.id)));
+        written++;
       }
       leaveNotice('Saved the freeze dates.');
       leaving = true;
@@ -146,7 +159,7 @@
     <section class="card">
       <Section
         title="All schedules"
-        description="Windows that touch these days do not run."
+        description="Windows that touch these days do not run. Campaigns without a schedule do not freeze."
       >
         <FreezeRows
           freezes={rows}
