@@ -1,0 +1,403 @@
+"""Test that mini keeps its config across restarts.
+
+Each test makes a series of edits and restores TTT state from persistent store
+after each one. The config must not change in the restart. It must also match
+the config of a TTT instance that got the same edits but never restarted.
+
+The etcd tests make the same edits on etcd. Start etcd as described in
+test_ttt_persistence_etcd and run:
+
+    acton test --tag etcd --module test_mini_restart --name 'etcd_.*'
+"""
+
+import file
+import testing
+
+import yang.gdata as gdata
+
+import mini.layers.y_0 as cfs_layer
+import mini.layers.y_0_oper as cfs_oper
+import mini.layers.y_1 as rfs_layer
+import mini.sysspec as sysspec
+import stratoweave
+import stratoweave.app as swapp
+import stratoweave.db as swdb
+import stratoweave.device as swdev
+import stratoweave.test_rig as swts
+import stratoweave.test_ttt_persistence_etcd as test_etcd
+import stratoweave.ttt as ttt
+
+
+mut def add_routers_and_l3vpns(root: cfs_layer.root) -> None:
+    root.netinfra.global_settings.asn = 65001
+    root.netinfra.router.create("rtr1", 1, "ietf", mock=True)
+    root.netinfra.router.create("rtr2", 2, "ietf", mock=True)
+    root.netinfra.router.create("rtr3", 3, "ietf", mock=True)
+    acme = root.l3vpn.create("acme", "ACME", 10)
+    acme.endpoint.create(("rtr1", "eth1"), "192.0.2.1", 30)
+    acme.endpoint.create(("rtr2", "eth2"), "192.0.2.5", 30)
+    beta = root.l3vpn.create("beta", "Beta", 20)
+    beta.endpoint.create(("rtr3", "eth3"), "198.51.100.1", 30)
+
+
+mut def change_linked_config(root: cfs_layer.root) -> None:
+    root.netinfra.global_settings.asn = 65002
+    root.netinfra.router["rtr1"].id = 11
+    root.netinfra.router.create("rtr4", 4, "ietf", mock=True)
+    root.l3vpn["acme"].endpoint.create(("rtr4", "eth4"), "192.0.2.9", 30)
+
+
+mut def delete_beta(root: cfs_layer.root) -> None:
+    del root.l3vpn["beta"]
+
+
+mut def delete_rtr3(root: cfs_layer.root) -> None:
+    del root.netinfra.router["rtr3"]
+
+
+mut def change_acme(root: cfs_layer.root) -> None:
+    acme = root.l3vpn["acme"]
+    acme.service_mtu = 1400
+    acme.description = "ACME main sites"
+
+
+mut def shrink_acme(root: cfs_layer.root) -> None:
+    acme = root.l3vpn["acme"]
+    del acme.endpoint[(device="rtr4", interface_name="eth4")]
+    acme.description = None
+
+
+mut def add_rtr3_again(root: cfs_layer.root) -> None:
+    root.netinfra.router.create("rtr3", 3, "ietf", mock=True)
+
+
+mut def move_endpoint_to_rtr3(root: cfs_layer.root) -> None:
+    acme = root.l3vpn["acme"]
+    del acme.endpoint[(device="rtr2", interface_name="eth2")]
+    acme.endpoint.create(("rtr3", "eth2"), "192.0.2.5", 30)
+
+
+mut def delete_rtr1(root: cfs_layer.root) -> None:
+    del root.netinfra.router["rtr1"]
+
+
+mut def delete_rtr3_and_endpoint(root: cfs_layer.root) -> None:
+    del root.netinfra.router["rtr3"]
+    del root.l3vpn["acme"].endpoint[(device="rtr3", interface_name="eth2")]
+
+
+mut def clear_asn(root: cfs_layer.root) -> None:
+    root.netinfra.global_settings.asn = None
+    root.create_p_container()
+
+
+mut def set_asn_and_disable_acme(root: cfs_layer.root) -> None:
+    root.netinfra.global_settings.asn = 65003
+    root.p_container = None
+    root.l3vpn["acme"].enabled = False
+
+
+mut def delete_everything(root: cfs_layer.root) -> None:
+    root.netinfra.global_settings.asn = None
+    for name in [router.name for router in root.netinfra.router]:
+        del root.netinfra.router[name]
+    for name in [l3vpn.name for l3vpn in root.l3vpn]:
+        del root.l3vpn[name]
+
+
+mut def make_edits(steps: list[mut(cfs_layer.root) -> None], rejected: set[int]) -> list[gdata.Node]:
+    """Return the edit for each step. A rejected step does not change the
+    config."""
+    edits = []
+    config: gdata.Node = gdata.Container({})
+    for step in steps:
+        root = cfs_layer.root.from_gdata(config)
+        step(root)
+        changed = root.to_gdata()
+        edits.append(gdata.diff(config, changed)!)
+        if len(edits) not in rejected:
+            config = changed
+    return edits
+
+
+def new_registry(t: testing.EnvT) -> swdev.DeviceRegistry:
+    return swdev.DeviceRegistry(sysspec.SYSSPEC.device_types, log_handler=t.log_handler,
+                                platform_probes=sysspec.SYSSPEC.platform_probes)
+
+
+proc def targets(cfs: ttt.Layer, dev_registry: swdev.DeviceRegistry) -> str:
+    """The device targets. Deleted devices are left out, they keep their old
+    target until a restart."""
+    layer1 = rfs_layer.root.from_gdata(swts.TestRig(cfs, dev_registry, sysspec.SYSSPEC).layer_config(1))
+    parts = []
+    for name in sorted([d.name for d in layer1.device]):
+        target = dev_registry.get(name)!.get_target_conf()
+        parts.append("# target of {name}\n" + (target.prsrc(deterministic=True) if target is not None else "None"))
+    return "\n".join(parts)
+
+
+proc def snapshot(cfs: ttt.Layer, dev_registry: swdev.DeviceRegistry) -> str:
+    """The config of layers 0 to 2 and the device targets."""
+    rig = swts.TestRig(cfs, dev_registry, sysspec.SYSSPEC)
+    parts = []
+    for n in range(3):
+        parts.append("# layer {n}\n" + rig.layer_config(n).prsrc(deterministic=True))
+    parts.append(targets(cfs, dev_registry))
+    return "\n".join(parts)
+
+
+proc def has_targets(cfs: ttt.Layer, dev_registry: swdev.DeviceRegistry) -> bool:
+    """A device has no target until it has connected and got its config."""
+    layer1 = rfs_layer.root.from_gdata(swts.TestRig(cfs, dev_registry, sysspec.SYSSPEC).layer_config(1))
+    for device in layer1.device:
+        if dev_registry.get(device.name)!.get_target_conf() is None:
+            return False
+    return True
+
+
+proc def _test_edits_across_restarts(t: testing.EnvT):
+    edits_across_restarts(t, etcd=False)
+
+
+proc def _test_etcd_edits_across_restarts(t: testing.EnvT):
+    t.require("etcd")
+    edits_across_restarts(t, etcd=True)
+
+
+proc def edits_across_restarts(t: testing.EnvT, etcd: bool):
+    """
+    1. add rtr1, rtr2 and rtr3, acme on rtr1 and rtr2, and beta on rtr3
+    2. change the asn and the id of rtr1, add rtr4 and put acme on it
+    3. delete beta
+    4. delete rtr3
+    5. change the mtu and description of acme
+    6. remove acme from rtr4 and clear its description
+    7. add rtr3 again
+    """
+    compare_with_restarts(t, etcd, [
+        add_routers_and_l3vpns, change_linked_config, delete_beta, delete_rtr3, change_acme,
+        shrink_acme, add_rtr3_again
+    ])
+
+
+proc def _test_shared_router_across_restarts(t: testing.EnvT):
+    shared_router_across_restarts(t, etcd=False)
+
+
+proc def _test_etcd_shared_router_across_restarts(t: testing.EnvT):
+    t.require("etcd")
+    shared_router_across_restarts(t, etcd=True)
+
+
+proc def shared_router_across_restarts(t: testing.EnvT, etcd: bool):
+    """
+    1. add rtr1, rtr2 and rtr3, acme on rtr1 and rtr2, and beta on rtr3
+    2. move acme from rtr2 to rtr3
+    3. delete beta
+    4. delete rtr1, rejected because acme uses it
+    5. delete rtr3 and remove acme from it
+    """
+    compare_with_restarts(t, etcd, [
+        add_routers_and_l3vpns, move_endpoint_to_rtr3, delete_beta, delete_rtr1,
+        delete_rtr3_and_endpoint
+    ], rejected={4})
+
+
+proc def _test_delete_everything_across_restarts(t: testing.EnvT):
+    delete_everything_across_restarts(t, etcd=False)
+
+
+proc def _test_etcd_delete_everything_across_restarts(t: testing.EnvT):
+    t.require("etcd")
+    delete_everything_across_restarts(t, etcd=True)
+
+
+proc def delete_everything_across_restarts(t: testing.EnvT, etcd: bool):
+    """
+    1. add rtr1, rtr2 and rtr3, acme on rtr1 and rtr2, and beta on rtr3
+    2. clear the asn and add p-container
+    3. set the asn, disable acme and delete p-container
+    4. delete everything
+    5. add everything again
+    """
+    compare_with_restarts(t, etcd, [
+        add_routers_and_l3vpns, clear_asn, set_asn_and_disable_acme, delete_everything,
+        add_routers_and_l3vpns
+    ])
+
+
+proc def compare_with_restarts(t: testing.EnvT, etcd: bool,
+                               steps: list[mut(cfs_layer.root) -> None],
+                               rejected: set[int]=set()):
+    """Run the steps with and without restarts and compare the config after
+    each step. The edits of the steps in rejected must fail."""
+    CompareWithRestarts(t, etcd, make_edits(steps, rejected), rejected)
+
+
+actor CompareWithRestarts(t: testing.EnvT, etcd: bool, edits: list[gdata.Node], rejected: set[int]):
+    fs = file.FS(file.FileCap(t.env.cap))
+    var with_restarts: ?list[(config: str, targets: str)] = None
+    var without_restarts: ?list[(config: str, targets: str)] = None
+    var failure: ?Exception = None
+
+    def apply(restart: bool, done: action(list[(config: str, targets: str)], ?Exception) -> None) -> None:
+        if etcd:
+            prefix = test_etcd.test_prefix("restart" if restart else "no-restart")
+            db_spec = "etcd://127.0.0.1:2379" + prefix.decode()
+        else:
+            db_spec = fs.mktmpdir("test_mini_restart_")
+
+        def applied(results: list[(config: str, targets: str)], error: ?Exception) -> None:
+            def removed(remove_error: ?Exception) -> None:
+                done(results, error if error is not None else remove_error)
+            remove_store(db_spec, removed)
+
+        ApplyEdits(t, db_spec, stratoweave.open_store(t.env, db_spec), edits, rejected, restart, applied)
+
+    def remove_store(db_spec: str, done: action(?Exception) -> None) -> None:
+        if etcd:
+            store = stratoweave.open_store(t.env, db_spec)
+            def cleared(error: ?Exception) -> None:
+                def closed(close_error: ?Exception) -> None:
+                    done(error if error is not None else close_error)
+                store.close(closed)
+            test_etcd.ClearStore(store, cleared)
+        else:
+            await async fs.rmtree(db_spec)
+            await async fs.rmdir(db_spec)
+            done(None)
+
+    def applied_with_restarts(results: list[(config: str, targets: str)], error: ?Exception) -> None:
+        with_restarts = results
+        compare(error)
+
+    def applied_without_restarts(results: list[(config: str, targets: str)], error: ?Exception) -> None:
+        without_restarts = results
+        compare(error)
+
+    def compare(error: ?Exception) -> None:
+        if failure is None:
+            failure = error
+        a = without_restarts
+        b = with_restarts
+        if a is not None and b is not None:
+            first_error = failure
+            if first_error is not None:
+                t.failure(first_error)
+                return
+            output = []
+            try:
+                for i in range(len(edits)):
+                    testing.assertEqual(a[i].config, b[i].config,
+                                        "the config after step {i + 1} is different with restarts")
+                    output.append("## step {i + 1}\n" + b[i].targets)
+            except Exception as e:
+                t.failure(e)
+                return
+            if etcd:
+                # The test on LMDB has these targets in its snapshot
+                t.success()
+            else:
+                t.success("\n\n".join(output))
+
+    def __startup__():
+        apply(True, applied_with_restarts)
+        apply(False, applied_without_restarts)
+
+
+actor ApplyEdits(t: testing.EnvT, db_spec: str, first_db: swdb.Store,
+                 edits: list[gdata.Node], rejected: set[int], restart: bool,
+                 done: action(list[(config: str, targets: str)], ?Exception) -> None):
+    """Make the edits one by one. Restart the layers after each edit if
+    restart is True."""
+    rfcap = file.ReadFileCap(file.FileCap(t.env.cap))
+    var before = ""
+    var results: list[(config: str, targets: str)] = []
+    var failure: ?Exception = None
+    var db = first_db
+    var registry = new_registry(t)
+    var cfs: ?ttt.Layer = None
+
+    def failed(code: int) -> None:
+        finish(ValueError("restoring the layers failed with exit code {code}"))
+
+    def start(started: action(ttt.Layer) -> None):
+        layer = sysspec.SYSSPEC.get_layers(registry, t.log_handler, db)
+        swapp.rfs_reconf(registry, layer)
+        com def restored(_host_key: ?str):
+            async started(layer)
+        swapp.StartupBootstrap(layer, True, None, rfcap, restored, failed, t.log_handler)
+
+    def first_started(layer: ttt.Layer) -> None:
+        cfs = layer
+        next_edit()
+
+    def next_edit() -> None:
+        if len(results) == len(edits):
+            finish(None)
+            return
+        cfs!.newsession().edit_config(edits[len(results)], complete=edited)
+
+    def edited(r: value) -> None:
+        step = len(results) + 1
+        if step in rejected:
+            if not isinstance(r, Exception):
+                finish(ValueError("the edit of step {step} was not rejected"))
+                return
+        elif isinstance(r, Exception):
+            finish(r)
+            return
+        wait_for_targets(stop if restart else record)
+
+    def stop() -> None:
+        before = snapshot(cfs!, registry)
+        db.close(closed)
+
+    def closed(error: ?Exception) -> None:
+        if error is not None:
+            finish(error)
+            return
+        db = stratoweave.open_store(t.env, db_spec)
+        registry = new_registry(t)
+        start(restarted)
+
+    def restarted(layer: ttt.Layer) -> None:
+        cfs = layer
+        wait_for_targets(compare)
+
+    def wait_for_targets(then: action() -> None) -> None:
+        if not has_targets(cfs!, registry):
+            after 0.01: wait_for_targets(then)
+            return
+        then()
+
+    def compare() -> None:
+        try:
+            testing.assertEqual(before, snapshot(cfs!, registry),
+                                "the config after step {len(results) + 1} changed in the restart")
+        except Exception as e:
+            finish(e)
+            return
+        record()
+
+    def record() -> None:
+        results.append((config=snapshot(cfs!, registry), targets=targets(cfs!, registry)))
+        wait_for_router_state()
+
+    def wait_for_router_state() -> None:
+        oper = cfs_oper.root.from_gdata(cfs!.newsession().get_data())
+        for router in oper.netinfra.router:
+            if router.state.current_datetime is None:
+                after 0.01: wait_for_router_state()
+                return
+        next_edit()
+
+    def finish(error: ?Exception) -> None:
+        failure = error
+        db.close(finished)
+
+    def finished(error: ?Exception) -> None:
+        done(results, failure if failure is not None else error)
+
+    def __startup__():
+        start(first_started)
