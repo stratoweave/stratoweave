@@ -182,22 +182,29 @@ actor deleted_element_with_dynstate_survives_restartActor(t: testing.EnvT, fs, d
     one = gdata.Container({q("item"): gdata.List([q("name")], [gdata.Container({q("name"): gdata.Leaf("a")})])})
     empty = gdata.Container({q("item"): gdata.List([q("name")], [])})
 
-    def restored(error: ?Exception) -> None:
+    def finish(error: ?Exception) -> None:
         await async db.db.close()
         await async fs.rmtree(db_path)
         await async fs.rmdir(db_path)
+        if error is not None:
+            t.failure(error)
+        else:
+            t.success()
+
+    def restored(error: ?Exception) -> None:
+        if error is not None:
+            finish(error)
+            return
         try:
-            if error is not None:
-                raise error
             testing.assertEqual(layer!.get().prsrc(True), empty.prsrc(True))
         except Exception as e:
-            t.failure(e)
+            finish(e)
             return
-        t.success()
+        finish(None)
 
     def deleted(r: value) -> None:
         if isinstance(r, Exception):
-            t.failure(r)
+            finish(r)
             return
         await async db.db.close()
         db = swlmdb.LmdbStore(cap, db_path)
@@ -206,13 +213,13 @@ actor deleted_element_with_dynstate_survives_restartActor(t: testing.EnvT, fs, d
 
     def dynstate_set(r: value) -> None:
         if isinstance(r, Exception):
-            t.failure(r)
+            finish(r)
             return
         layer!.edit_config(gdata.diff(one, empty)!, deleted)
 
     def created(r: value) -> None:
         if isinstance(r, Exception):
-            t.failure(r)
+            finish(r)
             return
         # As a transform actor's update_dynstate does: set it, then recompute.
         tr = element!.newtrans()
@@ -220,6 +227,98 @@ actor deleted_element_with_dynstate_survives_restartActor(t: testing.EnvT, fs, d
         ttt.Session("dynstate", tr, None, db, swdb.Buffer()).recompute(dynstate_set)
 
     def __startup__():
-        t.skip("TTT writes the dynstate of a deleted transform: https://github.com/stratoweave/stratoweave/issues/828")
         layer = ttt.Layer("top", root, None, db)
         layer!.edit_config(one, created)
+
+
+class SeenDynstate(ttt.TransformFunction):
+    """Output the dynstate that the transform function gets, or the leaf
+    none."""
+    def transform_wrapper(self, cfg: gdata.Node, linked: gdata.Node, memory: ?gdata.Node, dynstate: ?gdata.Node, prev_output):
+        if dynstate is not None:
+            return (dynstate, None)
+        return (gdata.Leaf("none"), None)
+
+
+proc def _test_deleted_transform_comes_back_without_dynstate(t: testing.EnvT):
+    """Delete a transform that has dynstate. When its config comes back,
+    the transform function gets no dynstate, and the store holds none."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    db_path = fs.mktmpdir("test_ttt_deleted_transform_dynstate_")
+    db = swlmdb.LmdbStore(file.WriteFileCap(fc), db_path)
+    deleted_transform_comes_back_without_dynstateActor(t, fs, db_path, db)
+
+
+actor deleted_transform_comes_back_without_dynstateActor(t: testing.EnvT, fs, db_path: str, db: swlmdb.LmdbStore):
+    var x: ?ttt.Node = None
+
+    def remember(node: ttt.Node):
+        x = node
+
+    def x_gen(path: ttt.Path, lower: ?ttt.Layer) -> ttt.Node:
+        node = ttt.Transform(SeenDynstate)(path, lower)
+        async remember(node)
+        return node
+
+    com def root(path: ttt.Path, lower: ?ttt.Layer) -> ttt.Node:
+        return (ttt.Container({q("x"): x_gen}))(path, lower)
+    var layer: ?ttt.Layer = None
+    with_x = gdata.Container({q("x"): gdata.Leaf(1)})
+
+    def stored(attr: str) -> ?bytes:
+        codec = swdb.decode_key_codec(db.db.get(swdb.META_KEY))
+        return db.db.get(swdb.to_attr_key(["top", q("x")], attr, None, codec))
+
+    def finish(error: ?Exception) -> None:
+        await async db.db.close()
+        await async fs.rmtree(db_path)
+        await async fs.rmdir(db_path)
+        if error is not None:
+            t.failure(error)
+        else:
+            t.success()
+
+    def readded(r: value) -> None:
+        if isinstance(r, Exception):
+            finish(r)
+            return
+        output = stored(swdb.ATTR_OUTPUT)
+        if output != gdata.Leaf("none").to_json_str().encode():
+            finish(AssertionError("The transform came back with output {output}, not the leaf none"))
+            return
+        if stored(swdb.ATTR_DYNSTATE) is not None:
+            finish(AssertionError("The store holds a dynstate for the transform that came back"))
+            return
+        finish(None)
+
+    def deleted(r: value) -> None:
+        if isinstance(r, Exception):
+            finish(r)
+            return
+        if stored(swdb.ATTR_DYNSTATE) is not None:
+            finish(AssertionError("The store kept the dynstate of the deleted transform"))
+            return
+        layer!.edit_config(with_x, readded)
+
+    def dynstate_set(r: value) -> None:
+        if isinstance(r, Exception):
+            finish(r)
+            return
+        if stored(swdb.ATTR_DYNSTATE) is None:
+            finish(AssertionError("The dynstate was not saved"))
+            return
+        layer!.edit_config(gdata.diff(with_x, gdata.Container())!, deleted)
+
+    def created(r: value) -> None:
+        if isinstance(r, Exception):
+            finish(r)
+            return
+        # As a transform actor's update_dynstate does: set it, then recompute.
+        tr = x!.newtrans()
+        await async tr.update_dynstate(gdata.Leaf("saved"))
+        ttt.Session("dynstate", tr, None, db, swdb.Buffer()).recompute(dynstate_set)
+
+    def __startup__():
+        layer = ttt.Layer("top", root, None, db)
+        layer!.edit_config(with_x, created)
