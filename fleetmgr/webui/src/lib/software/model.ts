@@ -79,6 +79,7 @@ interface CampaignMemberJson {
   name: string;
   image?: string;
   /** A GET omits the default 0. */
+  attempt?: number;
   'prepare-attempt'?: number;
 }
 
@@ -331,6 +332,19 @@ export function isFinalStatus(status: KnownStatus): boolean {
     status === 'rolled-back' ||
     status === 'not-started'
   );
+}
+
+/** True for a status that counts as failed: the run failed, rolled back,
+ * or did not start because an earlier run failed its rollback. */
+export function isFailedStatus(status: KnownStatus | undefined): boolean {
+  return status === 'failed' || status === 'rolled-back' || status === 'not-started';
+}
+
+/** Whether a member may be tried again: its row is for its attempt, `attempt`,
+ * and that attempt failed. The campaign refuses a new attempt for any
+ * other member. */
+export function mayTryAgain(row: DeviceStatusRow, attempt: number): boolean {
+  return isFailedStatus(row.status) && row.attempt >= attempt;
 }
 
 function normalizeStatus(raw: unknown): KnownStatus {
@@ -646,6 +660,8 @@ export interface Campaign {
   devices: string[];
   /** The image of each member, in the order of devices. */
   images: string[];
+  /** The attempt of each member, in the order of devices. */
+  attempts: number[];
   /** The prepare-attempt of each member, in the order of devices. */
   prepareAttempts: number[];
   adminState: AdminState;
@@ -685,6 +701,8 @@ export interface DeviceCampaign {
   image: string;
   /** Whether the campaign lets its members prepare ahead. */
   allowStaging: boolean;
+  /** The member's attempt. */
+  attempt: number;
   /** The member's prepare-attempt. */
   prepareAttempt: number;
   row: DeviceStatusRow;
@@ -886,6 +904,7 @@ function parseCampaignConfig(entry: CampaignJson): CampaignConfig {
     prepareMaxBandwidth: entry['prepare-max-bandwidth'] == null ? null : num(entry['prepare-max-bandwidth']),
     devices: (entry.device ?? []).map((m) => m.name),
     images: (entry.device ?? []).map((m) => m.image ?? ''),
+    attempts: (entry.device ?? []).map((m) => num(m.attempt ?? 0)),
     prepareAttempts: (entry.device ?? []).map((m) => num(m['prepare-attempt'] ?? 0)),
     adminState: entry['admin-state'] === 'run' ? 'run' : 'plan',
     defaultSchedule: entry['default-schedule'] ?? '',
@@ -937,12 +956,21 @@ export function parseDeviceStatusEntry(json: unknown, device: string): DeviceSta
   return parseRow(rows?.[0] ?? { device });
 }
 
-/** The image, '' for none, and the prepare-attempt in a GET of one
- * campaign's device={device}; null when the device is not a member (404). */
-export function parseMember(json: unknown): { image: string; prepareAttempt: number } | null {
+/** A campaign member as a GET of one campaign's device={device} has it. */
+export interface Member {
+  /** '' for none. */
+  image: string;
+  attempt: number;
+  prepareAttempt: number;
+}
+
+/** The member in a GET of one campaign's device={device}; null when the
+ * device is not a member (404). */
+export function parseMember(json: unknown): Member | null {
   const entries = (json as { 'software:device'?: CampaignMemberJson[] })?.['software:device'];
   if (!entries || entries.length === 0) return null;
-  return { image: entries[0].image ?? '', prepareAttempt: num(entries[0]['prepare-attempt'] ?? 0) };
+  const m = entries[0];
+  return { image: m.image ?? '', attempt: num(m.attempt ?? 0), prepareAttempt: num(m['prepare-attempt'] ?? 0) };
 }
 
 /** A campaign's state/plan with only what planStartOf reads. */
@@ -1103,6 +1131,17 @@ export function campaignCreatePatch(input: NewCampaign): SoftwarePatchJson {
  * leaves the rest of the campaign intact. */
 export function adminStatePatch(name: string, state: AdminState): SoftwarePatchJson {
   return { 'software:software': { 'upgrade-campaign': [{ name, 'admin-state': state }] } };
+}
+
+/** A PATCH merge that raises the attempt of each member, which makes the
+ * campaign try it again as a new member. Only a member whose attempt failed
+ * takes one. */
+export function tryAgainPatch(campaign: string, members: { name: string; attempt: number }[]): SoftwarePatchJson {
+  return {
+    'software:software': {
+      'upgrade-campaign': [{ name: campaign, device: members.map((m) => ({ name: m.name, attempt: m.attempt + 1 })) }]
+    }
+  };
 }
 
 /** A PATCH merge that raises one member's prepare-attempt, which makes the

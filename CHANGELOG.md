@@ -1109,6 +1109,10 @@
   campaign. The campaigns list shows when a campaign was complete, and a
   device's page shows, for a campaign that freed it, when the device was
   done and when it was freed, in place of its planned start.
+- A campaign member whose attempt failed has Try again on its page, and the
+  campaign page's failed devices have one for all of them. It raises each
+  member's `attempt`, so that the campaign takes it as a new member, also
+  one that a complete campaign freed.
 - The devices and device pages show whether each device can be reached.
   [#816]
 - The redundancy group pages set a group's `failure-policy` next to its

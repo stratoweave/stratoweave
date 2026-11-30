@@ -10,7 +10,8 @@ import {
   planStartOf,
   planStartsPath,
   type CampaignConfig,
-  type DeviceCampaign
+  type DeviceCampaign,
+  type Member
 } from '#lib/software/model.ts';
 
 // The page polls every 5 s. Each poll reads this device's own status row
@@ -19,7 +20,7 @@ import {
 // each plan.
 async function inCampaign(
   config: CampaignConfig,
-  member: { image: string; prepareAttempt: number },
+  member: Member,
   device: string,
   fetch: typeof globalThis.fetch
 ): Promise<DeviceCampaign> {
@@ -36,6 +37,7 @@ async function inCampaign(
     defaultSchedule: config.defaultSchedule,
     image: member.image,
     allowStaging: config.allowStaging,
+    attempt: member.attempt,
     prepareAttempt: member.prepareAttempt,
     row: parseDeviceStatusEntry(status, device),
     start: planStartOf(plan, device)
@@ -54,7 +56,7 @@ export async function loadCampaigns(name: string, fetch: typeof globalThis.fetch
         return parseMember(await restconfGetCachedOrNull<unknown>(path, fetch));
       })
     );
-    const memberOf: { config: CampaignConfig; member: { image: string; prepareAttempt: number } }[] = [];
+    const memberOf: { config: CampaignConfig; member: Member }[] = [];
     configs.forEach((config, i) => {
       const member = members[i];
       if (member !== null) memberOf.push({ config, member });

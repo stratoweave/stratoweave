@@ -93,7 +93,10 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   or false, `prepare-between-windows` and `prepare-max-bandwidth`, in
   Mbit/s in the form and bits/s as a string in the leaf; unticked, a save
   leaves them as they are. Prepare again, on a member's page, merges the
-  member's `prepare-attempt` one higher, as the page last read it.
+  member's `prepare-attempt` one higher, as the page last read it. Try
+  again, on the page of a member whose status for its `attempt` is
+  `failed`, `rolled-back` or `not-started`, and for all such members on the
+  campaign page, merges each member's `attempt` one higher.
 - Progress is config-false `state` under each campaign, merged into GET
   responses; each `device-status` row also carries `version`, `model`,
   `stage`, `reason`, the `precheck` and `postcheck` verdicts, the `attempt`

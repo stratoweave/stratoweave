@@ -49,9 +49,12 @@
     STATUS_LABEL,
     adminStatePatch,
     deviceStart,
+    isFailedStatus,
     isFinalStatus,
     joinState,
+    mayTryAgain,
     modeLabel,
+    tryAgainPatch,
     type CampaignPlan,
     type DeviceStatusRow,
     type KnownStatus,
@@ -66,7 +69,7 @@
 
   let busy = $state(false);
   let actionError = $state('');
-  let confirmAction = $state<'run' | 'plan' | 'delete' | null>(null);
+  let confirmAction = $state<'run' | 'plan' | 'delete' | 'try' | null>(null);
 
   // Polled changes for a screen reader: emptied first, so that the same
   // words said again are read again.
@@ -372,11 +375,16 @@
     void live.reload();
   }
 
-  let failedRows = $derived(
-    (campaign?.deviceStatus ?? []).filter(
-      (r) => r.status === 'failed' || r.status === 'rolled-back' || r.status === 'not-started'
-    )
-  );
+  let failedRows = $derived((campaign?.deviceStatus ?? []).filter((r) => isFailedStatus(r.status)));
+  // The failed members that may be tried again, with their attempts. The
+  // rows can still list devices that left the campaign.
+  let retryable = $derived.by(() => {
+    const attempts = new Map((campaign?.devices ?? []).map((d, i) => [d, campaign?.attempts[i] ?? 0]));
+    return failedRows.flatMap((r) => {
+      const attempt = attempts.get(r.device);
+      return attempt !== undefined && mayTryAgain(r, attempt) ? [{ name: r.device, attempt }] : [];
+    });
+  });
 
   let statusCounts = $derived.by(() => {
     const counts = new Map<KnownStatus, number>();
@@ -448,6 +456,11 @@
       title: 'Delete campaign',
       confirmLabel: 'Delete',
       confirmClass: 'btn-danger'
+    },
+    try: {
+      title: 'Try again',
+      confirmLabel: 'Try again',
+      confirmClass: 'btn-primary'
     }
   } as const;
 
@@ -477,6 +490,10 @@
     }
     if (confirmAction === 'plan')
       return 'Pause the campaign? Devices upgrading now stop before their install and go on when it runs again. Devices past their install finish.';
+    if (confirmAction === 'try') {
+      const which = retryable.length === 1 ? retryable[0].name : `the ${retryable.length.toLocaleString()} failed devices`;
+      return `Try ${which} again? The campaign takes each as a new member: it reads its release again and upgrades it in a window.`;
+    }
     return `Delete campaign ${c.name}? Its targets are withdrawn from the devices.`;
   });
 
@@ -530,7 +547,10 @@
         await goto('/campaigns', { refreshAll: true });
         return;
       }
-      await restconfPatchJson(DATA_ROOT, adminStatePatch(data.name, action));
+      await restconfPatchJson(
+        DATA_ROOT,
+        action === 'try' ? tryAgainPatch(data.name, retryable) : adminStatePatch(data.name, action)
+      );
       // Reads still in flight may predate the change; the reload shows it.
       live.wrote();
       await live.reload();
@@ -837,11 +857,26 @@
 
   {#if failedRows.length > 0}
     <section class="card failed-card">
-      <h2 class="fold-heading">
-        <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
-          Failed or rolled back ({failedRows.length})
-        </button>
-      </h2>
+      <div class="failed-head">
+        <h2 class="fold-heading">
+          <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
+            Failed or rolled back ({failedRows.length})
+          </button>
+        </h2>
+        {#if retryable.length > 0}
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            disabled={busy}
+            title={retryable.length === 1
+              ? `Try ${retryable[0].name} again`
+              : `Try the ${retryable.length.toLocaleString()} failed devices again`}
+            onclick={() => (confirmAction = 'try')}
+          >
+            Try again
+          </button>
+        {/if}
+      </div>
       {#if failedOpen}
         <div class="failed-body">
           <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} />
@@ -1144,6 +1179,13 @@
 
   .failed-body {
     margin-top: 12px;
+  }
+
+  .failed-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
   }
 
   .fold-heading {
