@@ -378,15 +378,80 @@ HORIZON_DAYS = 9
 HORIZON_REFRESH = 86400
 
 
+def _month_days(y: int, m: int) -> int:
+    if m == 2:
+        return 29 if (y % 4 == 0 and y % 100 != 0) or y % 400 == 0 else 28
+    return 30 if m in [4, 6, 9, 11] else 31
+
+
+def date_day(text: str) -> ?int:
+    """The day of a date YYYY-MM-DD, as days since 1970-01-01, or None when
+    text is not a date."""
+    parts = text.split("-")
+    if len(parts) != 3 or len(parts[0]) != 4 or len(parts[1]) != 2 or len(parts[2]) != 2:
+        return None
+    for p in parts:
+        if not p.isdecimal() or not p.isascii():
+            return None
+    y = int(parts[0])
+    m = int(parts[1])
+    d = int(parts[2])
+    if m < 1 or m > 12 or d < 1 or d > _month_days(y, m):
+        return None
+    # Days from civil, with the year starting in March.
+    if m <= 2:
+        y -= 1
+    era = y // 400
+    yoe = y - era * 400
+    doy = (153 * ((m + 9) % 12) + 2) // 5 + d - 1
+    return era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
+
+
+def frozen_spans(freezes: list[(str, str)]) -> ?list[(int, int)]:
+    """The local time spans of freezes given as (first day, last day), each
+    from the first day's midnight to the midnight after the last day, or
+    None when a day does not exist, which freezes every day. A freeze that
+    ends before it starts freezes nothing."""
+    out: list[(int, int)] = []
+    for f in freezes:
+        first = date_day(f.0)
+        last = date_day(f.1)
+        if first is not None and last is not None:
+            if first <= last:
+                out.append((first * 86400, (last + 1) * 86400))
+        else:
+            return None
+    return out
+
+
+def _frozen(start: int, end: int, frozen: list[(int, int)]) -> bool:
+    for f in frozen:
+        if start < f.1 and end > f.0:
+            return True
+    return False
+
+
 def occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
-                cut: int=0) -> list[(int, int)]:
+                cut: int=0, shared: list[(str, str)]=[]) -> list[(int, int)]:
     """The schedule's absolute window occurrences over the horizon, as
     seconds since the Unix epoch: each rule opens at its local time of
-    day on its listed weekdays, every day when none are listed. A window
-    already open now is included, also one that opened on an earlier day
-    within the horizon; a closed one is not, and neither is one that opens
-    before cut. The horizon starts at the later of now and cut."""
+    day on its date, or else on its listed weekdays, every day when none
+    are listed. A rule whose date is not a date opens never. A window
+    open for any part of a frozen local day is left out, frozen by the
+    schedule or by shared, the freezes of all schedules as (first day,
+    last day); a freeze with a day that does not exist freezes every day.
+    A window already open now is included, also one that opened on an
+    earlier day within the horizon; a closed one is not, and neither is
+    one that opens before cut. The horizon starts at the later of now and
+    cut. Rules that open at the same time on a day give one window, the
+    longest."""
     out: list[(int, int)] = []
+    frozen: list[(int, int)] = []
+    spans = frozen_spans([(f.start, f.end) for f in sched.freeze] + shared)
+    if spans is not None:
+        frozen = spans
+    else:
+        return []
     off = int(sched.utc_offset) * 60
     local_now = fctl.imax(now, cut) + off
     day0 = local_now - local_now % 86400
@@ -397,20 +462,39 @@ def occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
         for d in w.day:
             if d in _DAYS:
                 days.append(_DAYS[d])
+        once: ?int = None
+        date = w.date
+        if date is not None:
+            once = date_day(date)
+            if once is None:
+                continue
         # A window that opened days ago can still be open; the horizon
         # bounds how far back too.
         for k in range(fctl.imax(-(dur // 86400) - 1, -HORIZON_DAYS), HORIZON_DAYS):
             local_day = day0 + k * 86400
-            if len(days) > 0:
+            if once is not None:
+                if local_day // 86400 != once:
+                    continue
+            elif len(days) > 0:
                 # 1970-01-01 was a Thursday; monday is day zero here.
                 wd = (local_day // 86400 + 3) % 7
                 if wd not in days:
                     continue
+            if _frozen(local_day + at, local_day + at + dur, frozen):
+                continue
             start = local_day + at - off
             if start + dur <= now or start < cut:
                 continue
             out.append((start, start + dur))
-    return sorted(out)
+    # The plan keys a window by its schedule and start.
+    merged: list[(int, int)] = []
+    for o in sorted(out):
+        n = len(merged)
+        if n > 0 and merged[n - 1].0 == o.0:
+            merged[n - 1] = o
+        else:
+            merged.append(o)
+    return merged
 
 
 def notice_cut(period: int, run_since: ?int, now: int) -> int:
@@ -547,17 +631,18 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     campaign first went to run, None before its first run.
 
     A member device goes in the windows of its schedule that open at the
-    notice_cut() or later. A campaign with no default and no bound members
-    gets one synthetic window that opens at the cut, at launch without a
-    notification period, and never closes. The deadline cuts off the
-    windows - the synthetic one included - and every device must start
-    before it when the planner sees every window before it. So do the
-    campaign's allow-staging, each member's expected prepare time, the
-    campaign's failure budget, in devices of the members the campaign has
-    now, the redundancy groups that hold on a failure, the size of each
-    member's image, when the members may prepare, and the cap of their
-    bandwidth: the campaign's prepare-max-bandwidth, or else that of the
-    image list."""
+    notice_cut() or later, less those on the days that the schedule or the
+    freezes of all schedules freeze. A campaign with no default and no
+    bound members gets one synthetic window that opens at the cut, at
+    launch without a notification period, and never closes; no freeze
+    cuts it. The deadline cuts off the windows - the synthetic one
+    included - and every device must start before it when the planner
+    sees every window before it. So do the campaign's allow-staging, each
+    member's expected prepare time, the campaign's failure budget, in
+    devices of the members the campaign has now, the redundancy groups
+    that hold on a failure, the size of each member's image, when the
+    members may prepare, and the cap of their bandwidth: the campaign's
+    prepare-max-bandwidth, or else that of the image list."""
     m = members if members is not None else campaign_members(i, inventory)
     deadline = 0
     dl = i.deadline
@@ -566,6 +651,7 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     cut = notice_cut(int(i.notification_period), run_since, now)
 
     windows: list[(str, int, int)] = []
+    shared = [(f.start, f.end) for f in inventory.schedules.freeze]
     synthetic = len(m.referenced) == 0
     if synthetic:
         end = deadline if deadline > 0 else OPEN_END
@@ -574,7 +660,7 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     for sname in m.referenced:
         sched = inventory.schedules.schedule.get(sname)
         if sched is not None:
-            for we in occurrences(sched, now, cut):
+            for we in occurrences(sched, now, cut, shared):
                 wstart = we.0
                 wend = we.1
                 if deadline > 0:
@@ -624,8 +710,9 @@ class Schedules(base.Schedules):
         """Maintenance schedules produce no configuration of their own.
 
         The container is a transform so campaigns can link it: their
-        transforms and companion actors receive every schedule as linked
-        input and re-plan when one changes.
+        transforms and companion actors receive every schedule and the
+        freezes of all schedules as linked input and re-plan when one
+        changes.
         """
         return base.o_root()
 

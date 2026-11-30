@@ -8,6 +8,7 @@ export const DATA_ROOT = 'data';
 export const SOFTWARE_ROOT = 'data/software:software';
 export const SCHEDULES_ROOT = 'data/maintenance:schedules';
 export const SCHEDULE_LIST_ROOT = 'data/maintenance:schedules/schedule';
+export const FREEZE_LIST_ROOT = 'data/maintenance:schedules/freeze';
 export const CAMPAIGN_LIST_ROOT = 'data/software:software/upgrade-campaign';
 export const IMAGES_ROOT = 'data/stratoweave-images:images';
 export const IMAGE_LIST_ROOT = `${IMAGES_ROOT}/image`;
@@ -129,9 +130,21 @@ interface DeviceStatusJson {
 
 /** One recurrence rule of a schedule: a local time of day. */
 interface WindowJson {
+  id: number;
+  description?: string;
   at: number;
+  date?: string;
   duration: number;
   day?: string[];
+}
+
+/** Local days on which no window of the schedule, or of any schedule,
+ * runs. */
+export interface FreezeJson {
+  id: number;
+  description?: string;
+  start: string;
+  end: string;
 }
 
 /** A shared /maintenance:schedules object; devices and campaign defaults
@@ -140,6 +153,7 @@ export interface ScheduleJson {
   name: string;
   'utc-offset'?: number;
   window?: WindowJson[];
+  freeze?: FreezeJson[];
 }
 
 interface PlanDeviceJson {
@@ -252,6 +266,7 @@ interface DataTreeJson {
   };
   'maintenance:schedules'?: {
     schedule?: ScheduleJson[];
+    freeze?: FreezeJson[];
   };
 }
 
@@ -522,11 +537,30 @@ export interface GroupPolicy {
 }
 
 export interface MaintenanceWindow {
+  /** The key within the schedule. */
+  id: number;
+  /** Optional label; '' for none. */
+  description: string;
   /** Local time of day the window opens, seconds after midnight. */
   at: number;
+  /** Local date YYYY-MM-DD of a one-time window; '' when it repeats. */
+  date: string;
   duration: number;
-  /** Weekday names; empty means every day. */
+  /** Weekday names; empty means every day. The date wins over them. */
   days: string[];
+}
+
+/** Local days, first and last included, on which no window runs: a
+ * window open for any part of one is left out. */
+export interface Freeze {
+  /** The key within the schedule. */
+  id: number;
+  /** Optional label; '' for none. */
+  description: string;
+  /** First frozen day, YYYY-MM-DD. */
+  start: string;
+  /** Last frozen day, YYYY-MM-DD. */
+  end: string;
 }
 
 /** A parsed shared schedule object. */
@@ -535,6 +569,9 @@ export interface Schedule {
   /** Minutes east of UTC. */
   utcOffset: number;
   windows: MaintenanceWindow[];
+  freezes: Freeze[];
+  /** The freezes of all schedules, each in the schedule's own zone. */
+  sharedFreezes: Freeze[];
 }
 
 export interface PlanDevice {
@@ -926,17 +963,38 @@ export function planStartOf(json: unknown, device: string): number | 'unplaced' 
   return 'unplaced';
 }
 
+function parseFreezes(list: FreezeJson[] | undefined): Freeze[] {
+  const freezes = (list ?? []).map((f) => ({
+    id: num(f.id),
+    description: f.description ?? '',
+    start: f.start,
+    end: f.end
+  }));
+  freezes.sort((a, b) => a.start.localeCompare(b.start) || a.id - b.id);
+  return freezes;
+}
+
+/** The freezes of all schedules from a GET of data/maintenance:schedules. */
+export function parseSharedFreezes(json: unknown): Freeze[] {
+  return parseFreezes((json as DataTreeJson)?.['maintenance:schedules']?.freeze);
+}
+
 /** Parse a GET of data/maintenance:schedules. */
 export function parseSchedules(json: unknown): Schedule[] {
   const tree = (json as DataTreeJson)?.['maintenance:schedules'];
+  const sharedFreezes = parseFreezes(tree?.freeze);
   const schedules = (tree?.schedule ?? []).map((s) => {
     const windows = (s.window ?? []).map((w) => ({
+      id: num(w.id),
+      description: w.description ?? '',
       at: num(w.at),
+      date: w.date ?? '',
       duration: num(w.duration),
       days: w.day ?? []
     }));
-    windows.sort((a, b) => a.at - b.at);
-    return { name: s.name, utcOffset: num(s['utc-offset'] ?? 0), windows };
+    windows.sort((a, b) => a.at - b.at || a.id - b.id);
+    const freezes = parseFreezes(s.freeze);
+    return { name: s.name, utcOffset: num(s['utc-offset'] ?? 0), windows, freezes, sharedFreezes };
   });
   schedules.sort((a, b) => a.name.localeCompare(b.name));
   return schedules;

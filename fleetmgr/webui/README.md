@@ -150,9 +150,12 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   only while it is newer than the reload. Nothing ever polls
   `GET /restconf/data` — it also hauls the full yang-library.
 - Schedules are the shared `maintenance:schedules` entries: a name, a
-  `utc-offset` in minutes and a `window` list keyed by `at`, the local
-  time of day a rule opens, with a `duration` and an optional `day`
-  leaf-list. New names are limited to letters, digits, dots, dashes and
+  `utc-offset` in minutes and a `window` list keyed by a numeric `id`,
+  with an optional `description`, `at` (the local time of day a rule
+  opens), an optional `date` for a one-time window, a `duration` and an
+  optional `day` leaf-list. The editor gives a
+  new window the lowest free `id` and shows the description as the
+  window's label. New names are limited to letters, digits, dots, dashes and
   underscores since they end up in URLs; an existing entry opens and saves
   whatever its name. Creating one PATCHes the datastore root; saving an
   existing one PUTs the whole entry, because a rule removed in the editor
@@ -162,11 +165,37 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   page draws a week of every schedule's occurrences in the viewer's local
   clock; the occurrences are generated the way the planner generates them,
   so what the calendar shows is the supply of windows a campaign will be
-  placed into. In the editor the calendar edits the rules: drag a window
+  placed into. The editor types a window like a calendar event: starts,
+  ends (the same day up to six days later; a new start keeps the length)
+  and repeat (does not repeat, every day, every weekday, every weekend, or
+  weekly on picked days). Does not repeat writes the `date`. An empty
+  `day` list means every day, so weekly needs at least one day. Two
+  repeating windows may open at the same time only on different days (the
+  planner would count only the longer one); a one-time window may open
+  with a repeating one, e.g. a long window for one weekend, and the
+  calendar then shows the longer. The time zone is a fixed `utc-offset` picked from the usual
+  offsets, a new schedule defaulting to the browser's. In the editor the
+  calendar edits the rules: drag a window
   to move it, an edge to resize it, or across an empty stretch of a day to
   add one, in quarter-hour steps. A rule has one opening time, so moving
   one window moves all of its weekdays in time; sideways only the dragged
-  weekday moves.
+  weekday moves. A one-time window moves its date.
+- A schedule's `freeze` list, keyed by `id` like the windows, holds local
+  days on which no window runs: `start` and `end` dates, both included,
+  and an optional `description` shown as the label. A window open for any
+  part of a frozen day is left out whole, as the planner does. The editor
+  lists them under Freeze dates; a new one is today in the schedule's
+  zone, and a new first day takes the last one along when it would end
+  before it. The calendars hatch frozen days in the schedule's colour and
+  the schedules table lists them under the windows.
+- The `freeze` list of `maintenance:schedules` itself freezes all
+  schedules, each in its own zone; a campaign without a schedule does not
+  freeze. Freeze dates on the schedules page edits it at
+  /schedules/freezes, so a new schedule cannot be named `freezes` (nor
+  `new`). A save writes each freeze on its own: DELETE the removed ones,
+  PUT the changed ones and PATCH the new ones into the datastore root; a
+  PUT of the list would need the whole schedules container. The calendars
+  hatch these days grey, one block for the schedules that share a zone.
 - Add device and Import PATCH new fleet entries. `credentials` has the
   username, the password when typed and the private key file picked, as one
   `key` entry named by the file name; the file is read in the browser, and
