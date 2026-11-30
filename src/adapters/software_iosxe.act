@@ -16,9 +16,12 @@
 # release that the device has added needs no image file. An image file on
 # bootflash that passes a check stays: the checksum of the software intent,
 # else the signature that the image holds, both with the verify RPC of the
-# IOS XE CLI adapter. A missing file, or one that fails, is transferred with
-# xcopy and checked again. Without the CLI adapter, prepare transfers the
-# file and install trusts what prepare staged.
+# IOS XE CLI adapter. A missing file, or one that fails, is transferred and
+# checked again: sent from the image folder by the SCP adapter when the
+# device has one, else fetched by the device with xcopy. Without the CLI
+# adapter, prepare transfers the file and install trusts what prepare
+# staged. The status notifications of the xcopy end the transfer as soon as
+# it ends, and give the reason of a failure.
 #
 # Cleanup and retry are not implemented. Cleanup leaves the previous image on
 # the device.
@@ -26,10 +29,17 @@
 # Install RPCs are asynchronous. An <ok/> reply means accepted, not complete.
 # The adapter polls operational state for completion.
 #
+# Each step plans from the adapters that are connected. Before staging,
+# after a reload, and before commit, rollback and cleanup, the driver waits
+# for the adapters that are not connected: EXPECTED_ADAPTER_WAIT for an
+# adapter that DeviceMgr expects back, because it had a connection before,
+# and ADAPTER_WAIT for another one.
+#
 # While a job runs, the driver reports its step to the SoftwareManager: the
 # transaction of the operation that runs, as "add: extract", from the
 # records, or the step line of an install command over the CLI; the bytes
-# of a transfer; and "waiting for the device to boot" while it reloads.
+# of a transfer; "waiting for the device to boot" while it reloads; and
+# "waiting for iosxe to connect" while it waits for adapters.
 #
 # See src/adapters/test_software_iosxe.act for the device side, mocked.
 #
@@ -42,8 +52,10 @@ import yang.gdata as ygdata
 import device as swdev
 import adapters.iosxe_cli_data as xecli_data
 import adapters.iosxe_cli_yang as xecli_yang
+import adapters.scp_data as scp_data
+import adapters.scp_yang as scp_yang
 import adapters.software_iosxe_oper as ixoper
-from adapters.adapter import BusyError, NotConnectedError, TransientError
+from adapters.adapter import BusyError, NotConnectedError, NotifEvent, NotifSpec, TransientError
 import adapters.software_iosxe_rpc as ixrpc
 
 from device_meta_config import stratoweave_rfs__device_entry as DeviceMetaConfig
@@ -74,16 +86,32 @@ STAGE_ADD_END = "install-txn-add-postchk"
 
 POLL_PERIOD = 10.0
 RELOAD_POLL_PERIOD = 20.0
-# Seconds that an adapter can be without a connection before staging stops
+# Seconds that an adapter can be without a connection before a step stops
 # waiting for it, such as an IOS XE CLI adapter that connects after NETCONF.
 # Without it the plan lacks its steps: without the CLI, the image cannot be
 # checked, so it is transferred again. The time counts from when the adapter
-# lost its connection, so later stages of the same upgrade do not wait for
+# lost its connection, so later steps of the same upgrade do not wait for
 # an adapter that never connects, like NETCONF on IOS XE 16.8.
 ADAPTER_WAIT = 120.0
+# Seconds that a step waits for an adapter that DeviceMgr expects back,
+# because it had a connection before, as after a reload. NETCONF on IOS XE
+# starts minutes after the CLI: about 3 minutes later on a real device.
+EXPECTED_ADAPTER_WAIT = 600.0
+# Seconds before the auto-abort timer ends that the commit needs. A commit
+# that waits for adapters goes on with the adapters that are there by then.
+COMMIT_ROOM = 60.0
 ADAPTER_POLL = 5.0
+# Seconds that a transfer waits for its subscription to the status of the
+# xcopy before it sends the xcopy without it.
+SUBSCRIBE_WAIT = 30.0
+# The owner of the subscription to the status of the xcopys.
+XCOPY_OWNER = "iosxe-software-xcopy"
 # Generous: the transfer and the add each take minutes.
 MAX_POLLS = 180
+# Minutes after which the device ends an xcopy that has not ended and says
+# so in its status: a minute before the driver stops waiting for it, after
+# MAX_POLLS polls of POLL_PERIOD.
+XCOPY_TIMEOUT = 29
 
 # Minutes the device waits for install-commit after activation before it
 # reverts. 30 is the smallest value it accepts.
@@ -343,6 +371,13 @@ def aggregate(root: ?ygdata.Node, uuid: str, expect_stage: str,
 
 HARDWARE_MODULE = "Cisco-IOS-XE-device-hardware-oper"
 XCOPY_MODULE = "Cisco-IOS-XE-xcopy-rpc"
+XCOPY_EVENTS_MODULE = "Cisco-IOS-XE-xcopy-events"
+NS_XCOPY_EVENTS = "http://cisco.com/ns/yang/Cisco-IOS-XE-xcopy-events"
+XCOPY_STATUS = ygdata.Id(NS_XCOPY_EVENTS, "xcopy-status")
+XCOPY_SUCCESS = "xcopy-success"
+XCOPY_FAILED = "xcopy-failed"
+## The first revision of Cisco-IOS-XE-xcopy-rpc with timeout, IOS XE 17.8.
+XCOPY_TIMEOUT_REVISION = "2022-03-01"
 INSTALL_MODULE = "Cisco-IOS-XE-install-rpc"
 FILES_MODULE = "Cisco-IOS-XE-platform-software-oper"
 CISCO_RPC_MODULE = "Cisco-IOS-XE-rpc"
@@ -352,32 +387,72 @@ BAD_IMAGE_CAUSES = ["install-verify-pkg-fail", "install-status-invalid-image-fil
 FILES_NS = "http://cisco.com/ns/yang/Cisco-IOS-XE-platform-software-oper"
 
 
-def upgrade_plan(modules: set[str]) -> (check: str, transfer: str, listing: str, verify: str, install: str, delete: str):
+def upgrade_plan(modules: set[str], vrf: bool=False) -> (check: str, transfer: str, listing: str, verify: str, install: str, delete: str):
     """Return how each step of an upgrade runs on a device with these modules:
     "netconf", "cli", or "" when the driver cannot run the step there. A step
     runs over NETCONF when the device has the module for it, and over the CLI
     only when it has not, as on IOS XE 16.8 without NETCONF. No NETCONF
     module checks a file's content, so the check of an image runs over the
     CLI. check reads the running release, install also reads the versions
-    that the device has."""
+    that the device has. The transfer is "scp" when the device has the SCP
+    adapter: the adapter sends the image from the image folder. Else the
+    device fetches it, see fetch_transfer, with vrf through a VRF."""
     cli = "cli" if xecli_yang.MODULE in modules else ""
     check = "netconf" if HARDWARE_MODULE in modules else cli
-    transfer = "netconf" if XCOPY_MODULE in modules else cli
+    transfer = "scp" if scp_yang.MODULE in modules else fetch_transfer(modules, vrf)
     listing = "netconf" if FILES_MODULE in modules else cli
     install = "netconf" if INSTALL_MODULE in modules else cli
     delete = "netconf" if CISCO_RPC_MODULE in modules else cli
     return (check=check, transfer=transfer, listing=listing, verify=cli, install=install, delete=delete)
 
 
-def adapter_wait_left(down: dict[str, float], wait: float) -> float:
-    """Return the seconds that staging still waits for the adapters that
-    are not connected, from the seconds that each has been without a
-    connection. 0 means stage now: no adapter is missing, or each missing
-    one has been without a connection for wait."""
+def fetch_transfer(modules: set[str], vrf: bool=False) -> str:
+    """Return how a device with these modules fetches its image from the
+    image URL. "netconf" with xcopy when the device also sends the status of
+    an xcopy, with Cisco-IOS-XE-xcopy-events: only the status, and the
+    records where the device has them, say when an xcopy has ended. Else
+    with copy: "cli" over the CLI, which shows how far the copy is and
+    leaves the NETCONF session free, else "netconf" with the copy RPC. Else
+    "". With vrf the device fetches through a VRF, with copy, because xcopy
+    does not use a VRF."""
+    if not vrf and xcopy_has_status(modules):
+        return "netconf"
+    if xecli_yang.MODULE in modules:
+        return "cli"
+    return "netconf" if CISCO_RPC_MODULE in modules else ""
+
+
+def xcopy_has_status(modules: set[str]) -> bool:
+    """Return True if a device with these modules takes xcopy and sends the
+    status of an xcopy."""
+    return XCOPY_MODULE in modules and XCOPY_EVENTS_MODULE in modules
+
+
+def adapter_wait_left(down: dict[str, float], expected: set[str], wait: float,
+                      expected_wait: float) -> float:
+    """Return the seconds that a step still waits for the adapters that are
+    not connected, from the seconds that each has been without a
+    connection. A step waits expected_wait for an adapter in expected,
+    which had a connection before, and wait for another one. 0 means go
+    on now: no adapter is missing, or each missing one has been without a
+    connection for its wait."""
     left = 0.0
-    for d in down.values():
-        if wait - d > left:
-            left = wait - d
+    for t, d in down.items():
+        w = expected_wait if t in expected else wait
+        if w - d > left:
+            left = w - d
+    return left
+
+
+def commit_wait_left(left: float, activated_at: ?int, now: int) -> float:
+    """Return the seconds that the commit still waits for adapters: left,
+    but no longer than until COMMIT_ROOM before the auto-abort timer of the
+    activate at activated_at ends. activated_at and now are monotonic
+    seconds; without an activate time, left."""
+    a = activated_at
+    if a is not None:
+        window = float(AUTO_ABORT_TIMER_MIN * 60 - (now - a)) - COMMIT_ROOM
+        return window if window < left else left
     return left
 
 
@@ -430,6 +505,55 @@ def transfer_failure(cause: str, free: ?u64, size: ?u64) -> str:
     return cause
 
 
+def copy_error(message: str) -> str:
+    """Return the line where the output of copy reports its error, from the
+    message of an rpc-error of the copy RPC, as "%Error opening
+    http://10.0.0.9/a.bin (HTTP error: Connection failure)". A warning is
+    not an error. Without an error line, the message as one line."""
+    lines = [line.strip() for line in message.splitlines()]
+    for line in lines:
+        if line.startswith("%") and not line.startswith("%Warning"):
+            return line
+    return " ".join([line for line in lines if line != ""])
+
+
+def xcopy_failure(errcode: str, errstr: str, download_error: str) -> str:
+    """Return why an xcopy failed, from the leaves of its xcopy-status: the
+    download error of IOS XE 17.18 and later, else the error code, then the
+    error string of the copy utility, as "derr-no-con: Curl error - 7"."""
+    code = download_error if download_error != "" and download_error != "derr-ok" else errcode
+    if code == "" and errstr == "":
+        return XCOPY_FAILED
+    if code == "":
+        return errstr
+    if errstr == "":
+        return code
+    return code + ": " + errstr
+
+
+def xcopy_status(payload: ?ygdata.Node) -> ?(uuid: str, status: str, reason: str):
+    """Return the uuid and the status of an xcopy from the payload of its
+    xcopy-status notification, and the reason when the xcopy failed, else
+    "". None when the payload has no uuid or no status."""
+    uuid = _xcopy_leaf(payload, "uuid")
+    status = _xcopy_leaf(payload, "status")
+    errcode = _xcopy_leaf(payload, "errcode")
+    errstr = _xcopy_leaf(payload, "errstr")
+    download_error = _xcopy_leaf(payload, "dwnld-err")
+    if uuid == "" or status == "":
+        return None
+    reason = xcopy_failure(errcode, errstr, download_error) if status == XCOPY_FAILED else ""
+    return (uuid=uuid, status=status, reason=reason)
+
+
+def _xcopy_leaf(payload: ?ygdata.Node, name: str) -> str:
+    if payload is not None:
+        v = payload.get_opt_str(ygdata.Id(NS_XCOPY_EVENTS, name))
+        if v is not None:
+            return v
+    return ""
+
+
 def room_needed(image_size: ?u64) -> ?u64:
     """Return the free space that the transfer and the add of an image need,
     or None without an image size. The add unpacks the image into packages
@@ -478,6 +602,21 @@ def copied_bytes(root: ?ygdata.Node) -> ?u64:
     while no copy runs."""
     p = xecli_data.root.from_gdata(root).copy_progress
     return p.bytes if p.file is not None else None
+
+
+def scp_transfer_filter(remote_file: str) -> ygdata.FNode:
+    """Select the put to remote_file in the transfer list of the SCP adapter."""
+    s = lambda name: ygdata.Id(scp_yang.NS, name)
+    return ygdata.FNode(children=[ygdata.FNode(s("transfer"), children=[
+        ygdata.FNode(s("remote-file"), value_match=remote_file)])])
+
+
+def scp_sent(root: ?ygdata.Node, remote_file: str) -> ?u64:
+    """Return the bytes that the put to remote_file has sent so far, in a
+    read of the transfer list of the SCP adapter, or None when the list has
+    no such put."""
+    t = scp_data.root.from_gdata(root).transfer.get(remote_file)
+    return t.sent if t is not None else None
 
 
 def install_step(root: ?ygdata.Node) -> ?str:
@@ -761,16 +900,20 @@ def conversion_boot_lines(image: str) -> list[str]:
     return ["no boot system", "boot system flash bootflash:packages.conf", "boot system flash " + image]
 
 
-def image_filename(url: str) -> str:
-    """The filename an image URL will land under on bootflash.
-
-    The last path component, which is right for every scheme the device
-    supports: an scp source is scp://user:password@host:/path/to/file, so the
-    credentials and the colon before the path fall to the left of the last
-    slash.
-    """
-    parts = url.split("/")
+def image_filename(path: str) -> str:
+    """Return the filename that the image lands under on bootflash: the
+    last component of path, the image's path in the image folder. The
+    folders of the path are not made on the device."""
+    parts = path.split("/")
     return parts[len(parts) - 1]
+
+
+def scp_failure(detail: str) -> str:
+    """Return why a transfer over SCP failed: the error of the SCP adapter,
+    and what IOS XE needs when it refuses SCP."""
+    if "Administratively disabled" in detail:
+        return detail + " (the device needs ip scp server enable)"
+    return detail
 
 
 def redact_url(url: str) -> str:
@@ -823,11 +966,22 @@ def timeout_error(op: str, unreachable: bool) -> Exception:
     return ValueError(text)
 
 
-def xcopy_input(uuid: str, url: str, filename: str) -> ixrpc.Cisco_IOS_XE_xcopy_rpc__xcopy__input:
-    """Stage an image. `destination_path` must be a bare filename: the device
-    prepends /bootflash itself, so passing a path doubles it and fails."""
+def xcopy_takes_timeout(revision: ?str) -> bool:
+    """Return True if xcopy takes a timeout in this revision of
+    Cisco-IOS-XE-xcopy-rpc. A revision is a date, so revisions compare as
+    text."""
+    if revision is not None:
+        return revision >= XCOPY_TIMEOUT_REVISION
+    return False
+
+
+def xcopy_input(uuid: str, url: str, filename: str, timeout: ?u64=None) -> ixrpc.Cisco_IOS_XE_xcopy_rpc__xcopy__input:
+    """Stage an image, within timeout minutes when it is given. The device
+    rejects a timeout before IOS XE 17.8. `destination_path` must be a bare
+    filename: the device prepends /bootflash itself, so passing a path
+    doubles it and fails."""
     return ixrpc.Cisco_IOS_XE_xcopy_rpc__xcopy__input(
-        uuid=uuid, source_path=url, destination_path=filename)
+        uuid=uuid, source_path=url, destination_path=filename, timeout=timeout)
 
 
 def install_input(uuid: str, filename: str) -> ixrpc.Cisco_IOS_XE_install_rpc__install__input:
@@ -867,7 +1021,8 @@ def remove_inactive_input(uuid: str) -> ixrpc.Cisco_IOS_XE_install_rpc__remove__
 actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
                           poll_period: float=POLL_PERIOD,
                           reload_poll_period: float=RELOAD_POLL_PERIOD,
-                          adapter_wait: float=ADAPTER_WAIT):
+                          adapter_wait: float=ADAPTER_WAIT,
+                          expected_adapter_wait: float=EXPECTED_ADAPTER_WAIT):
     """Serializes IOS XE software jobs and owns their polling state.
 
     One job at a time. Install is two phases: add, then activate the added
@@ -880,6 +1035,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     # synchronously here would call back into the same actor and deadlock.
     _rpcs = ixrpc.rpc_root(swdev.DeviceTreeProvider(dev))
     _cli = xecli_data.rpc_root(swdev.DeviceTreeProvider(dev))
+    _scp = scp_data.rpc_root(swdev.DeviceTreeProvider(dev))
 
     var _phase = ""          # stage | add | activate | commit | abort
     var _gen = 0
@@ -900,7 +1056,11 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     var _unreachable = False
     # Monotonic seconds when activate was sent; the device timer runs from there.
     var _activated_at: ?int = None
+    # The URL that the device fetches the image from: url-base followed by
+    # image-path. "" without url-base.
     var _url = ""
+    # The image's path in the image folder, which the SCP adapter sends.
+    var _image_path = ""
     # The checksum that staging checks the image against, if any.
     var _check: ?(algorithm: str, digest: str) = None
     # The file, its stamp and the check that it passed last, so that a later
@@ -913,6 +1073,9 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     var _one_shot = False
     # A copy over the CLI runs, whose progress the driver reads.
     var _copying = False
+    # The SCP adapter sends the image, and the driver reads the size of the
+    # file on bootflash.
+    var _sending = False
     # An install command over the CLI runs, whose step the driver reads.
     var _installing = False
     # The conversion to install mode committed the release with its
@@ -928,6 +1091,10 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     # packages of the add.
     var _room_removed = False
     var _after_remove = ""
+    # The generation whose xcopy the driver sent, so that it goes out once.
+    var _xcopy_sent = -1
+    # The driver subscribed to the status of its xcopys.
+    var _watching = False
 
     def _finish(err: ?Exception) -> None:
         d = _done
@@ -935,6 +1102,9 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         _done = None
         _activate_booting = False
         _gen += 1
+        if _watching:
+            _watching = False
+            dev.remove_notif_subscriptions(XCOPY_OWNER)
         if d is not None:
             d!(err)
 
@@ -1022,12 +1192,31 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             return dev.get_dmc().software.image_size
         return None
 
-    def _image_url() -> ?str:
-        """Read the image URL at job start so configuration changes take effect."""
-        url = dev.get_dmc().software.image_url
-        if url is None or url! == "":
-            return None
-        return url
+    def _vrf() -> ?str:
+        """The VRF through which the device reaches the server of the
+        image, or None for the global routing table."""
+        vrf = dev.get_dmc().file_transfer.vrf
+        if vrf is not None and vrf! != "":
+            return vrf
+        return None
+
+    def _image_source(release: str) -> bool:
+        """Read where the image comes from at job start, so that
+        configuration changes take effect: the image's path in the image
+        folder, and the URL that the device fetches, url-base followed by
+        the path. False, after ending the job, without a path."""
+        software = dev.get_dmc().software
+        p = software.image_path
+        path = p if p is not None else ""
+        if path == "":
+            _finish(ValueError("no image-path configured for release {release}"))
+            return False
+        b = software.url_base
+        base = b if b is not None else ""
+        _url = base + path if base != "" else ""
+        _image_path = path
+        _filename = image_filename(path)
+        return True
 
     def _start(phase: str, done: action(?Exception) -> None, release: str) -> bool:
         """Claim the driver for a job. False, after reporting, if one is running."""
@@ -1106,35 +1295,52 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     def prepare(done: action(?Exception) -> None, release: str) -> None:
         if not _start("stage", done, release):
             return
-        url = _image_url()
-        if url is None:
-            _finish(ValueError("no image-url configured for release {release}"))
+        if not _image_source(release):
             return
-        _url = url!
-        _filename = image_filename(url!)
         _then_add = False
-        _stage_when_connected(_gen, False)
+        _when_connected(_gen, False, "stage")
 
-    def _stage_when_connected(gen: int, waited: bool) -> None:
-        """Stage once every adapter of the device is connected, because the
-        plan follows the modules of the adapters that are connected. Stage
-        with the adapters that are there once each missing one has been
-        without a connection for adapter_wait."""
+    def _when_connected(gen: int, waited: bool, then: str) -> None:
+        """Go on with the step then once every adapter of the device is
+        connected, because the plan follows the modules of the adapters
+        that are connected. Go on with the adapters that are there once
+        each missing one has been without a connection for its wait:
+        expected_adapter_wait for an adapter that DeviceMgr expects back,
+        adapter_wait for another one. The commit waits no longer than
+        commit_wait_left allows."""
         if gen != _gen:
             return
         down = dev.get_unconnected_durations()
         missing = list(down.keys())
-        left = adapter_wait_left(down, adapter_wait)
+        left = adapter_wait_left(down, dev.get_expected_adapters(), adapter_wait, expected_adapter_wait)
+        if then == "commit":
+            secs, nanos = time.get_monotonic()
+            left = commit_wait_left(left, _activated_at, secs)
         if len(missing) == 0:
-            _stage()
+            _go(then)
         elif left <= 0.0:
-            _log.warning("software: staging without adapters that are not connected", {"adapters": missing})
-            _stage()
+            _log.warning("software: going on without adapters that are not connected",
+                         {"step": then, "adapters": missing})
+            _go(then)
         else:
             if not waited:
-                _log.info("software: waiting for adapters before staging", {"adapters": missing, "wait": left})
+                _log.info("software: waiting for adapters", {"step": then, "adapters": missing, "wait": left})
+                _step("waiting for " + ", ".join(missing) + " to connect")
             step = ADAPTER_POLL if ADAPTER_POLL < left else left
-            after now step: _stage_when_connected(gen, True)
+            after now step: _when_connected(gen, True, then)
+
+    def _go(then: str) -> None:
+        """Run the step that _when_connected waited for."""
+        if then == "stage":
+            _stage()
+        elif then == "booted":
+            _end_phase()
+        elif then == "commit":
+            _commit()
+        elif then == "abort":
+            _abort()
+        else:
+            _remove_inactive("cleanup")
 
     def _stage(removed: bool=False) -> None:
         """Make sure that the device has the image. A release that the
@@ -1369,21 +1575,85 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
 
     def _transfer() -> None:
         _step("transferring the image")
-        how = upgrade_plan(_modules()).transfer
+        vrf = _vrf()
+        how = upgrade_plan(_modules(), vrf is not None).transfer
+        if how == "scp":
+            _transfer_scp()
+            return
+        if how == "" or _url == "":
+            xcopy = "" if vrf is not None else "no {XCOPY_MODULE} with {XCOPY_EVENTS_MODULE}, "
+            if len(dev.get_unconnected_durations()) > 0:
+                _finish(NotConnectedError("download failed: no adapter that can transfer the image is connected"))
+            elif how == "":
+                _fail("the device has no way to transfer the image: {xcopy}no CLI adapter and no {CISCO_RPC_MODULE}")
+            else:
+                _fail("no url-base configured: without an SCP adapter, the device fetches its image")
+            return
         if how == "cli":
             _transfer_cli()
             return
-        if how != "netconf":
-            if len(dev.get_unconnected_durations()) > 0:
-                _finish(NotConnectedError("download failed: no adapter that can transfer the image is connected"))
-            else:
-                _fail("the device has no way to transfer the image: no {XCOPY_MODULE} and no CLI adapter")
+        if vrf is not None or not xcopy_has_status(_modules()):
+            _transfer_copy(vrf)
             return
-        url = _url
         _expect_stage = STAGE_DOWNLOAD
         gen = _gen
         _log.info("software: staging image",
-                  {"url": redact_url(url), "uuid": _uuid})
+                  {"url": redact_url(_url), "uuid": _uuid})
+        _watch_xcopy(gen)
+
+    def _watch_xcopy(gen: int) -> None:
+        """Subscribe to the status of the xcopy, then send it. Only the
+        status tells why an xcopy failed, and on IOS XE 17.9.5a only the
+        status tells that it ended. When the subscription fails, or is not
+        in place after SUBSCRIBE_WAIT, fetch with copy instead."""
+        def on_event(ev: ?NotifEvent, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _log.info("software: no xcopy status from the device", {"error": swdev.error_text(err!)})
+                _copy_instead(gen, swdev.error_text(err!))
+            elif ev is not None:
+                _on_xcopy_status(gen, ev.payload)
+        def synced(owner_id: str) -> None:
+            _send_xcopy(gen)
+        _watching = True
+        dev.declare_notif_subscriptions(XCOPY_OWNER, on_event, {NotifSpec(XCOPY_STATUS)}, synced)
+        after now SUBSCRIBE_WAIT: _copy_instead(gen, "no subscription to the xcopy status after {SUBSCRIBE_WAIT} s")
+
+    def _copy_instead(gen: int, why: str) -> None:
+        """Fetch the image of generation gen with copy instead of xcopy,
+        because the device does not send the status of the xcopy: over the
+        CLI, else with the copy RPC. An xcopy that has gone out runs on: its
+        status, if the device sends it, or its records end it."""
+        if gen != _gen or _xcopy_sent == gen:
+            return
+        _xcopy_sent = gen
+        _expect_stage = ""
+        if _watching:
+            _watching = False
+            dev.remove_notif_subscriptions(XCOPY_OWNER)
+        mods = _modules()
+        if xecli_yang.MODULE in mods:
+            _log.info("software: fetching the image with copy over the CLI instead of xcopy", {"why": why})
+            _transfer_cli()
+        elif CISCO_RPC_MODULE in mods:
+            _log.info("software: fetching the image with the copy RPC instead of xcopy", {"why": why})
+            _transfer_copy(_vrf())
+        else:
+            _fail("download failed: no status of the xcopy ({why}), and no CLI adapter and no {CISCO_RPC_MODULE} to copy with")
+
+    def _send_xcopy(gen: int) -> None:
+        """Send the xcopy of the transfer of generation gen, once, and poll
+        the records when the device accepts it. Give it XCOPY_TIMEOUT when
+        the device takes a timeout."""
+        if gen != _gen or _xcopy_sent == gen:
+            return
+        _xcopy_sent = gen
+        url = _url
+        timeout: ?u64 = None
+        mod = dev.get_connected_modules().get(XCOPY_MODULE)
+        if mod is not None and xcopy_takes_timeout(mod.revision):
+            timeout = u64(XCOPY_TIMEOUT)
         def on_rpc(out: ?ixrpc.Cisco_IOS_XE_xcopy_rpc__xcopy__output,
                    err: ?Exception) -> None:
             if gen != _gen:
@@ -1393,7 +1663,20 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
                 _fail(swdev.error_text(err!).replace(url, redact_url(url)), err)
                 return
             after now poll_period: _poll(gen)
-        _rpcs.xcopy(on_rpc, xcopy_input(_uuid, url, _filename))
+        _rpcs.xcopy(on_rpc, xcopy_input(_uuid, url, _filename, timeout))
+
+    def _on_xcopy_status(gen: int, payload: ?ygdata.Node) -> None:
+        """Fail the transfer with the reason of the device when its xcopy
+        failed, and check the image when it succeeded. The status of
+        another xcopy, and a status while the xcopy runs, change nothing."""
+        s = xcopy_status(payload)
+        if s is not None and s.uuid == _uuid:
+            if s.status == XCOPY_FAILED:
+                _log.info("software: the device reports that the xcopy failed", {"uuid": _uuid, "reason": s.reason})
+                _fail_transfer(s.reason)
+            elif s.status == XCOPY_SUCCESS:
+                _log.info("software: the device reports that the xcopy succeeded", {"uuid": _uuid})
+                _end_phase()
 
     def _transfer_cli() -> None:
         """Copy the image with the CLI's copy, which returns when the copy
@@ -1414,6 +1697,107 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         after now poll_period: _poll_copy(gen)
         _cli.copy(copied, xecli_data.stratoweave_iosxe_cli__copy__input(url, "bootflash:", _filename))
 
+    def _transfer_scp() -> None:
+        """Send the image file of the intent with the SCP adapter, which
+        returns when the device has written the file. While it runs, report
+        how far it is. Then check it, as after xcopy."""
+        gen = _gen
+        remote = "bootflash:" + _filename
+        _log.info("software: sending image over SCP", {"file": _image_path, "to": remote})
+        def sent(out: ?scp_data.stratoweave_scp__put__output, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            _sending = False
+            if err is not None:
+                _fail(scp_failure(swdev.error_text(err!)), err)
+                return
+            size = out.size if out is not None else None
+            _log.info("software: image sent", {"file": _filename, "size": size})
+            if size is not None:
+                _report_transfer(size)
+            _end_phase()
+        _sending = True
+        after now poll_period: _poll_sent(gen)
+        _scp.put(sent, scp_data.stratoweave_scp__put__input(_image_path, remote))
+
+    def _poll_sent(gen: int) -> None:
+        """Report how far the SCP adapter is with the image every poll
+        period while it sends it, from the transfer list of the adapter.
+        When the adapter does not answer, report the size of the file on
+        bootflash instead."""
+        if gen != _gen or not _sending:
+            return
+        remote = "bootflash:" + _filename
+        def read(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen or not _sending:
+                return
+            if err is not None:
+                _list_sent(gen)
+                return
+            n = scp_sent(root, remote)
+            if n is not None:
+                _report_transfer(n!)
+        dev.get(read, scp_transfer_filter(remote))
+        after now poll_period: _poll_sent(gen)
+
+    def _list_sent(gen: int) -> None:
+        """Report the size of the image file on bootflash while the SCP
+        adapter sends it, from the listing over NETCONF or the CLI. IOS XE
+        writes the file as it arrives."""
+        listing = upgrade_plan(_modules()).listing
+        if listing != "":
+            def listed(root: ?ygdata.Node, err: ?Exception) -> None:
+                if gen != _gen or not _sending or err is not None:
+                    return
+                n = staged_size(root, _filename)
+                if n is not None:
+                    _report_transfer(n!)
+            dev.get(listed, bootflash_filter(listing))
+
+    def _transfer_copy(vrf: ?str) -> None:
+        """Copy the image with the copy RPC, which replies when the copy
+        ends, on a device without the IOS XE CLI adapter that fetches
+        through the VRF vrf, or that sends no status of an xcopy. Copy goes
+        out from the source interface that the device configuration sets for
+        the scheme, and so through its VRF. IOS XE answers the RPCs of a
+        NETCONF session in turn, so no read of the device shows how far the
+        copy is until it ends."""
+        url = _url
+        gen = _gen
+        _log.info("software: staging image with copy", {"url": redact_url(url), "vrf": vrf})
+        def copied(out: ?ixrpc.Cisco_IOS_XE_rpc__copy__output, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail(copy_error(err!.error_message).replace(url, redact_url(url)), err)
+                return
+            _check_copied(gen)
+        _rpcs.copy(copied, ixrpc.Cisco_IOS_XE_rpc__copy__input(url, "bootflash:" + _filename))
+
+    def _check_copied(gen: int) -> None:
+        """Fail when the copy RPC left no file or an empty one, as a copy
+        over scp that cannot connect does, although it replies that it
+        succeeded. Else go on as after a transfer."""
+        listing = upgrade_plan(_modules()).listing
+        if listing == "":
+            _end_phase()
+            return
+        def listed(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail(swdev.error_text(err!), err)
+                return
+            n = staged_size(root, _filename)
+            if not staged_file(root, _filename):
+                _fail("copy left no {_filename} on bootflash:")
+            elif n is not None and n == u64(0):
+                _fail("copy left {_filename} empty")
+            else:
+                _log.info("software: image copied", {"file": _filename, "size": n})
+                _end_phase()
+        dev.get(listed, bootflash_filter(listing))
+
     def _poll_copy(gen: int) -> None:
         """Report how far the copy over the CLI is, every poll period while
         it runs. The CLI adapter tells from the marks that the copy prints."""
@@ -1429,8 +1813,8 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         after now poll_period: _poll_copy(gen)
 
     def _report_transfer(transferred: u64) -> None:
-        """Pass on how many bytes of the image are on bootflash, up to the
-        image size of the intent."""
+        """Pass on how many bytes of the image the transfer has moved, up
+        to the image size of the intent."""
         size = dev.get_dmc().software.image_size
         n = transferred
         if size is not None and n > size!:
@@ -1439,11 +1823,11 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
 
     def _read_transfer(gen: int) -> None:
         """Report the size of the image file on bootflash while xcopy writes
-        it, from the NETCONF listing. A file of the image size of the intent
-        ends the transfer: IOS XE 17.9.5a records no operation for an
-        xcopy, so its records never say that it is done. The check of the
-        image that follows finds a file that is not whole."""
-        if upgrade_plan(_modules()).listing != "netconf":
+        it, from the listing over NETCONF, else over the CLI. The size does
+        not say that the xcopy is done: IOS XE 17.18.2 lists the file at its
+        full size before all of it is written."""
+        listing = upgrade_plan(_modules()).listing
+        if listing == "":
             return
         def listed(root: ?ygdata.Node, err: ?Exception) -> None:
             if gen != _gen or err is not None:
@@ -1451,11 +1835,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             n = staged_size(root, _filename)
             if n is not None:
                 _report_transfer(n!)
-                size = dev.get_dmc().software.image_size
-                if size is not None and n! == size!:
-                    _log.info("software: image on bootflash at its size", {"file": _filename, "size": n})
-                    _end_phase()
-        dev.get(listed, bootflash_filter("netconf"))
+        dev.get(listed, bootflash_filter(listing))
 
     ####################################################################
     # install: add, then activate the added image; device reloads
@@ -1467,12 +1847,8 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         add the image unless the device has added it, and activate it."""
         if not _start("stage", done, release):
             return
-        url = _image_url()
-        if url is None:
-            _finish(ValueError("no image-url configured for release {release}"))
+        if not _image_source(release):
             return
-        _url = url!
-        _filename = image_filename(url!)
         _activated_at = None
         _then_add = True
         _one_shot = False
@@ -1480,7 +1856,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         _abort_then_install = False
         _leaving = ""
         _room_removed = False
-        _stage_when_connected(_gen, False)
+        _when_connected(_gen, False, "stage")
 
     def _install_mode() -> None:
         """Refuse to install when the running configuration has changes
@@ -1780,6 +2156,9 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
             _log.info("software: committed with the activation", {"release": _release})
             _finish(None)
             return
+        _when_connected(_gen, False, "commit")
+
+    def _commit() -> None:
         if upgrade_plan(_modules()).install == "cli":
             gen = _gen
             _log.info("software: committing over the CLI", {"release": _release})
@@ -1830,6 +2209,10 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         if _committed:
             _fail("the conversion to install mode committed {_release}: nothing to abort")
             return
+        _when_connected(_gen, False, "abort")
+
+    def _abort() -> None:
+        previous = _want
         if upgrade_plan(_modules()).install == "cli":
             gen = _gen
             _log.info("software: aborting over the CLI, device will reload", {"previous": str(previous)})
@@ -2019,7 +2402,10 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
                 return
             if _reached(got!):
                 _log.info("software: device booted", {"release": got!})
-                _end_phase()
+                # Stop the polls, then let the adapters that the device had
+                # before the reload come back before the next step.
+                _gen += 1
+                _when_connected(_gen, False, "booted")
             else:
                 _log.debug("software: the device runs another release, reading again",
                            {"release": got!})
@@ -2036,7 +2422,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         and the next upgrade needs the room."""
         if not _start("cleanup", done, _release):
             return
-        _remove_inactive("cleanup")
+        _when_connected(_gen, False, "cleanup")
 
 
 class IosXeSoftwareAdapter(swdev.SoftwareAdapter):
@@ -2062,13 +2448,14 @@ class IosXeSoftwareAdapter(swdev.SoftwareAdapter):
                  log_handler: logging.Handler, env: ?Env,
                  poll_period: float=POLL_PERIOD,
                  reload_poll_period: float=RELOAD_POLL_PERIOD,
-                 adapter_wait: float=ADAPTER_WAIT):
+                 adapter_wait: float=ADAPTER_WAIT,
+                 expected_adapter_wait: float=EXPECTED_ADAPTER_WAIT):
         # The periods are parameters only so a test can drive them fast.
         # A device type names a small factory that calls this with defaults;
         # `_fast_adapter` in adapters.test_software_iosxe is the pattern.
         self._log_handler = log_handler
         self._driver = IosXeSoftwareDriver(dev, log_handler, poll_period,
-                                          reload_poll_period, adapter_wait)
+                                          reload_poll_period, adapter_wait, expected_adapter_wait)
 
     def supports_mocking(self) -> bool:
         return True

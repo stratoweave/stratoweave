@@ -5,10 +5,11 @@
 # DeviceMgr publishes when a mock NETCONF server serves the replies.
 #
 # To add a platform: record its modules and its replies in
-# test_platform_lab_data, and add it to WANT and to the cases below.
+# test_platform_lab_data, and add it to WANT, LAST_BOOT and the cases below.
 #
 
 import testing
+import time
 import std.xml as xml
 import yang
 import yang.gdata as ygdata
@@ -36,21 +37,40 @@ from device_meta_config import \
     stratoweave_rfs__device_entry as DeviceMetaConfig, \
     stratoweave_rfs__device__credentials as Credentials
 
-# What each lab device is: os, version, model, serial number and last boot.
-# The recorded replies have no boot time.
+# What each lab device is: os, version, model and serial number.
 WANT: dict[str, str] = {
-    "crpd": "junos 24.4R1.9 cRPD None None",
-    "xrd": "ios-xr 25.3.1 XRd-CP-C-01 None None",
-    "xrv9k": "ios-xr 24.1.1 R-IOSXRV9000-CC 4324DA46063 None",
-    "srl": "srlinux 25.3.2 7220 IXR-D2L Sim Serial No. None",
-    "c8000v": "ios-xe 17.18.2 C8000V 9KSKL403GG7 None",
-    "sros": "sros 23.10.R1 7950 XRS-20 vSIM None",
-    "srsim": "sros 25.10.R7 7750 SR-1 SRSIM None",
-    "arcos": "arcos 8.2.1A.P4 Virtual None None",
+    "crpd": "junos 24.4R1.9 cRPD None",
+    "xrd": "ios-xr 25.3.1 XRd-CP-C-01 None",
+    "xrv9k": "ios-xr 24.1.1 R-IOSXRV9000-CC 4324DA46063",
+    "srl": "srlinux 25.3.2 7220 IXR-D2L Sim Serial No.",
+    "c8000v": "ios-xe 17.18.2 C8000V 9KSKL403GG7",
+    "sros": "sros 23.10.R1 7950 XRS-20 vSIM",
+    "srsim": "sros 25.10.R7 7750 SR-1 SRSIM",
+    "arcos": "arcos 8.2.1A.P4 Virtual None",
 }
 
-# 2026-11-19T08:12:40Z, the boot that a mock serves where a case adds one.
-BOOT = 1795075960
+# The uptime in XRD_VERSION, 19 minutes. XRd tells only its uptime, so the
+# probe subtracts it from our clock.
+XRD_UPTIME = 19 * 60
+
+# The last boot in each device's recorded replies. The cRPD refuses the RPC
+# of the uptime. The XRv 9000 replies were recorded before the probes read
+# the last boot.
+LAST_BOOT: dict[str, ?int] = {
+    "crpd": None,
+    "xrd": lab.XRD_VERSION_TIME - XRD_UPTIME,
+    "xrv9k": None,
+    # 2026-11-28T19:40:36Z
+    "srl": 1795894836,
+    # 2026-11-28T19:57:08Z
+    "c8000v": 1795895828,
+    # 2026-11-28T19:53:28Z
+    "sros": 1795895608,
+    # 2026-11-28T19:31:27Z
+    "srsim": 1795894287,
+    # 2026-11-28T19:50:44Z less 18 minutes
+    "arcos": 1795894364,
+}
 
 # The Junos probe reads no YANG, but the mock lists the modules of its
 # schema, and the probe applies to a device that lists this one.
@@ -81,8 +101,25 @@ def _data(models: list[str], replies: list[str]) -> ygdata.Node:
 
 def _show(p: ?swdev.Platform) -> str:
     if p is not None:
-        return "{p.os} {p.version} {p.model} {p.serial_number} {p.last_boot}"
+        return "{p.os} {p.version} {p.model} {p.serial_number}"
     return "no platform"
+
+
+def _rpc_error(reply: xml.Node) -> ?(tag: str, message: str):
+    """The error-tag and the error-message of the rpc-error in a recorded
+    rpc-reply, or None when the reply has none."""
+    for c in reply.children:
+        if c.tag == "rpc-error":
+            tag = ""
+            message = ""
+            for e in c.children:
+                t = e.text
+                if t is not None and e.tag == "error-tag":
+                    tag = t.strip()
+                elif t is not None and e.tag == "error-message":
+                    message = t.strip()
+            return (tag=tag, message=message)
+    return None
 
 
 def _test_lab_probe_selection():
@@ -108,12 +145,13 @@ def _test_lab_probe_selection():
 def _test_lab_replies():
     """Each probe makes its device's platform of the device's replies."""
     got: dict[str, ?swdev.Platform] = {
+        # The RPC of the uptime failed.
         "crpd": junos.platform(xml.decode(lab.CRPD_SOFTWARE_INFORMATION),
                                xml.decode(lab.CRPD_SYSTEM_INFORMATION), None),
         "xrd": iosxr.platform(_data(xr_yang.models, [lab.XRD_VERSION]),
-                              _data(xr_yang.models, [lab.XRD_INVENTORY]), None, 0),
+                              _data(xr_yang.models, [lab.XRD_INVENTORY]), lab.XRD_VERSION_TIME),
         "xrv9k": iosxr.platform(_data(xr_yang.models, [lab.XRV9K_VERSION]),
-                                _data(xr_yang.models, [lab.XRV9K_INVENTORY]), None, 0),
+                                _data(xr_yang.models, [lab.XRV9K_INVENTORY]), lab.XRD_VERSION_TIME),
         "srl": srlinux.platform(_data(srl_yang.models, [lab.SRL_VERSION]),
                                 _data(srl_yang.models, [lab.SRL_CHASSIS])),
         "c8000v": iosxe.platform(_data(xe_yang.models, [lab.C8000V_HARDWARE])),
@@ -122,27 +160,44 @@ def _test_lab_replies():
         "arcos": arcos.platform(_data(arcos_yang.models, [lab.ARCOS_VERSION])),
     }
     for device, want in WANT.items():
-        testing.assertEqual(want, _show(got[device]), device)
+        p = got[device]
+        testing.assertEqual(want, _show(p), device)
+        testing.assertEqual(LAST_BOOT[device], p.last_boot if p is not None else None,
+                            "{device}: last boot")
 
 
 proc def _OverNetconf(t: testing.EnvT, device: str, models: list[str],
-                      replies: list[str], rpcs: dict[str, str], want: str):
+                      replies: list[str], rpcs: dict[str, str], uptime: ?int=None):
     schema = yang.compile(models)
-    _OverNetconfActor(t, device, models, replies, rpcs, want, schema)
+    _OverNetconfActor(t, device, models, replies, rpcs, uptime, schema)
 
 
 actor _OverNetconfActor(t: testing.EnvT, device: str, models: list[str],
-                        replies: list[str], rpcs: dict[str, str], want: str, schema):
+                        replies: list[str], rpcs: dict[str, str], uptime: ?int, schema):
     """A mock NETCONF server serves the device's recorded replies: replies
     to a get, rpcs by the name of the RPC. DeviceMgr with the default probes
-    must publish want.
+    must publish WANT[device] and LAST_BOOT[device]. When the device tells
+    only its uptime, the last boot must be that uptime before our clock
+    while the test runs.
 
     The replies are attached after the connect, so the first read can find
     none, or only part of them when the probe does two gets. So the platform
-    is read again once the replies are attached, and the test waits for
-    want."""
+    is read again once the replies are attached, and the test waits for the
+    values."""
     var finished = False
     var last = "nothing"
+    var started = time.time().unix_s()
+    want = WANT[device]
+    want_boot = LAST_BOOT[device]
+
+    def boot_ok(b: ?u64) -> bool:
+        u = uptime
+        if u is not None:
+            return b is not None and int(b) >= started - u and int(b) <= time.time().unix_s() - u
+        w = want_boot
+        if w is not None:
+            return b is not None and int(b) == w
+        return b is None
 
     def end(err: ?Exception) -> None:
         if finished:
@@ -160,20 +215,25 @@ actor _OverNetconfActor(t: testing.EnvT, device: str, models: list[str],
         if oper is not None:
             p = swdevoper.stratoweave_rfs__device_entry.from_gdata(oper).state.platform
             if p.probe is not None:
-                got = "{p.os} {p.version} {p.model} {p.serial_number} {p.last_boot}"
+                got = "{p.os} {p.version} {p.model} {p.serial_number}"
                 if p.probe != p.os:
                     end(ValueError("{device}: published by probe {p.probe}"))
-                elif got == want:
+                elif got == want and boot_ok(p.last_boot):
                     end(None)
                 else:
                     # From a read that ran before the replies were attached.
-                    last = got
+                    last = "{got} {p.last_boot}"
 
     def on_rpc(request: xml.Node,
                respond: action(children: ?list[xml.Node], tag: ?str,
                                message: ?str) -> None) -> None:
         if request.tag in rpcs:
-            respond(xml.decode(rpcs[request.tag]).children, None, None)
+            reply = xml.decode(rpcs[request.tag])
+            err = _rpc_error(reply)
+            if err is not None:
+                respond(None, err.tag, err.message)
+            else:
+                respond(reply.children, None, None)
         else:
             respond(None, "operation-not-supported", "no recorded reply to {request.tag}")
 
@@ -200,7 +260,8 @@ actor _OverNetconfActor(t: testing.EnvT, device: str, models: list[str],
         end(ValueError("no mock server"))
 
     def timeout() -> None:
-        end(ValueError("{device}: timed out, last published {last}, want {want}"))
+        boot = "{want_boot}" if uptime is None else "{uptime} seconds before our clock"
+        end(ValueError("{device}: timed out, last published {last}, want {want} {boot}"))
 
     def __startup__():
         dev.set_platform_retry(0.05)
@@ -218,59 +279,48 @@ actor _test_lab_crpd_over_netconf(t: testing.EnvT):
     def __startup__():
         _OverNetconf(t, "crpd", [JUNOS_RPC_VERSION], [],
                      {"get-software-information": lab.CRPD_SOFTWARE_INFORMATION,
-                      "get-system-information": lab.CRPD_SYSTEM_INFORMATION},
-                     WANT["crpd"])
+                      "get-system-information": lab.CRPD_SYSTEM_INFORMATION,
+                      "get-system-uptime-information": lab.CRPD_UPTIME_INFORMATION})
 
 
 actor _test_lab_xrd_over_netconf(t: testing.EnvT):
 
     def __startup__():
-        # The mock has no inventory, as XRd has none. It serves system-time,
-        # which the recording lacks: a UTC clock 4 days, 14 hours and 40
-        # seconds after BOOT, and that uptime.
-        system_time = "<data><system-time xmlns=\"http://cisco.com/ns/yang/Cisco-IOS-XR-shellutil-oper\"><clock><year>2026</year><month>11</month><day>23</day><hour>22</hour><minute>13</minute><second>20</second><time-zone>UTC</time-zone></clock><uptime><uptime>396040</uptime></uptime></system-time></data>"
-        _OverNetconf(t, "xrd", xr_yang.models, [lab.XRD_VERSION, system_time], {},
-                     "ios-xr 25.3.1 XRd-CP-C-01 None {BOOT}")
+        # The mock has no inventory, as XRd has none.
+        _OverNetconf(t, "xrd", xr_yang.models, [lab.XRD_VERSION], {}, XRD_UPTIME)
 
-    # No XRv 9000 over NETCONF: its install/version has no chassis-pid, and the
-    # mock's subtree filter gives no data at all when a leaf it selects is absent.
-    # The XRd case covers the IOS XR probe's reads.
+
+actor _test_lab_xrv9k_over_netconf(t: testing.EnvT):
+
+    def __startup__():
+        _OverNetconf(t, "xrv9k", xr_yang.models, [lab.XRV9K_VERSION, lab.XRV9K_INVENTORY], {})
 
 
 actor _test_lab_srl_over_netconf(t: testing.EnvT):
 
     def __startup__():
-        _OverNetconf(t, "srl", srl_yang.models, [lab.SRL_VERSION, lab.SRL_CHASSIS], {}, WANT["srl"])
+        _OverNetconf(t, "srl", srl_yang.models, [lab.SRL_VERSION, lab.SRL_CHASSIS], {})
 
 
 actor _test_lab_c8000v_over_netconf(t: testing.EnvT):
 
     def __startup__():
-        _OverNetconf(t, "c8000v", xe_yang.models, [lab.C8000V_HARDWARE], {}, WANT["c8000v"])
+        _OverNetconf(t, "c8000v", xe_yang.models, [lab.C8000V_HARDWARE], {})
 
 
 actor _test_lab_sros_over_netconf(t: testing.EnvT):
 
     def __startup__():
-        # The mock serves the boot of an active CPM, which the recording lacks.
-        reply = lab.SROS_STATE.replace("</system>", "<active-cpm-slot>A</active-cpm-slot></system>") \
-                              .replace("</state>", "<cpm><cpm-slot>A</cpm-slot><hardware-data><software-last-boot-time>2026-11-19T08:12:40.0Z</software-last-boot-time></hardware-data></cpm></state>")
-        _OverNetconf(t, "sros", sros_yang.models, [reply], {}, "sros 23.10.R1 7950 XRS-20 vSIM {BOOT}")
+        _OverNetconf(t, "sros", sros_yang.models, [lab.SROS_STATE], {})
 
 
 actor _test_lab_srsim_over_netconf(t: testing.EnvT):
 
     def __startup__():
-        _OverNetconf(t, "srsim", sros_yang.models, [lab.SRSIM_STATE], {}, WANT["srsim"])
+        _OverNetconf(t, "srsim", sros_yang.models, [lab.SRSIM_STATE], {})
 
 
 actor _test_lab_arcos_over_netconf(t: testing.EnvT):
 
     def __startup__():
-        # The mock's subtree filter gives no data at all when a leaf it selects is
-        # absent, unlike a device, and an ArcOS container has no serial number. So
-        # the mock serves the reply with a serial number, as ArcOS on hardware has.
-        # It serves a boot time too, which the recording lacks.
-        reply = lab.ARCOS_VERSION.replace("<sw-version>", "<serial-number>AR1</serial-number><sw-version>") \
-                                 .replace("</system>", "<state><boot-time>{BOOT}000000000</boot-time></state></system>")
-        _OverNetconf(t, "arcos", arcos_yang.models, [reply], {}, "arcos 8.2.1A.P4 Virtual AR1 {BOOT}")
+        _OverNetconf(t, "arcos", arcos_yang.models, [lab.ARCOS_VERSION], {})

@@ -59,6 +59,28 @@
   the layer below under a source name taken from its (actor wrapper) object
   address on the heap, which obviously does not work across restarts. The
   source name is now a hash of the transform's path. [#857]
+- `yang_files(inputs, dir)` in `stratoweave.build` gives the text of each
+  `.yang` file directly in a directory, from the input files of a
+  `derived_modules` entry. The function of the entry makes a layer or a
+  device type from it, as in `Layer(yang_files(inputs, "spec/yang/cfs"))`.
+  `stratoweave.build` imports `std.build.derive`, so the library needs an
+  Acton with derived modules.
+- The thirteen modules that the library makes from its YANG text, such as
+  `device_oper` and `server_yang`, are derived modules. `Build.act` names
+  them in `derived_modules` with the function `gen_adata.derive_modules`,
+  and `acton build` runs the function when the YANG text that they are made
+  from changes. The modules have no file under `src/` and are not
+  committed: a build writes their source below `out/derived/src/`. `make`
+  runs no generator program, and `make gen` and `make gen-ldep` are removed.
+- The modules of the system specification of mini, such as `mini.sysspec`
+  and `mini.devices.ietf_snmp`, are derived modules. The entry in
+  `derived_modules` of `minisys/Build.act` names them, with the function
+  `spec.derive_modules` of `minisys/src/spec.act`, and with the YANG files
+  below `spec/yang/` and the three MIB files below `spec/mibs/ietf-snmp/` as
+  its input files. The 23 modules have no file under `src/` and are not
+  committed. The generator program of minisys, `minisys/Justfile`, and
+  the Makefile targets `gen-mini`, `gen-mini-ldep` and
+  `check-mini-is-up-to-date` are removed.
 
 ### Northbound APIs
 - Fixed NETCONF `<get-config>` returning the operational state published by
@@ -123,12 +145,15 @@
   system. [#853]
 
 ### Devices & Adapters
-- SNMP device adapters are generated from MIBs. The system generator
+- SNMP device adapters are generated from MIBs. `stratoweave.build`
   translates the MIBs to YANG and generates Acton types and subscription
   paths from them. Transforms choose the polling period, and the SNMPv2c
   adapter uses `credentials/password` as the community. Mini has an example
   `ietf_snmp` device type with SNMPv2-MIB and IF-MIB. See the SNMP devices
   reference. [#701]
+- `DeviceType.from_mib_texts` in `stratoweave.build` makes an SNMP device
+  type from the text of MIB files. It looks up the modules and what they
+  import among the texts.
 - Device and software adapters get the `Env` instead of a `TCPConnectCap`, so
   they can use other transports, like UDP for SNMP, or start subprocesses.
   [#702]
@@ -289,14 +314,15 @@
   mock boots when it starts and at each reload of an upgrade. [#841]
 - The IOS XR, Junos, SR OS, ArcOS and IOS XE CLI platform probes read the
   last boot too: Junos from `system-booted-time` of
-  `get-system-uptime-information`, SR OS from `software-last-boot-time` of
-  the active CPM, ArcOS from `boot-time` in `system/state`. IOS XR and IOS XE
-  over the CLI tell only their uptime. The IOS XR probe subtracts it from the
-  device's clock in the same reply, or from StratoWeave's clock when the
-  device's clock is not in UTC. The IOS XE CLI probe subtracts the uptime in
-  `show version`, which is to the minute, from StratoWeave's clock. A new
-  read of the same boot keeps the published last boot. The IOS XE CLI
-  adapter has the uptime in `version/uptime`. [#865]
+  `get-system-uptime-information`, which a cRPD refuses, and SR OS from
+  `software-last-boot-time` of the active CPM. IOS XR, ArcOS and IOS XE over
+  the CLI tell their uptime, to the minute. The ArcOS probe subtracts the
+  uptime in `system/state` from the device's clock in the same reply. The
+  IOS XR probe subtracts the uptime in `install/version`, and the IOS XE CLI
+  probe the one in `show version`, from StratoWeave's clock. A new read of
+  the same boot keeps the published last boot. The IOS XE CLI adapter has
+  the uptime in `version/uptime`. `ncurl platform` prints the last boot.
+  [#865] [#893]
 - Fixed a NETCONF resync or checked edit that never finished when the device
   configuration does not match the schema, like a value outside a range. The
   resync now fails with the decode error. A checked edit fails with it before
@@ -329,6 +355,18 @@
   `rollback`, `run`, `show` and `show | compare`. With a command as
   arguments, it runs that command and exits. Without a terminal, it reads
   commands line by line from stdin. [#843] [#862] [#866] [#871]
+- The SCP adapter, `adapters.scp.ScpAdapter`, copies files from the image
+  folder to a device over SCP, as an extra adapter. Its `put` RPC sends one
+  file. It logs in to the SSH server of the device's CLI, port 22 by
+  default, on a connection of its own for each transfer. IOS XE, IOS XR and
+  Junos take no SCP on the NETCONF port, 830. A device that refuses the
+  file gives a `PermanentError`, a lost connection a `TransientError`.
+  `DeviceRegistry` and `DeviceMgr` take `images`, an
+  `image_dir.ImageReader` of the image folder; StratoWeave gives them one
+  when `software.image_dir` is set.
+- The `transfer` list of the SCP adapter has each `put` that sends its file
+  now, with the file's `size` and the bytes `sent` so far. The adapter
+  answers a read of it without a command to the device.
 
 ### Software Images & Upgrades
 - Software images can be uploaded over HTTP into an image folder, set with
@@ -436,8 +474,7 @@
 - The prepare job tells how far a transfer is, in `progress` and in its
   message: over NETCONF from the size of the file on bootflash, over the
   CLI from the output of the copy. A software adapter reports it with the
-  new `SoftwareManager.report_transfer`. An xcopy also ends when the file
-  has the image size, as IOS XE 17.9.5a records no xcopy. [#799]
+  new `SoftwareManager.report_transfer`. [#799]
 - No upgrade runs while the device is not connected: the software manager
   waits as under a veto and reads the release again when an adapter
   connects. [#799]
@@ -471,7 +508,7 @@
   `iosxe/17.18/c8000v-universalk9.17.18.03a.SPA.bin`. Without it, the file is
   the image's name. A device's URL is `url-base` followed by the file.
   Campaigns keep naming the image, so moving its file changes only the
-  `file` leaf, and the campaigns give their members the new URL. Members
+  `file` leaf, and the campaigns give their members the new path. Members
   that answered or finished keep their status, since the target release
   stays the same. `GET /image-file` lists the files in every folder, by
   path, and the folders under `folders`. `PUT /image-file/<path>` makes the
@@ -488,6 +525,59 @@
   gives to prepares: the most that the members of one software campaign
   use together to copy their images, when the campaign sets none. It is 1
   Gbit/s by default. [#856]
+- The software intent of a device has `image-path` and `url-base` instead
+  of `image-url`, as the image list has them: the image's path in the image
+  folder, and where the device fetches images from. The device fetches
+  `url-base` followed by `image-path`, and the file on the device is the
+  last part of the path, without its folders. The IOS XE adapter sends
+  `image-path` with the SCP adapter when the device has one, and needs no
+  `url-base` then; while it sends,
+  it reports the bytes sent from the transfer list of the SCP adapter, or
+  the size of the file on bootflash when the adapter does not answer. A
+  device that answers
+  `Administratively disabled.` needs `ip scp server enable`, and the
+  prepare fails with that.
+- A failed IOS XE xcopy fails prepare at once, with the reason of the
+  device, as `download failed: derr-http-returned-error: Curl error - 22`.
+  Before it sends the xcopy, the adapter subscribes to `xcopy-status` of
+  `Cisco-IOS-XE-xcopy-events`, now in `adapters.software_iosxe_yang.models`:
+  apps regenerate their IOS XE device type. The status also ends a
+  transfer that succeeded: IOS XE 17.9.5a records no xcopy, so without an
+  image size its transfer did not end until the timeout.
+- The IOS XE adapter gives an xcopy a timeout of 29 minutes, from IOS XE
+  17.8, a minute less than it waits for the transfer. A transfer from a
+  server that stops sending then ends on the device, with
+  `derr-oper-tout`. Before, it did not end, and the xcopys and installs
+  after it waited, also those of the next attempt.
+- A device can have a transfer VRF, `file-transfer/vrf`. An IOS XE device
+  that fetches its image then fetches it with copy, not xcopy, which does
+  not use a VRF: over the IOS XE CLI adapter when the device has one,
+  which shows how far the copy is and leaves the NETCONF session free,
+  else with the `copy` RPC of `Cisco-IOS-XE-rpc`, which shows no progress
+  while it runs. Copy goes out from the source interface that the device
+  configuration sets for the scheme of the URL, such as `ip http client
+  source-interface`. A copy RPC that leaves an empty file, as over scp
+  when it cannot connect, fails prepare. fleetmgr carries the leaf to its
+  devices.
+- While an xcopy runs on an IOS XE device whose NETCONF does not list the
+  files of bootflash, the adapter reads the size of the image file with
+  `dir bootflash:` over the IOS XE CLI adapter, for the progress.
+- The device manager remembers which adapters have had a connection with
+  their present connection settings, and `DeviceMgr.get_expected_adapters()`
+  gives them. The IOS XE adapter waits up to 10 minutes for such an adapter
+  after a reload, and before staging, a commit, a rollback or a cleanup;
+  for an adapter that has never connected it still waits 2 minutes. Before,
+  only staging waited, so NETCONF, which an IOS XE device starts minutes
+  after the CLI, missed the steps after the reload, and the upgrade went on
+  over the CLI.
+- The IOS XE adapter fetches an image with xcopy only from a device that
+  sends the status of an xcopy, with `Cisco-IOS-XE-xcopy-events`, and the
+  status or the records end the transfer. Before, a file on bootflash at
+  the image size ended it too, but IOS XE 17.18.2 lists the file at its
+  full size before all of it is written, so the check of the image that
+  followed could fail. Without the status, and when the subscription to it
+  fails or is not in place after 30 seconds, the device fetches the image
+  with copy: over the IOS XE CLI adapter, else with the copy RPC.
 
 ### Fleet Manager
 - Campaigns show each device's pre-check and post-check verdicts, upgrade
@@ -1080,6 +1170,26 @@
   budget counts it, and an edit that gives one to any other member fails the
   same way. Before, a new version made a member that was done upgrade again,
   and a new attempt made a member that succeeded read its release again.
+- A fleet device with an `extra-adapter` of type `scp` gets its image sent
+  from the image folder over SCP. Campaigns write the image's `file` and the
+  list's `url-base` into the software intent of each member, as
+  `image-path` and `url-base`, and alarm on a missing `url-base` only for
+  the members that fetch their image. The top gives its flotillas the image folder of
+  its command line. The lab CEs take SCP, and `just SCP=1 add-devices`
+  onboards them with the SCP adapter.
+- The modules of the system specifications of fleetmgr and flotilla, such as
+  `fleetmgr.sysspec` and `flotilla.layers.y_0`, are derived modules. The
+  entry in `derived_modules` of `fleetmgr/Build.act` names them, with the
+  function `spec.derive_modules` of `fleetmgr/src/spec.act` and the YANG
+  files below `spec/yang/` as its input files. A build runs the function when
+  a YANG file is changed, added or removed. The 33 modules have no file under
+  `src/` and are not committed. The generator program of `fleetmgr/spec`,
+  `just gen` and the CI steps that ran it and compared its output are removed.
+- The web UI build is committed as files in `fleetmgr/webui/build`, and the
+  fleetmgr build embeds them with Acton's `embed`, through a derived module
+  in `fleetmgr/Build.act`. The generated `webui_assets.act` and
+  `gen-embedded-assets.mjs` are gone, and `just gen-webui` only builds the
+  UI.
 
 ### Dependencies
 
@@ -1221,6 +1331,9 @@
 - `ssh.ScpPut` and `ssh.ScpGet` copy one file to or from the server over SCP
   on an existing `Client`, without blocking. They run the server's `scp` on
   an exec channel and hold the whole file in memory. [acton-ssh#22] [#818]
+- `ssh.ScpPut` reports the bytes of the file sent so far to `on_progress`,
+  and `ssh.Channel` the bytes of all its writes to `on_write_progress`.
+  [acton-ssh#30]
 - Fixed a busy loop while a channel has writes queued and the peer's window
   is shut. [acton-ssh#22] [#818]
 - A failed connect or a dropped connection reports the socket's error, such
@@ -1269,10 +1382,23 @@
   of the guide. [#697] [#699]
 - The guide has a Releases page, which includes this changelog, and a
   Roadmap page. [#800]
+- The guide describes how an application derives the modules of its system
+  specification: the function of a `derived_modules` entry and the entry in
+  `Build.act`, with minisys and fleetmgr as the examples, where it described
+  a generator program and `make gen`. It says how a new application gets its
+  `device_types.act`, from `device_types_source()`.
+- The software upgrade reference has tables of the IOS XE image transfers:
+  when each one runs, where its progress comes from, how it ends and how it
+  fails.
 
 ### Testing & CI
-- Downstream upgrade PRs run `make gen`, so changes to generated code don't
-  break the downstream's checks. [#706]
+- A live test with the tag `iosxe-transfer` stages a file on a real IOS XE
+  device in each way the IOS XE adapter transfers an image: over SCP, with
+  xcopy, with copy over the CLI and with the copy RPC. It checks the
+  progress that prepare showed and the file on bootflash. The `scp` live
+  test reads the transfer list of the SCP adapter while it sends. `just
+  transfer-test` runs both on a CE of the fleetmgr lab, and the testing
+  guide lists the tags of the tests against real devices.
 - Removed the actor pipe restart stress test, which was too slow for CI.
   [#696]
 - Fixed the build of the multi-arch `ghcr.io/stratoweave/ncurl:latest` image
@@ -1292,14 +1418,29 @@
   shows as a changed drawing. [#826]
 
 ### Compatibility Notes
-- Requires Acton newer than 0.31.0. Regenerate generated code with `make gen`
-  after upgrading. [#704] [#714] [#764]
+- Requires Acton newer than 0.31.0. [#704] [#714] [#764]
+- Requires an Acton with derived modules. The first build of a project that
+  depends on the library makes the derived modules of the library.
+- `stratoweave.build` has no `SysSpec.gen_app`, `CompiledSysSpec.gen_app`,
+  `Layer.from_dir`, `DeviceType.from_dir`, `DeviceType.from_mibs` and
+  `apply_schema_transforms_to_dir`, and `stratoweave.snmp_build` has no
+  `from_dirs`. An application that made the modules of its system
+  specification with a generator program derives them: the function of a
+  `derived_modules` entry in its `Build.act` makes a layer or a device type
+  from `yang_files(inputs, dir)`, makes an SNMP device type with
+  `DeviceType.from_mib_texts`, and returns `compile().modules()`.
+  `minisys/src/spec.act` is an example. `from_mib_texts` takes the text
+  of each MIB file that the modules need, where `from_mibs` took a search
+  path. Remove the generator program, `make gen` and the modules that the
+  program wrote below `src/`, and keep `device_types.act`. Where the program
+  called `apply_schema_transforms_to_dir`, the function applies each
+  `SchemaTransformChain` to the text of an input file with `matches` and
+  `apply`.
 - An actor body can no longer call a `proc` or wait for another actor's
   reply [acton#3442]. Move such calls into `proc def __startup__()`, like
-  `stratoweave.main()` in an application's `main` actor and the system
-  generator's `compile()` and `gen_app()`. A transform actor that took
-  `dev.tree_provider()` in its body can build `swdev.DeviceTreeProvider(dev)`
-  there instead. [#846]
+  `stratoweave.main()` in an application's `main` actor. A transform actor
+  that took `dev.tree_provider()` in its body can build
+  `swdev.DeviceTreeProvider(dev)` there instead. [#846]
 - `adapter_type` and `software_adapter_type` in a `DeviceType` take `?Env`
   instead of `?net.TCPConnectCap`. Adapters in other repositories, like
   sw-adapter-cisco-ios-cli, need the same change. [#702]
@@ -1319,8 +1460,8 @@
 - An app with its own `device_types.act` must add
   `import stratoweave.platform_probes as swplat` and
   `platform_probes: list[swdev.PlatformProbe] = swplat.PROBES` to it. The
-  generated `sysspec.act` reads `platform_probes` from it, and the generator
-  does not change an existing `device_types.act`. [#712]
+  generated `sysspec.act` reads `platform_probes` from it, and a build does
+  not write `device_types.act`. [#712]
 - Fleet Manager has no `/fleet/node` and `/fleet/device/shard`. Remove them
   from its configuration. [#713]
 - Fleet Manager campaigns take `target-concurrency` and `max-concurrency`
@@ -1332,6 +1473,11 @@
   `target-release` and `image-url`. Add the images to `/images/image`, with
   their `version`, set `/images/url-base`, and name an image for each member.
   [#743]
+- The device software intent takes `image-path` and `url-base` instead of
+  `image-url`. Split an `image-url` such as
+  `http://192.0.2.10/images/x.bin` into the `url-base`
+  `http://192.0.2.10/images/` and the `image-path` `x.bin`. The file on the
+  device is the last part of `image-path`. [#895]
 - One Fleet Manager campaign at most acquires a device. Before you upgrade,
   remove each device that two campaigns name from one of them. Otherwise
   Fleet Manager cannot load its configuration and does not start. [#783]
@@ -1341,10 +1487,12 @@
   device instead: `state/adapter` shows whether it is connected, and the
   inspection API's `/device/<name>/info` and `/device/<name>/log` show its
   queue and what was sent to it. [#792]
-- `stratoweave.main()` takes `static_assets` as `dict[str, bytes]`. Have the
-  web UI build embed each file as a `bytes` literal, as fleetmgr's
-  `gen-embedded-assets.mjs` does. http-router handlers and middleware call
-  `respond` with a `bytes` body: call `.encode()` on a `str` body.
+- `stratoweave.main()` takes `static_assets` as `dict[str, bytes]`. Embed
+  the files of the web UI build with a derived module that calls
+  `std.build.derive.embed_files`, as `fleetmgr/Build.act` does. See
+  "Embedded static assets" in the HTTP API docs. http-router handlers and
+  middleware call `respond` with a `bytes` body: call `.encode()` on a `str`
+  body.
 
 ## [26.10] - 2026-10-23
 
@@ -1390,7 +1538,6 @@ next. Give it a spin. We’d love to hear what you think.
 [#702]: https://github.com/stratoweave/stratoweave/pull/702
 [#703]: https://github.com/stratoweave/stratoweave/pull/703
 [#704]: https://github.com/stratoweave/stratoweave/pull/704
-[#706]: https://github.com/stratoweave/stratoweave/pull/706
 [#707]: https://github.com/stratoweave/stratoweave/pull/707
 [#709]: https://github.com/stratoweave/stratoweave/pull/709
 [#712]: https://github.com/stratoweave/stratoweave/pull/712
@@ -1507,6 +1654,8 @@ next. Give it a spin. We’d love to hear what you think.
 [#870]: https://github.com/stratoweave/stratoweave/pull/870
 [#871]: https://github.com/stratoweave/stratoweave/pull/871
 [#872]: https://github.com/stratoweave/stratoweave/pull/872
+[#893]: https://github.com/stratoweave/stratoweave/pull/893
+[#895]: https://github.com/stratoweave/stratoweave/pull/895
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
@@ -1536,6 +1685,7 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-ssh#25]: https://github.com/actonlang/acton-ssh/pull/25
 [acton-ssh#26]: https://github.com/actonlang/acton-ssh/pull/26
 [acton-ssh#27]: https://github.com/actonlang/acton-ssh/pull/27
+[acton-ssh#30]: https://github.com/actonlang/acton-ssh/pull/30
 [acton-yang#541]: https://github.com/stratoweave/acton-yang/pull/541
 [acton-yang#544]: https://github.com/stratoweave/acton-yang/pull/544
 [acton-yang#545]: https://github.com/stratoweave/acton-yang/pull/545

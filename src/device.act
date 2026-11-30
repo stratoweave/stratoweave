@@ -11,6 +11,7 @@ import yang.gdata as ygdata
 import yang.xml as yxml
 
 import logs as swlogs
+import image_dir as swimg
 
 from device_meta_config import \
     stratoweave_rfs__device_entry as DeviceMetaConfig, \
@@ -244,6 +245,15 @@ PREPARE_RETRY_FIRST = 60.0
 PREPARE_RETRY_MAX = 300.0
 
 DIGITS = "0123456789"
+
+## The seconds in each unit of an uptime, singular and plural.
+UPTIME_UNITS: dict[str, int] = {
+    "year": 365 * 86400, "years": 365 * 86400,
+    "week": 7 * 86400, "weeks": 7 * 86400,
+    "day": 86400, "days": 86400,
+    "hour": 3600, "hours": 3600,
+    "minute": 60, "minutes": 60,
+}
 
 
 def _now() -> str:
@@ -1413,6 +1423,26 @@ def utc_seconds(year: int, month: int, day: int, hour: int, minute: int, second:
     return _days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
 
 
+def uptime_seconds(text: str) -> ?int:
+    """Return the seconds in an uptime as a device prints it, a number and a
+    unit for each part, with or without commas between the parts, as
+    1 year, 2 weeks, 3 days, 4 hours, 5 minutes or 2 days 3 hours 4 minutes,
+    or None when text is not one. A year counts 365 days."""
+    words = text.replace(",", " ").split()
+    if len(words) == 0 or len(words) % 2 != 0:
+        return None
+    total = 0
+    i = 0
+    while i < len(words):
+        n = words[i]
+        unit = words[i + 1]
+        if any([c not in DIGITS for c in n]) or unit not in UPTIME_UNITS:
+            return None
+        total += int(n) * UPTIME_UNITS[unit]
+        i += 2
+    return total
+
+
 def epoch_seconds(text: str) -> ?int:
     """Return the seconds since 1970-01-01 UTC of a yang:date-and-time, as
     2026-11-10T23:41:31+00:00, with or without fractions of a second, or
@@ -1553,7 +1583,7 @@ class DeviceType(object):
         self.software_adapter_type = software_adapter_type
         self.platform_probes = platform_probes
 
-actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_handler: logging.Handler, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False):
+actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_handler: logging.Handler, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None):
     """Device Registry keeps track of all devices and hands out references to
     them based on name.
 
@@ -1562,7 +1592,8 @@ actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_ha
 
     Each device logs to its own handler under log_handler. With device_logs,
     that handler also writes the device's log file. Every device gets
-    platform_probes, the app's list, and track_config, see DeviceMgr.
+    platform_probes, the app's list, track_config and images, see
+    DeviceMgr.
     """
     var devices = {}
 
@@ -1581,7 +1612,7 @@ actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_ha
 
     def get_or_create(name: str) -> DeviceMgr:
         if name not in devices:
-            devices[name] = DeviceMgr(dev_types, env, name, log_handler, reconf_cb, schema_registry, self, device_logs, platform_probes, track_config)
+            devices[name] = DeviceMgr(dev_types, env, name, log_handler, reconf_cb, schema_registry, self, device_logs, platform_probes, track_config, images)
         dev = devices[name]
         return dev
 
@@ -1796,6 +1827,14 @@ def _is_mock_device(dmc: DeviceMetaConfig) -> bool:
     return len(dmc.mock.module) > 0
 
 
+def connection_settings(dmc: DeviceMetaConfig) -> ?ygdata.Node:
+    """The part of the device meta configuration that an adapter connects
+    with: the addresses, the credentials and the SSH settings."""
+    ns = "http://stratoweave.org/yang/stratoweave-rfs"
+    selected = ygdata.FNode(children=[ygdata.FNode(ygdata.Id(ns, n)) for n in ["address", "credentials", "ssh"]])
+    return ygdata.filter(dmc.to_gdata(), selected)
+
+
 def extra_adapter_dmc(dmc: DeviceMetaConfig, extra: ExtraAdapterConfig) -> DeviceMetaConfig:
     """Give the device meta configuration that an extra adapter gets.
 
@@ -1922,7 +1961,7 @@ class DeviceTreeProvider(ygdata.TreeProvider):
         self.dev.remove_subscriptions(owner_id)
 
 
-actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, log_handler: logging.Handler, on_reconf: action(str) -> None, schema_registry: SchemaRegistry, device_registry: ?DeviceRegistry=None, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False):
+actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, log_handler: logging.Handler, on_reconf: action(str) -> None, schema_registry: SchemaRegistry, device_registry: ?DeviceRegistry=None, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None):
     """Device Manager manages a device and represents that device, as an
     abstract device, in the system. Platform specific handling is implemented in
     the DeviceAdapter, i.e.  in subclasses of DeviceAdapter, like NetconfAdapter
@@ -2012,6 +2051,11 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     With device_logs, the handler writes the device's log file at the level
     from device_logs. The device's debug/log-level overrides that level, and
     debug/connection sets it to trace.
+
+    ## Image files
+    images reads the files of the image folder, for an adapter that sends
+    a software image to the device: get_images gives it. None when the
+    system has no image folder.
     """
     _default_log_level = _default_device_log_level(device_logs)
     _log_handler = logging.Handler(name)
@@ -2101,6 +2145,10 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     # When each adapter last connected or lost its connection, or was set
     # up, by device type, in monotonic seconds.
     var adapter_changed: dict[str, float] = {}
+    # The device types of the adapters that have had a connection with
+    # their connection settings of now, and those settings, by device type.
+    var expected_adapters: set[str] = set()
+    var adapter_settings: dict[str, ?ygdata.Node] = {}
     # The device types whose bundled schemas make up bundled_schema.
     var schema_types: list[str] = []
     # Which adapter serves each namespace.
@@ -2253,6 +2301,9 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     def get_dmc():
         return dmc
 
+    def get_images() -> ?swimg.ImageReader:
+        return images
+
     def get_running_conf():
         return running_conf
 
@@ -2358,13 +2409,26 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
             oper.state.adapter.create(dev_type, connected)
             changed = connected
             adapter_changed[dev_type] = _monotonic()
+        if connected:
+            expected_adapters.add(dev_type)
         if changed:
             adapter_changed[dev_type] = _monotonic()
             _log.info("DeviceMgr: adapter connected" if connected else "DeviceMgr: adapter disconnected",
                       {"device": name, "adapter": dev_type})
             update_oper()
 
+    def _note_settings(dev_type: str, view: DeviceMetaConfig) -> None:
+        """Keep the connection settings that the adapter of dev_type gets.
+        When they change, the adapter is no longer expected to connect."""
+        settings = connection_settings(view)
+        if dev_type in adapter_settings and adapter_settings[dev_type] != settings:
+            expected_adapters.discard(dev_type)
+        adapter_settings[dev_type] = settings
+
     def _drop_adapter_entry(dev_type: str) -> None:
+        expected_adapters.discard(dev_type)
+        if dev_type in adapter_settings:
+            del adapter_settings[dev_type]
         if dev_type in adapter_changed:
             del adapter_changed[dev_type]
         if oper.state.adapter.get(dev_type) is not None:
@@ -2403,7 +2467,8 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     def _forget_adapter(dev_type: str, old: DeviceAdapter) -> None:
         """Remove the declarations from an adapter that is replaced or removed.
         The next _update_routes sends them to the adapters that serve them
-        then."""
+        then. The new adapter is expected to connect only once it has."""
+        expected_adapters.discard(dev_type)
         owners = 0
         for owner_id, parts in sub_routes.items():
             if dev_type in parts:
@@ -2653,6 +2718,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     def _set_extra_adapter(t: str, device_type: DeviceType, view: DeviceMetaConfig, effective_mock: bool, old_effective_mock: bool, level: int) -> None:
         """Give the extra adapter of device type t its configuration, built
         first if it is new or cannot change mock mode."""
+        _note_settings(t, view)
         existing = extra_adapters.get(t)
         if existing is not None:
             if old_effective_mock == effective_mock or existing.supports_mocking():
@@ -2808,6 +2874,8 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
         else:
             _log.debug("DeviceMgr.set_dmc: no device type configured, not changing adapter")
 
+        if primary_type != "":
+            _note_settings(primary_type, new_dmc)
         adapter.set_dmc(new_dmc)
 
         if dmc is not None and new_dmc is not None:
@@ -3283,6 +3351,14 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
             else:
                 res[t] = now - since!
         return res
+
+    def get_expected_adapters() -> set[str]:
+        """The device types of the adapters that have had a connection with
+        their connection settings of now: the adapters that the device is
+        expected to take again, as after a reload. An adapter that has never
+        connected, or whose address, credentials or SSH settings changed
+        since, is not in the set."""
+        return set(expected_adapters)
 
     def get_module_adapters() -> dict[str, str]:
         """The device type of the adapter that serves each module, by module

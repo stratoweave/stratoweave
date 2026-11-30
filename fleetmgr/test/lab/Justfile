@@ -9,6 +9,9 @@
 export TESTENV := env_var_or_default("TESTENV", "fleetmgr-lab-" + `id -un`)
 HTTP_PORT := env_var_or_default("HTTP_PORT", "18200")
 CES := env_var_or_default("CES", "ce1 ce2 ce3")
+# Set to send the images to the CEs over SCP from the image folder, instead
+# of letting them fetch the images from the image server: `just SCP=1 add-devices`.
+SCP := env_var_or_default("SCP", "")
 # In the fleet a CE is c8000v-ce1 and so on: the name says what the device is.
 dev := "c8000v-"
 CAMPAIGN := env_var_or_default("CAMPAIGN", "lab")
@@ -22,6 +25,12 @@ IMAGES_REPO := env_var_or_default("IMAGES_REPO", "ghcr.io/stratoweave/iosxe-imag
 IMAGES_LIST := env_var_or_default("IMAGES_LIST", "images.txt")
 # nginx and sshd, no software inside, public.
 export IMAGE_SERVER := env_var_or_default("IMAGE_SERVER", "ghcr.io/stratoweave/lab-image-server:1")
+# The nodes of lab.clab.yml that start deploys, comma separated; all of them
+# when empty. `just NODES=ce1,image-server start` is enough for transfer-test.
+NODES := env_var_or_default("NODES", "")
+# containerlab runs from this image where it is not installed, as
+# minisys/test/common/clab.mk runs it.
+CLAB_IMAGE := env_var_or_default("CLAB_IMAGE", "ghcr.io/srl-labs/clab:0.69.3")
 # ORAS from its container, as you, with your Docker login. ORAS_FLAGS takes
 # e.g. --plain-http for a local registry.
 ORAS_IMAGE := env_var_or_default("ORAS_IMAGE", "ghcr.io/oras-project/oras:v1.3.0")
@@ -40,6 +49,7 @@ xml := '-H "Content-Type: application/yang-data+xml"'
 # stable across a redeploy, so every recipe resolves them at call time:
 # `{{docker_ip}} {{TESTENV}}-<node>`.
 docker_ip := "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'"
+clab := if `command -v containerlab >/dev/null 2>&1 && echo yes || echo no` == "yes" { "sudo -E containerlab" } else { 'docker run --rm --privileged --network host --pid host -v /var/run/docker.sock:/var/run/docker.sock -v /var/run/netns:/var/run/netns -v /etc/hosts:/etc/hosts -v /var/lib/docker/containers:/var/lib/docker/containers -v "$PWD:$PWD" -w "$PWD" -e TESTENV -e C8000V_IMAGE -e IMAGE_SERVER -e FRR_IMAGE ' + CLAB_IMAGE + ' containerlab' }
 
 _default:
 	@just --list --unsorted
@@ -93,14 +103,15 @@ server-push:
 
 # Deploy the lab; the CEs boot in about six minutes.
 start:
-	@ls image-server/images/*.SPA.bin >/dev/null 2>&1 || { echo "no software images staged; run just pull" >&2; exit 1; }
+	@mkdir -p image-server/images
+	@ls image-server/images/*.SPA.bin >/dev/null 2>&1 || echo "no software images staged, which upgrades need; run just pull" >&2
 	@docker image inspect {{IMAGE_SERVER}} >/dev/null 2>&1 || { echo "{{IMAGE_SERVER}} not found; run just pull, or just server-build" >&2; exit 1; }
 	@docker image inspect {{C8000V_IMAGE}} >/dev/null 2>&1 || { echo "{{C8000V_IMAGE}} not found; pull or build it, or set C8000V_IMAGE" >&2; exit 1; }
-	sudo -E containerlab deploy -t lab.clab.yml
+	{{clab}} deploy -t lab.clab.yml{{ if NODES != "" { " --node-filter " + NODES } else { "" } }}
 
 # Destroy the lab.
 stop:
-	sudo -E containerlab destroy -t lab.clab.yml
+	{{clab}} destroy -t lab.clab.yml
 
 # Stop, then start.
 redeploy: stop start
@@ -122,6 +133,26 @@ wait:
 	  done
 	  echo " up"
 	done
+
+# Run the live transfer tests of the library on CE: the IOS XE adapter stages SIZE random bytes in each way it transfers an image, and the SCP adapter sends them.
+transfer-test ce="ce1" size="67108864":
+	#!/usr/bin/env bash
+	# The CE fetches the file from the image server for xcopy and copy, and
+	# the SCP case sends it from the image server's folder. The tests run
+	# from the repository root, with acton or $ACTON.
+	set -euo pipefail
+	acton=${ACTON:-acton}
+	addr=$({{docker_ip}} {{TESTENV}}-{{ce}})
+	server=$({{docker_ip}} {{TESTENV}}-image-server)
+	name=sw-transfer-test.bin
+	file="$PWD/image-server/images/$name"
+	head -c {{size}} /dev/urandom > "$file"
+	trap 'rm -f "$file"; {{ssh}} admin@'"$addr"' "delete /force bootflash:sw-scp-live.bin" >/dev/null 2>&1 || true' EXIT
+	cd ../../..
+	IOSXE_CLI_ADDRESS="$addr" IOSXE_TRANSFER_FILE="$file" IOSXE_TRANSFER_URL_BASE="http://$server/images/" \
+	  "$acton" test --tag iosxe-transfer --module adapters.test_software_iosxe --no-cache
+	SCP_ADDRESS="$addr" SCP_REMOTE="bootflash:sw-scp-live.bin" \
+	  "$acton" test --tag scp --module adapters.test_scp --no-cache
 
 # Show the BGP summary of every CE, ground truth straight from the devices.
 bgp:
@@ -149,16 +180,18 @@ heal-link ce:
 ip node:
 	@{{docker_ip}} {{TESTENV}}-{{node}}
 
-# Start the top with its ten flotillas; `just build` in ../.. first.
+# Start the top with its ten flotillas, with image-server/images as the image folder; `just build` in ../.. first.
 run:
-	cd ../.. && out/bin/fleetmgr --http.port {{HTTP_PORT}} --netconf.port 12900
+	cd ../.. && out/bin/fleetmgr --http.port {{HTTP_PORT}} --netconf.port 12900 --software.image-dir test/lab/image-server/images
 
-# Onboard the CEs as c8000v-ce1 and so on.
+# Onboard the CEs as c8000v-ce1 and so on; with SCP set, each with the SCP adapter.
 add-devices:
 	#!/usr/bin/env bash
 	# Async: the response returns at commit; a synchronous write waits for
 	# southbound application.
 	set -euo pipefail
+	extra=""
+	if [ -n "{{SCP}}" ]; then extra=', "extra-adapter": [{"type": "scp"}]'; fi
 	for ce in {{CES}}; do
 	  addr=$({{docker_ip}} {{TESTENV}}-$ce)
 	  case $ce in ce3) vrf=vrf-b ;; *) vrf=vrf-a ;; esac
@@ -167,7 +200,7 @@ add-devices:
 	{"fleetmgr:fleet": {"device": [{"name": "{{dev}}$ce", "type": "iosxe",
 	  "description": "c8000v CE $ce in $vrf",
 	  "address": [{"name": "oob", "address": "$addr", "port": 830}],
-	  "credentials": {"username": "admin", "password": "admin"}}]}}
+	  "credentials": {"username": "admin", "password": "admin"}$extra}]}}
 	EOF
 	done
 
@@ -235,7 +268,7 @@ load-ces: images
 	at=$(( $(date +%s) % 86400 ))
 	echo "campaign {{CAMPAIGN}}: {{CES}} -> $image, one 2 h window opening now"
 	curl -sf -X PUT {{json}} -H "Async: true" --data-binary @- "{{api}}/data/maintenance:schedules/schedule={{CAMPAIGN}}" <<EOF && echo "  schedule {{CAMPAIGN}} set"
-	{"maintenance:schedule": [{"name": "{{CAMPAIGN}}", "utc-offset": 0, "window": [{"at": $at, "duration": 7200}]}]}
+	{"maintenance:schedule": [{"name": "{{CAMPAIGN}}", "utc-offset": 0, "window": [{"id": 1, "at": $at, "duration": 7200}]}]}
 	EOF
 	curl -sf -X PATCH {{json}} -H "Async: true" --data-binary @- {{api}}/data <<EOF && echo "  planned"
 	{"software:software": {"upgrade-campaign": [{"name": "{{CAMPAIGN}}", "device": [${devs%,}], "admin-state": "plan",

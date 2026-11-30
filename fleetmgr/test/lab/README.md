@@ -31,7 +31,9 @@ originates one prefix into each VRF so every CE receives at least one route.
 
 ## Prerequisites
 
-- containerlab, docker, sshpass, jq, just
+- docker, sshpass, jq, just, and containerlab or its image: where
+  `containerlab` is not installed, the recipes run it from
+  `ghcr.io/srl-labs/clab` (`CLAB_IMAGE`), as the minisys tests do
 - pull access to the private packages `just pull` fetches with your
   registry login (`docker login ghcr.io` once): the vrnetlab c8000v image
   `ghcr.io/stratoweave/vr-c8000v:17.18.02`, override with `C8000V_IMAGE`,
@@ -89,8 +91,28 @@ that it has released. So run `just upgrade-clear` before you run
 Without it, the edit fails.
 
 Staging takes about two minutes for a ~1 GB image and the reload another
-four. The post-check then waits for a BGP sample taken after the reload that
+four.
+
+`just SCP=1 add-devices` onboards the CEs with the SCP adapter: their
+flotillas send the image from the image folder, which `just run` sets to
+`image-server/images`, instead of the CEs fetching it from the image
+server. The CEs take SCP on port 22 with `ip scp server enable` from their
+day-0 config. A C8000V wrote 100 MB in 12 s that way. The post-check then waits for a BGP sample taken after the reload that
 is back at the pre-check's baseline before the commit goes out.
+
+## Transfer tests
+
+    just NODES=ce1,image-server start           # only what the tests need
+    just CES=ce1 wait
+    just transfer-test ce1                      # the live transfer tests of the library on ce1
+
+The IOS XE adapter stages a file of random bytes on the CE in each way it
+transfers an image: sent over SCP, fetched from the image server with
+xcopy, with copy over the CLI and with the copy RPC. Each case checks the
+progress that prepare showed and the file on bootflash, under a veto, so
+nothing is installed. Then the SCP adapter sends a file and checks its
+transfer list while it runs. `size=` sets the size of the file, 64 MiB by
+default. The tests delete what they put on the CE.
 
 ## The demo fleets in the running lab
 

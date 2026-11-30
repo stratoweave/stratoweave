@@ -9,27 +9,33 @@ be created for it.
 ## Build-time: device adapters come from the system spec
 
 Each supported vendor OS version is declared as a separate device type in the
-system specification. Every `DeviceType.from_dir(...)` call loads one specific
-directory of YANG modules, and the generated application builds a typed device
-adapter for that exact module set.
+system specification. Every `DeviceType` is made from one specific directory
+of YANG modules, and the generated application builds a typed device adapter
+for that exact module set. The function that makes the system specification
+lists the device types, where `swbuild` is the module `stratoweave.build` and
+`yang_files` returns the YANG modules of a directory from the input files of
+the function:
 
-```acton title="spec/src/sorespo_gen.act"
-spec = stratoweave.build.SysSpec("sorespo", [
+```acton
+spec = swbuild.SysSpec("sorespo", [
 		cfs_layer,
 		rfs_layer,
 ], [
-		stratoweave.build.DeviceType.from_dir(fc, "CiscoIosXr_25_3_1", "yang/CiscoIosXr_25_3_1"),
-		stratoweave.build.DeviceType.from_dir(fc, "CiscoIosXr_25_4_1", "yang/CiscoIosXr_25_4_1"),
-		stratoweave.build.DeviceType.from_dir(fc, "JuniperCRPD_24_4R1_9", "yang/JuniperCRPD_24_4R1_9"),
+		swbuild.DeviceType("CiscoIosXr_25_3_1", swbuild.yang_files(inputs, "spec/yang/CiscoIosXr_25_3_1")),
+		swbuild.DeviceType("CiscoIosXr_25_4_1", swbuild.yang_files(inputs, "spec/yang/CiscoIosXr_25_4_1")),
+		swbuild.DeviceType("JuniperCRPD_24_4R1_9", swbuild.yang_files(inputs, "spec/yang/JuniperCRPD_24_4R1_9")),
 ])
 
-spec.gen_app(fc, "../src/")
+return spec.compile().modules()
 ```
 
 When a vendor ships a new release with a different set of YANG modules or
-revisions, add a new directory and a new `DeviceType.from_dir(...)` entry, and
-rebuild the application. At runtime, the value written into `device.type` must
-match one of these device type names exactly.
+revisions, add a new directory and a new `DeviceType` to the list, and
+rebuild the application. The build makes the modules of the new device type:
+see
+[System specification](../developer/system-spec.md#deriving-the-modules-of-the-system).
+At runtime, the value written into `device.type` must match one of these
+device type names exactly.
 
 ## Operations-time: device entries are part of intent
 
@@ -143,7 +149,8 @@ lookup instead.
 
 ## SSH transport parameters
 
-Every SSH-based adapter -- NETCONF over SSH and the IOS XE CLI adapter -- reads
+Every SSH-based adapter -- NETCONF over SSH, the IOS XE CLI adapter and the
+SCP adapter -- reads
 its transport settings from the device's `ssh` container, or from the `ssh`
 container of its `extra-adapter` entry. Leave it out and the SSH library's
 defaults apply; set it to deal with devices that need something narrower or
@@ -224,10 +231,61 @@ servers on one device can need different settings: on a C1111 with IOS XE
 17.9, an RSA key needs `public-key-algorithm ssh-rsa` on the CLI port but not
 on the NETCONF port. `state/adapter` shows whether each adapter is connected.
 
+The device manager remembers which adapters have had a connection with their
+present address, credentials and SSH settings, and expects those back after
+a lost connection, as after a reload: `DeviceMgr.get_expected_adapters()`. An
+adapter is no longer expected when it is built again, removed, or its
+connection settings change. A software adapter waits longer for an expected
+adapter than for one that has never connected; the IOS XE adapter waits 10
+minutes instead of 2.
+
 An adapter runs as an extra adapter when it reports its device type with its
 modules, `dev.on_connect(modules, schema_key, dmc.type)`, and a lost
 connection with `dev.on_disconnect(dmc.type)`. A report without the device type
 is the one of the adapter of the device type.
+
+### SCP adapter
+
+`adapters.scp.ScpAdapter` copies files from the image folder
+(`software.image_dir`) to a device over SCP. Its module, `stratoweave-scp`,
+has one RPC, `put`, with the file's path in the image folder, `local-file`,
+and where the device writes it, `remote-file`, in the form that the device's
+SCP server takes: `bootflash:x.bin` on IOS XE, `/harddisk:/x.bin` on IOS XR,
+`/var/tmp/x.bin` on Junos. Register it as a device type, and list it in
+`extra-adapter`:
+
+```acton title="src/myapp/device_types.act"
+"scp": swdev.DeviceType(
+    name="scp",
+    adapter_type=scp.ScpAdapter,
+    src_dnode=scp_data.SRC_DNODE,
+    oper_src_dnode=scp_data.SRC_DNODE)
+```
+
+The adapter logs in to the SSH server of the device's CLI, port 22 by
+default. The NETCONF SSH servers of IOS XE, IOS XR and Junos take no SCP on
+port 830: IOS XE answers the `scp` command with a NETCONF hello, IOS XR
+refuses it, and Junos runs NETCONF on any channel of that port. IOS XE takes
+SCP on port 22 once it has `ip scp server enable`.
+
+Each transfer has an SSH connection of its own, so a transfer does not hold
+up the commands of a CLI adapter on the same SSH server. The adapter logs in
+once when it gets its configuration and shows as connected when the login
+works. It stays connected until a transfer cannot log in. The RPC returns
+when the device has written the file. A device that refuses the file, such
+as IOS XE for a file system that it does not have, says so only after all
+of the file is sent; that error is a `PermanentError`. A connection that
+ends the transfer gives a `TransientError`. Transfers of one file at the
+same time share one copy of it in memory.
+
+While a `put` sends its file, the `transfer` list of `stratoweave-scp`
+(config false, keyed by `remote-file`) has it, with the `size` of the file
+and the bytes `sent` so far. The adapter answers a read of the list without
+a command to the device, so a software driver can show the progress of a
+transfer on any platform. A byte counts as sent when the SSH connection has
+taken it; the device may not have written it yet. How the IOS XE software
+adapter picks a transfer and follows it is in
+[Image transfer](../reference/software-upgrade.md#image-transfer).
 
 ## Device logs
 

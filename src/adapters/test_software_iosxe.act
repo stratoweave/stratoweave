@@ -7,7 +7,8 @@
 #     within a second meaning "accepted" and then works for minutes, so an
 #     adapter that treats the reply as completion has to fail.
 #   * `xcopy` -- a pure file copy -- reports through install-oper-data, as an
-#     operation record carrying `install-txn-download`. There is no separate
+#     operation record carrying `install-txn-download`, and in xcopy-status
+#     notifications, which alone say why it failed. There is no separate
 #     copy-progress tree.
 #   * The running release comes back as a whole banner line, not a bare
 #     version, and it is spelled differently from the release that was asked
@@ -16,14 +17,18 @@
 #
 #
 
+import file
 import logging
 import testing
+import time
 import yang
 import yang.schema as yschema
 import yang.gdata as ygdata
+import yang.xml as yxml
 
 import device as swdev
 import device_oper as swdevoper
+import image_dir as swimg
 import adapters.iosxe_cli as xecli
 import adapters.iosxe_cli_data as xecli_data
 import adapters.test_iosxe_cli as clitest
@@ -32,8 +37,15 @@ import adapters.netconf as swna
 import adapters.software_iosxe as swxe
 import adapters.software_iosxe_mock as swxemock
 import adapters.software_iosxe_oper as ixoper
+import adapters.software_iosxe_rpc as ixrpc
 import adapters.software_iosxe_yang as swxe_yang
-from adapters.adapter import DeviceAdapter, NoAdapter, BusyError, NotConnectedError, TransientError
+import adapters.scp as scp
+import adapters.scp_data as scp_data
+import adapters.scp_yang as scp_yang
+import std.crypto.hash.md5 as md5
+import std.xml as xml
+from adapters.adapter import DeviceAdapter, NoAdapter, BusyError, NotConnectedError, TransientError, \
+    PermanentError, ModCap, SubscriptionStatus, SUBSCRIPTION_POLL
 from device_schema import DeviceSchema
 
 from device_meta_config import \
@@ -48,6 +60,8 @@ OLD_REPORTED = swxemock.OLD_REPORTED
 NEW_REQUESTED = swxemock.NEW_REQUESTED
 NEW_REPORTED = swxemock.NEW_REPORTED
 IMAGE_FILE = swxemock.IMAGE_FILE
+IMAGE_PATH = swxemock.IMAGE_PATH
+URL_BASE = swxemock.URL_BASE
 IMAGE_URL = swxemock.IMAGE_URL
 OLD_VERSION = swxemock.OLD_VERSION
 NEW_VERSION = swxemock.NEW_VERSION
@@ -405,8 +419,8 @@ def _test_timeout_error_follows_the_last_poll():
 def _test_image_filename_and_paths():
     """Two conventions one stage apart: xcopy wants a bare filename, install
     wants the bootflash: prefix."""
-    testing.assertEqual(IMAGE_FILE, swxe.image_filename(IMAGE_URL),
-                        "filename must be the last path component of the URL")
+    testing.assertEqual(IMAGE_FILE, swxe.image_filename(IMAGE_PATH),
+                        "filename must be the last component of the image path")
     x = swxe.xcopy_input("u", IMAGE_URL, IMAGE_FILE)
     testing.assertEqual(IMAGE_FILE, x.destination_path,
                         "xcopy destination must be a bare filename")
@@ -425,9 +439,32 @@ def _test_image_filename_and_paths():
     testing.assertEqual("u", swxe.abort_input("u").uuid, "abort carries the uuid")
 
 
+def _test_image_filename_drops_the_folders():
+    """The image lands on bootflash under the last component of its path,
+    without the folders of the image folder."""
+    cases: list[(path: str, want: str)] = [
+        (path=IMAGE_FILE, want=IMAGE_FILE),
+        (path="iosxe/" + IMAGE_FILE, want=IMAGE_FILE),
+        (path="iosxe/17.18/" + IMAGE_FILE, want=IMAGE_FILE),
+    ]
+    for c in cases:
+        testing.assertEqual(swxe.image_filename(c.path), c.want, c.path)
+
+
+def _test_scp_failure_names_the_scp_server():
+    cases: list[(detail: str, want: str)] = [
+        (detail="SCP to bootflash:x.bin failed: unexpected SCP reply: Administratively disabled.",
+         want="SCP to bootflash:x.bin failed: unexpected SCP reply: Administratively disabled. (the device needs ip scp server enable)"),
+        (detail="SCP to bootflash:x.bin failed: Write failed",
+         want="SCP to bootflash:x.bin failed: Write failed"),
+    ]
+    for c in cases:
+        testing.assertEqual(swxe.scp_failure(c.detail), c.want, c.detail)
+
+
 def _test_redact_url_strips_credentials():
     """scp sources carry a password in the URL, and the URL gets logged."""
-    testing.assertEqual("scp://***@10.0.0.9:/images/" + IMAGE_FILE,
+    testing.assertEqual("scp://***@10.0.0.9:/images/" + IMAGE_PATH,
                         swxe.redact_url(IMAGE_URL),
                         "credentials must not survive")
     testing.assertEqual("http://images/x.bin",
@@ -573,7 +610,7 @@ actor _test_iosxe_staging_waits_for_adaptersActor(t: testing.EnvT, schema: ysche
                     mock = m
                     m.attach()
                     dmc = DeviceMetaConfig("d-waits", Credentials("admin", "admin"), type="iosxe",
-                                           software=Software("camp-1", NEW_REQUESTED, image_url=IMAGE_URL))
+                                           software=Software("camp-1", NEW_REQUESTED, image_path=IMAGE_PATH, url_base=URL_BASE))
                     dmc.mock.enabled = True
                     dmc.extra_adapter.create("never")
                     d.set_dmc(dmc)
@@ -592,6 +629,118 @@ actor _test_iosxe_staging_waits_for_adaptersActor(t: testing.EnvT, schema: ysche
         dmc = DeviceMetaConfig("d-waits", Credentials("admin", "admin"), type="iosxe")
         dmc.mock.enabled = True
         dmc.extra_adapter.create("never")
+        d.set_dmc(dmc)
+        dev_ref = d
+        after 0.01: start()
+
+
+
+proc def _expecting_adapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
+                            log_handler: logging.Handler,
+                            env: ?Env) -> swdev.SoftwareAdapter:
+    """The fast adapter, which waits 5 s for an adapter that the device
+    manager expects back."""
+    return swxe.IosXeSoftwareAdapter(dev, dmc, log_handler, env, 0.02, 0.02, 0.3, 5.0)
+
+
+proc def _test_iosxe_waits_for_an_expected_adapter_after_the_reload(t: testing.EnvT):
+    """An adapter that had a connection, and lost it in the install, is
+    expected back: after the reload the run waits for it longer than the
+    0.3 s it waits for an adapter that never connected, and commits once it
+    is back."""
+    t.timeout(10.0)
+    schema = yang.compile(swxe_yang.models)
+    _ExpectedAdapterActor(t=t, schema=schema)
+
+
+actor _ExpectedAdapterActor(t: testing.EnvT, schema: yschema.DRoot):
+    var dev_ref: ?swdev.DeviceMgr = None
+    var mock: ?swxemock.IosXeSoftwareMock = None
+    var lost = False
+    var lost_at = 0.0
+    var back = False
+    var finished = False
+
+    def on_reconf(n: str) -> None:
+        pass
+
+    def fail(e: Exception) -> None:
+        if not finished:
+            finished = True
+            t.failure(e)
+
+    def poll() -> None:
+        m = mock
+        d = dev_ref
+        if not finished and m is not None and d is not None:
+            _poll_device(m, d)
+
+    def _poll_device(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr) -> None:
+        rpcs = m.get_rpcs()
+        secs, nanos = time.get_monotonic()
+        now = float(secs) + float(nanos) / 1e9
+        if not lost and "install" in rpcs:
+            # The adapter drops as the device installs.
+            lost = True
+            lost_at = now
+            d.on_disconnect("late")
+        elif lost and not back and now - lost_at > 0.6 and \
+                d.get_swmgr().get_job_message("install") == "waiting for late to connect":
+            try:
+                testing.assertTrue("activate" in rpcs, "waits after the reload: {rpcs}")
+                testing.assertTrue("install-commit" not in rpcs, "no commit before the adapter is back: {rpcs}")
+            except Exception as e:
+                fail(e)
+                return
+            back = True
+            d.on_connect({}, None, "late")
+        st = d.get_swmgr().get_status()
+        if st == "unknown" or st == "in-progress":
+            after 0.02: poll()
+            return
+        finished = True
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertTrue(back, "the run waited for the adapter")
+            testing.assertEqual(["xcopy", "install", "activate", "install-commit", "remove"], m.get_rpcs())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def start() -> None:
+        d = dev_ref
+        if d is not None:
+            if swxe.INSTALL_MODULE not in d.get_modules().0:
+                after 0.01: start()
+                return
+            a = d.get_adapter()
+            if isinstance(a, swna.NetconfAdapter):
+                ms = a.get_mock_server()
+                if ms is not None:
+                    m = swxemock.IosXeSoftwareMock(ms, t.log_handler, running=OLD_RELEASE)
+                    mock = m
+                    m.attach()
+                    d.on_connect({}, None, "late")
+                    dmc = DeviceMetaConfig("d-expected", Credentials("admin", "admin"), type="iosxe",
+                                           software=Software("camp-1", NEW_REQUESTED, image_path=IMAGE_PATH, url_base=URL_BASE))
+                    dmc.mock.enabled = True
+                    dmc.extra_adapter.create("late")
+                    d.set_dmc(dmc)
+                    after 0.02: poll()
+                    return
+            fail(ValueError("no NETCONF mock server"))
+
+    dev_types = {
+        "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
+                                  oper_src_dnode=schema, software_adapter_type=_expecting_adapter),
+        "late": swdev.DeviceType(name="late", adapter_type=_never_connects, src_dnode=schema),
+    }
+    d = swdev.DeviceMgr(dev_types, t.env, "d-expected", t.log_handler, on_reconf, swdev.SchemaRegistry())
+
+    def __startup__():
+        dmc = DeviceMetaConfig("d-expected", Credentials("admin", "admin"), type="iosxe")
+        dmc.mock.enabled = True
+        dmc.extra_adapter.create("late")
         d.set_dmc(dmc)
         dev_ref = d
         after 0.01: start()
@@ -653,7 +802,7 @@ actor _UnconnectedPrepareActor(t: testing.EnvT, schema: yschema.DRoot, jobs: int
                         swdev.SchemaRegistry())
     def __startup__():
         dmc = DeviceMetaConfig("d-unconnected", Credentials("admin", "admin"), type="iosxe",
-                               software=Software(image_url=IMAGE_URL))
+                               software=Software(image_path=IMAGE_PATH, url_base=URL_BASE))
         d.set_dmc(dmc)
         a = swxe.IosXeSoftwareAdapter(d, dmc, t.log_handler, t.env, 0.02, 0.02, 0.3)
         a.prepare(first_done, NEW_REQUESTED)
@@ -694,7 +843,7 @@ actor _RoomWithoutRemoveActor(t: testing.EnvT, schema: yschema.DRoot):
 
     def dmc() -> DeviceMetaConfig:
         m = DeviceMetaConfig("d-room", Credentials("admin", "admin"), type="iosxe",
-                             software=Software(image_url=IMAGE_URL, image_size=u64(734643332)))
+                             software=Software(image_path=IMAGE_PATH, url_base=URL_BASE, image_size=u64(734643332)))
         m.mock.enabled = True
         m.extra_adapter.create("never")
         return m
@@ -759,7 +908,7 @@ actor _test_iosxe_upgrade_through_the_software_manager(t: testing.EnvT):
                             m!.get_rpcs(), "unexpected RPCs on the device")
         inp = m!.get_inputs()
         testing.assertEqual(IMAGE_URL, inp.source,
-                            "xcopy source must be image-url verbatim")
+                            "xcopy source must be url-base followed by image-path")
         testing.assertEqual(IMAGE_FILE, inp.destination,
                             "xcopy destination must be the bare filename")
         testing.assertEqual("bootflash:" + IMAGE_FILE, inp.path,
@@ -801,7 +950,7 @@ actor _test_iosxe_upgrade_through_the_software_manager(t: testing.EnvT):
                 dmc = DeviceMetaConfig("d1", Credentials("admin", "admin"),
                                        type="iosxe",
                                        software=Software("camp-1", NEW_REQUESTED,
-                                                         image_url=IMAGE_URL))
+                                                         image_path=IMAGE_PATH, url_base=URL_BASE))
                 dmc.mock.enabled = True
                 d!.set_dmc(dmc)
                 after 0.05: poll()
@@ -906,7 +1055,7 @@ actor _test_iosxe_install_reports_its_steps(t: testing.EnvT):
                     d.set_update_oper(on_state)
                     dmc = DeviceMetaConfig("d-steps", Credentials("admin", "admin"), type="iosxe",
                                            software=Software("camp-1", NEW_REQUESTED,
-                                                             image_url=IMAGE_URL))
+                                                             image_path=IMAGE_PATH, url_base=URL_BASE))
                     dmc.mock.enabled = True
                     d.set_dmc(dmc)
                     return
@@ -973,7 +1122,7 @@ actor _test_iosxe_device_already_on_target_sends_nothing(t: testing.EnvT):
                 dmc = DeviceMetaConfig("d1", Credentials("admin", "admin"),
                                        type="iosxe",
                                        software=Software("camp-1", NEW_REQUESTED,
-                                                         image_url=IMAGE_URL))
+                                                         image_path=IMAGE_PATH, url_base=URL_BASE))
                 dmc.mock.enabled = True
                 d!.set_dmc(dmc)
                 after 0.05: poll()
@@ -1056,7 +1205,7 @@ actor _test_iosxe_reply_is_not_completion(t: testing.EnvT):
                 dmc = DeviceMetaConfig("d2", Credentials("admin", "admin"),
                                        type="iosxe",
                                        software=Software("camp-1", NEW_REQUESTED,
-                                                         image_url=IMAGE_URL))
+                                                         image_path=IMAGE_PATH, url_base=URL_BASE))
                 dmc.mock.enabled = True
                 d!.set_dmc(dmc)
                 after 0.01: check_then_wait()
@@ -1120,7 +1269,7 @@ actor _test_iosxe_device_failure_is_reported(t: testing.EnvT):
                 dmc = DeviceMetaConfig("d3", Credentials("admin", "admin"),
                                        type="iosxe",
                                        software=Software("camp-1", NEW_REQUESTED,
-                                                         image_url=IMAGE_URL))
+                                                         image_path=IMAGE_PATH, url_base=URL_BASE))
                 dmc.mock.enabled = True
                 d!.set_dmc(dmc)
                 after 0.05: assess()
@@ -1177,7 +1326,7 @@ actor _NetconfOnlyRun(t: testing.EnvT, name: str,
                                                    image_size=mock_image_size, prestaged_size=prestaged_size)
                     mock = m
                     m.attach()
-                    software = Software("camp-1", NEW_REQUESTED, image_url=IMAGE_URL)
+                    software = Software("camp-1", NEW_REQUESTED, image_path=IMAGE_PATH, url_base=URL_BASE)
                     software.image_size = u64(image_size)
                     dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe", software=software)
                     dmc.mock.enabled = True
@@ -1305,7 +1454,7 @@ actor _test_iosxe_failed_postcheck_aborts(t: testing.EnvT):
                 dmc = DeviceMetaConfig("d4", Credentials("admin", "admin"),
                                        type="iosxe",
                                        software=Software("camp-1", NEW_REQUESTED,
-                                                         image_url=IMAGE_URL))
+                                                         image_path=IMAGE_PATH, url_base=URL_BASE))
                 dmc.mock.enabled = True
                 d!.set_dmc(dmc)
                 after 0.05: assess()
@@ -1371,7 +1520,7 @@ actor _test_iosxe_activate_refusal_is_failed(t: testing.EnvT):
                 dmc = DeviceMetaConfig("d5", Credentials("admin", "admin"),
                                        type="iosxe",
                                        software=Software("camp-1", NEW_REQUESTED,
-                                                         image_url=IMAGE_URL))
+                                                         image_path=IMAGE_PATH, url_base=URL_BASE))
                 dmc.mock.enabled = True
                 d!.set_dmc(dmc)
                 after 0.05: assess()
@@ -1387,13 +1536,16 @@ actor _test_iosxe_activate_refusal_is_failed(t: testing.EnvT):
 
 
 actor _UpgradeRun(t: testing.EnvT, name: str, upgrade_duration: float,
-                  failure: str, running: str, target: str, image_url: str,
+                  failure: str, running: str, target: str, image_path: str,
                   settled: action(swxemock.IosXeSoftwareMock, swdev.DeviceMgr,
                                   str) -> None,
-                  timeout: float=2.5, bundle: bool=False):
+                  timeout: float=2.5, bundle: bool=False, xcopy_records: bool=True,
+                  xcopy_status: bool=True, vrf: ?str=None, copy_empty: bool=False):
     """Drive one mock device from software intent to a settled status, then
     call `settled` with the mock, the device and the status. The timeout
-    failure dumps what the device saw."""
+    failure dumps what the device saw. xcopy_records, xcopy_status and
+    copy_empty are the mock's. vrf is the file-transfer VRF of the
+    device."""
     var dev_ref: ?swdev.DeviceMgr = None
     var mock: ?swxemock.IosXeSoftwareMock = None
     var finished = False
@@ -1426,13 +1578,17 @@ actor _UpgradeRun(t: testing.EnvT, name: str, upgrade_duration: float,
             if ms is not None:
                 m = swxemock.IosXeSoftwareMock(ms!, t.log_handler,
                                                upgrade_duration=upgrade_duration,
-                                               failure=failure, running=running, bundle=bundle)
+                                               failure=failure, running=running, bundle=bundle,
+                                               xcopy_records=xcopy_records, xcopy_status=xcopy_status,
+                                               copy_empty=copy_empty)
                 mock = m
                 m.attach()
                 dmc = DeviceMetaConfig(name, Credentials("admin", "admin"),
                                        type="iosxe",
-                                       software=Software("camp-1", target, image_url=image_url))
+                                       software=Software("camp-1", target, image_path=image_path,
+                                                         url_base=URL_BASE))
                 dmc.mock.enabled = True
+                dmc.file_transfer.vrf = vrf
                 d!.set_dmc(dmc)
                 after 0.02: poll()
                 return
@@ -1460,7 +1616,8 @@ actor _UpgradeRun(t: testing.EnvT, name: str, upgrade_duration: float,
 
 actor _test_iosxe_download_failure_fails_in_prepare(t: testing.EnvT):
     """The device accepts the copy and the download fails later, as with a bad
-    URL; the run fails in prepare and nothing is installed."""
+    URL; the run fails in prepare and nothing is installed. Without the
+    status of the xcopy, the reason is the one of the records."""
     def settled(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr, status: str) -> None:
         try:
             testing.assertEqual("failed", status, "a failed download is a failed run")
@@ -1478,7 +1635,27 @@ actor _test_iosxe_download_failure_fails_in_prepare(t: testing.EnvT):
 
     def __startup__():
         _UpgradeRun(t, "d-download", 0.0, swxemock.FAILURE_DOWNLOAD, OLD_RELEASE,
-                    NEW_REQUESTED, IMAGE_URL, settled)
+                    NEW_REQUESTED, IMAGE_PATH, settled, xcopy_status=False)
+
+
+
+actor _test_iosxe_failed_xcopy_status_fails_prepare(t: testing.EnvT):
+    """A device that records no xcopy, as IOS XE 17.9.5a, tells only in the
+    status of the xcopy that it failed. The run fails in prepare at once,
+    with the reason of the device."""
+    def settled(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("failed", status, "a failed download is a failed run")
+            testing.assertEqual(["xcopy"], m.get_rpcs(), "nothing may be installed after a failed download")
+            testing.assertEqual("download failed: " + swxemock.XCOPY_DOWNLOAD_ERROR + ": " + swxemock.XCOPY_ERRSTR,
+                                d.get_swmgr().get_reason(), "the reason is the one of the device")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _UpgradeRun(t, "d-xcopy-status", 0.0, swxemock.FAILURE_DOWNLOAD, OLD_RELEASE,
+                    NEW_REQUESTED, IMAGE_PATH, settled, xcopy_records=False)
 
 
 
@@ -1504,7 +1681,7 @@ actor _test_iosxe_commit_failure_rolls_back(t: testing.EnvT):
 
     def __startup__():
         _UpgradeRun(t, "d-commit", 0.0, swxemock.FAILURE_COMMIT, OLD_RELEASE,
-                    NEW_REQUESTED, IMAGE_URL, settled)
+                    NEW_REQUESTED, IMAGE_PATH, settled)
 
 
 
@@ -1531,7 +1708,7 @@ actor _test_iosxe_revert_before_commit_is_failed(t: testing.EnvT):
 
     def __startup__():
         _UpgradeRun(t, "d-revert", 0.0, swxemock.FAILURE_REVERTS, OLD_RELEASE,
-                    NEW_REQUESTED, IMAGE_URL, settled)
+                    NEW_REQUESTED, IMAGE_PATH, settled)
 
 
 
@@ -1552,7 +1729,7 @@ actor _test_iosxe_release_follows_the_image(t: testing.EnvT):
 
     def __startup__():
         _UpgradeRun(t, "d-image", 0.0, swxemock.FAILURE_NONE, OLD_RELEASE, "17.18.04",
-                    "scp://root:labpass@10.0.0.9:/images/c8000v-universalk9.17.18.04.bin",
+                    "iosxe/c8000v-universalk9.17.18.04.bin",
                     settled)
 
 
@@ -1563,21 +1740,70 @@ actor _test_iosxe_release_follows_the_image(t: testing.EnvT):
 
 def _test_upgrade_plan_follows_the_modules():
     cli = {xecli_yang.MODULE}
-    netconf = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE, swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
-    no_files = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE}
+    netconf = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.XCOPY_EVENTS_MODULE, swxe.INSTALL_MODULE,
+               swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
+    no_files = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.XCOPY_EVENTS_MODULE, swxe.INSTALL_MODULE}
+    scp_mod = {scp_yang.MODULE}
+    no_xcopy = {swxe.HARDWARE_MODULE, swxe.INSTALL_MODULE, swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
+    no_status = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE, swxe.FILES_MODULE, swxe.CISCO_RPC_MODULE}
+    no_status_no_rpc = {swxe.HARDWARE_MODULE, swxe.XCOPY_MODULE, swxe.INSTALL_MODULE}
     # Columns: check, transfer, listing, verify, install, delete.
     cases = [
-        ("NETCONF and the CLI, as a C1111 with 17.15", netconf | cli,
+        ("NETCONF and the CLI, as a C1111 with 17.15", netconf | cli, False,
          ("netconf", "netconf", "netconf", "cli", "netconf", "netconf")),
-        ("NETCONF without the files and delete, and the CLI", no_files | cli,
+        ("NETCONF without the files and delete, and the CLI", no_files | cli, False,
          ("netconf", "netconf", "cli", "cli", "netconf", "cli")),
-        ("only the CLI, as a C1111 with 16.8.1", cli, ("cli", "cli", "cli", "cli", "cli", "cli")),
-        ("only NETCONF, without the CLI adapter", netconf, ("netconf", "netconf", "netconf", "", "netconf", "netconf")),
-        ("nothing", set(), ("", "", "", "", "", "")),
+        ("only the CLI, as a C1111 with 16.8.1", cli, False, ("cli", "cli", "cli", "cli", "cli", "cli")),
+        ("only NETCONF, without the CLI adapter", netconf, False,
+         ("netconf", "netconf", "netconf", "", "netconf", "netconf")),
+        ("NETCONF, the CLI and SCP", netconf | cli | scp_mod, False,
+         ("netconf", "scp", "netconf", "cli", "netconf", "netconf")),
+        ("only the CLI and SCP", cli | scp_mod, False, ("cli", "scp", "cli", "cli", "cli", "cli")),
+        ("only SCP", scp_mod, False, ("", "scp", "", "", "", "")),
+        ("nothing", set(), False, ("", "", "", "", "", "")),
+        ("a VRF: copy over the CLI", netconf | cli, True, ("netconf", "cli", "netconf", "cli", "netconf", "netconf")),
+        ("a VRF without the CLI: the copy RPC", no_xcopy, True,
+         ("netconf", "netconf", "netconf", "", "netconf", "netconf")),
+        ("a VRF without the copy RPC: copy over the CLI", no_files | cli, True,
+         ("netconf", "cli", "cli", "cli", "netconf", "cli")),
+        ("a VRF without the copy RPC and the CLI", no_files, True, ("netconf", "", "", "", "netconf", "")),
+        ("a VRF and SCP: the SCP adapter sends", netconf | cli | scp_mod, True,
+         ("netconf", "scp", "netconf", "cli", "netconf", "netconf")),
+        ("xcopy without its status, and the CLI: copy over the CLI", no_status | cli, False,
+         ("netconf", "cli", "netconf", "cli", "netconf", "netconf")),
+        ("xcopy without its status: the copy RPC", no_status, False,
+         ("netconf", "netconf", "netconf", "", "netconf", "netconf")),
+        ("xcopy without its status, the copy RPC and the CLI", no_status_no_rpc, False,
+         ("netconf", "", "", "", "netconf", "")),
     ]
-    for name, modules, want in cases:
-        p = swxe.upgrade_plan(modules)
+    for name, modules, vrf, want in cases:
+        p = swxe.upgrade_plan(modules, vrf)
         testing.assertEqual((p.check, p.transfer, p.listing, p.verify, p.install, p.delete), want, name)
+
+
+def _test_copy_error():
+    """The error line of the output of copy, as the copy RPC of a C8000V
+    with 17.18.2 quotes it."""
+    cases: list[(str, str, str)] = [
+        ("a missing file",
+         "inconsistent value: \nDestination filename [c-404.bin]? \nAccessing http://172.27.0.3:8080/missing.bin..." +
+         "\n%Error opening http://172.27.0.3:8080/missing.bin (HTTP error: Connection failure)",
+         "%Error opening http://172.27.0.3:8080/missing.bin (HTTP error: Connection failure)"),
+        ("a closed port",
+         "inconsistent value: \nDestination filename [c-port.bin]? \nAccessing http://172.27.0.3:9999/test1.bin..." +
+         "\n%Error opening http://172.27.0.3:9999/test1.bin (HTTP error: Connection timeout)",
+         "%Error opening http://172.27.0.3:9999/test1.bin (HTTP error: Connection timeout)"),
+        ("an scp file that the server does not have",
+         "inconsistent value: \nDestination filename [c-s-glob.bin]? \n" +
+         "%Error opening scp://*:*@172.27.0.4/srv/test1.bin (No such file)",
+         "%Error opening scp://*:*@172.27.0.4/srv/test1.bin (No such file)"),
+        ("constructed: a warning before the error",
+         "%Warning: There is a file already existing with this name\n%Error opening http://10.0.0.9/a.bin (HTTP error: Connection failure)",
+         "%Error opening http://10.0.0.9/a.bin (HTTP error: Connection failure)"),
+        ("no error line", "inconsistent value: \nsomething else", "inconsistent value: something else"),
+    ]
+    for what, message, want in cases:
+        testing.assertEqual(want, swxe.copy_error(message), what)
 
 
 def _files_root(partitions: list[(name: str, paths: list[str])]) -> ygdata.Node:
@@ -1613,6 +1839,24 @@ def _test_staged_file_reads_both_listings():
         testing.assertEqual(swxe.staged_file(root, image), want, name)
 
 
+def _test_scp_sent_reads_the_transfer_list():
+    two = scp_data.root()
+    two.transfer.create("bootflash:a.bin", size=u64(1000), sent=u64(250))
+    two.transfer.create("bootflash:b.bin", size=u64(2000), sent=u64(1500))
+    other = scp_data.root()
+    other.transfer.create("bootflash:b.bin", size=u64(2000), sent=u64(1500))
+    cases: list[(name: str, root: ?ygdata.Node, want: ?u64)] = [
+        (name="the put to the file, beside another", root=two.to_gdata(), want=u64(250)),
+        (name="only another put", root=other.to_gdata(), want=None),
+        (name="no put", root=scp_data.root().to_gdata(), want=None),
+    ]
+    for c in cases:
+        r = c.root
+        selected = ygdata.filter(r, swxe.scp_transfer_filter("bootflash:a.bin")) if r is not None else None
+        testing.assertEqual(c.want, swxe.scp_sent(selected, "bootflash:a.bin"), c.name)
+    testing.assertEqual(None, swxe.scp_sent(None, "bootflash:a.bin"), "no data")
+
+
 def _test_file_stamp():
     cli = xecli_data.root()
     fs = cli.file_systems.file_system.create("bootflash:")
@@ -1646,15 +1890,34 @@ def _test_check_still_holds():
 
 
 def _test_adapter_wait_left():
-    cases = [
-        ("nothing missing", {}, 0.0),
-        ("just lost", {"iosxe": 0.0}, 120.0),
-        ("lost a while ago", {"iosxe": 100.0}, 20.0),
-        ("lost before a whole wait", {"iosxe": 600.0}, 0.0),
-        ("the most recent loss counts", {"iosxe": 600.0, "iosxe-cli": 30.0}, 90.0),
+    cases: list[(name: str, down: dict[str, float], expected: set[str], want: float)] = [
+        (name="nothing missing", down={}, expected=set(), want=0.0),
+        (name="just lost", down={"iosxe": 0.0}, expected=set(), want=120.0),
+        (name="lost a while ago", down={"iosxe": 100.0}, expected=set(), want=20.0),
+        (name="lost before a whole wait", down={"iosxe": 600.0}, expected=set(), want=0.0),
+        (name="the most recent loss counts", down={"iosxe": 600.0, "iosxe-cli": 30.0}, expected=set(), want=90.0),
+        (name="expected back, just lost", down={"iosxe": 0.0}, expected={"iosxe"}, want=600.0),
+        (name="expected back, lost 3 minutes ago", down={"iosxe": 180.0}, expected={"iosxe"}, want=420.0),
+        (name="expected back, lost before its wait", down={"iosxe": 700.0}, expected={"iosxe"}, want=0.0),
+        (name="only the expected one waits longer", down={"iosxe": 180.0, "iosxe-cli": 180.0},
+         expected={"iosxe"}, want=420.0),
+        (name="another adapter is expected", down={"iosxe": 180.0}, expected={"iosxe-cli"}, want=0.0),
     ]
-    for name, down, want in cases:
-        testing.assertEqual(want, swxe.adapter_wait_left(down, 120.0), name)
+    for c in cases:
+        testing.assertEqual(c.want, swxe.adapter_wait_left(c.down, c.expected, 120.0, 600.0), c.name)
+
+
+def _test_commit_wait_left():
+    # Activated at 1000 s; the device goes back at 1000 + 30 * 60 = 2800 s.
+    cases: list[(name: str, left: float, activated_at: ?int, now: int, want: float)] = [
+        (name="no activate time", left=600.0, activated_at=None, now=5000, want=600.0),
+        (name="time enough", left=600.0, activated_at=1000, now=1300, want=600.0),
+        (name="cut to the room before the timer", left=600.0, activated_at=1000, now=2300, want=440.0),
+        (name="no time left", left=600.0, activated_at=1000, now=2790, want=-50.0),
+        (name="no wait", left=0.0, activated_at=1000, now=1300, want=0.0),
+    ]
+    for c in cases:
+        testing.assertEqual(c.want, swxe.commit_wait_left(c.left, c.activated_at, c.now), c.name)
 
 
 def _test_usable_checksum_prefers_sha512():
@@ -1679,13 +1942,14 @@ VERIFY_COMMAND = "verify /sha512 bootflash:" + IMAGE_FILE + " " + HASH
 CONFIG_CHANGE_COMMANDS = [clitest.RUNNING_CHANGE_COMMAND, clitest.STARTUP_CHANGE_COMMAND]
 
 
-def _dir(files: list[str], free: int=1458692096, modified: str="Jun 18 2019 18:22:26") -> str:
-    """dir bootflash: of a C1111, with these files, modified at modified,
-    and free bytes."""
+def _dir(files: list[str], free: int=1458692096, modified: str="Jun 18 2019 18:22:26",
+         size: int=427968764) -> str:
+    """dir bootflash: of a C1111, with these files of size bytes, modified
+    at modified, and free bytes."""
     lines = ["", "", "Directory of bootflash:/", ""]
     i = 15
     for f in files:
-        lines.append("   " + str(i) + "  -rw-        427968764  " + modified + " +00:00  " + f)
+        lines.append("   " + str(i) + "  -rw-        " + str(size) + "  " + modified + " +00:00  " + f)
         i += 1
     lines.extend(["", "2885718016 bytes total (" + str(free) + " bytes free)", ""])
     return "\r\n".join(lines)
@@ -1708,12 +1972,155 @@ IMAGE_UNSIGNED = IMAGE_SIGNED.replace("Computed Hash   SHA1 : A6C3", "Computed H
     .replace("Digital signature successfully verified in file bootflash:" + IMAGE_FILE, "")
 
 
+actor _ScpRecorder(error: ?str=None, permanent: bool=False, slow: bool=False, listed: bool=True):
+    """What the SCP adapter of a mock device does. It records each put, and
+    gives it error, a PermanentError when permanent and else a
+    TransientError, or puts the image on the bootflash of the mock and its
+    CliMock. When slow, the image is first there with 400 of its bytes for
+    0.3 s, while the transfer list has the put with 250 of them sent.
+    Without listed, a read of the transfer list fails."""
+    var calls: list[str] = []
+    var mock: ?swxemock.IosXeSoftwareMock = None
+    var cli: ?xecli.CliMock = None
+    var running: dict[str, (size: int, sent: int)] = {}
+
+    def set_device(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock) -> None:
+        mock = m
+        cli = c
+
+    def connect(dev: swdev.DeviceMgr) -> None:
+        dev.on_connect(scp.modules(), None, "scp")
+
+    def _written(file: str, size: int) -> None:
+        m = mock
+        c = cli
+        if m is not None:
+            m.place(file, size)
+        if c is not None:
+            c.set_reply("dir bootflash:", _dir(["packages.conf", file], size=size))
+
+    def _done(file: str, remote_file: str, size: int, cb: action(?ygdata.Node, ?Exception) -> None) -> None:
+        _written(file, size)
+        if remote_file in running:
+            del running[remote_file]
+        cb(scp_data.stratoweave_scp__put__output(size=u64(size)).to_gdata(), None)
+
+    def put(cb: action(?ygdata.Node, ?Exception) -> None, request: ygdata.Node) -> None:
+        try:
+            inp = scp.put_input(request)
+        except Exception as e:
+            cb(None, e)
+            return
+        calls.append(inp.local_file + " -> " + inp.remote_file)
+        e = error
+        if e is not None:
+            cb(None, PermanentError(e) if permanent else TransientError(e))
+            return
+        file = scp.remote_name(inp.remote_file)
+        size = swxemock.IMAGE_SIZE
+        if slow:
+            _written(file, 400)
+            running[inp.remote_file] = (size=size, sent=250)
+            after 0.3: _done(file, inp.remote_file, size, cb)
+        else:
+            _done(file, inp.remote_file, size, cb)
+
+    def get(cb: action(?ygdata.Node, ?Exception) -> None, filt: ?ygdata.FNode) -> None:
+        """Give cb the transfer list, selected by filt."""
+        if not listed:
+            cb(None, NotConnectedError("the SCP adapter is not connected"))
+            return
+        r = scp_data.root()
+        for remote_file, t in running.items():
+            r.transfer.create(remote_file, size=u64(t.size), sent=u64(t.sent))
+        try:
+            tree = ygdata.filter(r.to_gdata(), filt)
+        except Exception as e:
+            cb(None, e)
+        else:
+            cb(tree, None)
+
+    def get_calls() -> list[str]:
+        return calls
+
+
+class _FakeScpAdapter(DeviceAdapter):
+    """The SCP adapter of a mock device: it connects at once, and gives each
+    put to recorder."""
+    def __init__(self, dev: swdev.DeviceMgr, log_handler, env: ?Env, recorder: _ScpRecorder):
+        self._log_handler = log_handler
+        self._env = env
+        self._dev = dev
+        self._recorder = recorder
+
+    def supports_mocking(self) -> bool:
+        return True
+
+    def set_dmc(self, new_dmc: DeviceMetaConfig):
+        self._recorder.connect(self._dev)
+
+    def configure(self, done, new_diff, new_conf, running_conf):
+        done(None, None)
+
+    def get_capabilities(self) -> list[str]:
+        return []
+
+    def get_modules(self) -> dict[str, ModCap]:
+        return scp.modules()
+
+    def subscription_method(self) -> str:
+        return SUBSCRIPTION_POLL
+
+    def subscription_status(self) -> SubscriptionStatus:
+        return SubscriptionStatus(SUBSCRIPTION_POLL, emulated=True)
+
+    def fetch_config(self, done: action(?ygdata.Node, ?Exception) -> None):
+        done(ygdata.Container({}), None)
+
+    def get_config(self) -> ?ygdata.Node:
+        return ygdata.Container({})
+
+    def get(self, cb: action(?ygdata.Node, ?Exception) -> None, filt: ?ygdata.FNode=None):
+        self._recorder.get(cb, filt)
+
+    def rpc(self, cb: action(?ygdata.Node, ?Exception) -> None, gdata_rpc: ygdata.Node):
+        self._recorder.put(cb, gdata_rpc)
+
+    def rpc_xml(self, cb: action(?xml.Node, ?Exception) -> None, xml_rpc: xml.Node):
+        cb(None, ValueError("no XML RPCs"))
+
+    def declare_subscriptions(self, owner_id: str, cb: action(?ygdata.Node, ?Exception) -> None,
+                              want: set[ygdata.SubscriptionSpec], synced: ?action(str) -> None=None):
+        pass
+
+    def remove_subscriptions(self, owner_id: str):
+        pass
+
+
+def _fake_scp(recorder: _ScpRecorder) -> proc(swdev.DeviceMgr, DeviceSchema, DeviceMetaConfig, swdev.SchemaRegistry, logging.Handler, ?Env) -> DeviceAdapter:
+    """Return an adapter type whose adapters give their puts to recorder."""
+    proc def adapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, dmc: DeviceMetaConfig,
+                     registry: swdev.SchemaRegistry, log_handler: logging.Handler, env: ?Env) -> DeviceAdapter:
+        return _FakeScpAdapter(dev, log_handler, env, recorder)
+    return adapter
+
+
+## A copy of the image over the CLI.
+COPY_COMMAND = "copy " + IMAGE_URL + " bootflash:" + IMAGE_FILE
+COPY_QUESTION = "Destination filename [" + IMAGE_FILE + "]? "
+COPY_DONE = "\r\nAccessing " + IMAGE_URL + "...\r\nLoading " + IMAGE_URL + " !!\r\n1000 bytes copied in 0.128 secs (7812 bytes/sec)"
+
+
 def new_iosxe_cli_mock_device_mgr(t: testing.EnvT, name: str,
-                                  on_reconf: action(str) -> None, files: bool=True) -> swdev.DeviceMgr:
+                                  on_reconf: action(str) -> None, files: bool=True,
+                                  scp_recorder: ?_ScpRecorder=None, xcopy_events: bool=True) -> swdev.DeviceMgr:
     """A mock device with NETCONF and the IOS XE CLI adapter beside it.
-    Without files, its NETCONF has no Cisco-IOS-XE-platform-software-oper."""
-    models = list(swxe_yang.models) if files else [swxe_yang.xcopy_rpc, swxe_yang.install_rpc,
-                                                   swxe_yang.install_oper, swxe_yang.device_hardware_oper]
+    Without files, its NETCONF has no Cisco-IOS-XE-platform-software-oper.
+    Without xcopy_events, it has no Cisco-IOS-XE-xcopy-events. With
+    scp_recorder, the device has an SCP adapter that gives its puts to it."""
+    full = list(swxe_yang.models) if files else [swxe_yang.xcopy_rpc, swxe_yang.xcopy_events, swxe_yang.install_rpc,
+                                                 swxe_yang.install_oper, swxe_yang.device_hardware_oper]
+    models = [m for m in full if xcopy_events or m != swxe_yang.xcopy_events]
     schema = yang.compile(models)
     cli_schema = yang.compile(xecli_yang.models)
     dev_types = {
@@ -1722,10 +2129,16 @@ def new_iosxe_cli_mock_device_mgr(t: testing.EnvT, name: str,
         "iosxe-cli": swdev.DeviceType(name="iosxe-cli", adapter_type=clitest.live_adapter,
                                       src_dnode=cli_schema, oper_src_dnode=cli_schema),
     }
+    if scp_recorder is not None:
+        scp_schema = yang.compile(scp_yang.models)
+        dev_types["scp"] = swdev.DeviceType(name="scp", adapter_type=_fake_scp(scp_recorder),
+                                            src_dnode=scp_schema, oper_src_dnode=scp_schema)
     dev = swdev.DeviceMgr(dev_types, t.env, name, t.log_handler, on_reconf, swdev.SchemaRegistry())
     dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe")
     dmc.mock.enabled = True
     dmc.extra_adapter.create("iosxe-cli")
+    if scp_recorder is not None:
+        dmc.extra_adapter.create("scp")
     dev.set_dmc(dmc)
     return dev
 
@@ -1735,24 +2148,32 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
                   timeout: float=2.5, preadded: ?str=None, checksum: bool=True, image_output: str="",
                   running: str=OLD_RELEASE, committed: ?str=None, files: bool=True,
                   verify_delay: float=0.0, restamped: bool=False, upgrade_duration: float=0.0,
-                  sized: bool=False, xcopy_records: bool=True):
+                  sized: bool=False, xcopy_records: bool=True, xcopy_status: bool=True,
+                  xcopy_events: bool=True, xcopy_status_refused: bool=False,
+                  scp_recorder: ?_ScpRecorder=None, url_base: bool=True, image_path: bool=True,
+                  vrf: ?str=None):
     """Drive one mock device with a sha512 image checksum from software intent
     to a settled status. The CliMock answers dir bootflash: with dir_output,
-    and with a listing that has the image once the device took an xcopy, and
-    the verify of the image with verify_output. When dir_output lists the
+    and with a listing that has the image once the device took an xcopy or
+    a copy over the CLI, and the verify of the image with verify_output. When dir_output lists the
     image, the image is on bootflash from the start. preadded is a release
     that the device has added from the start. Without checksum, the intent
     has no checksum, and the CliMock answers the check of the image's
     signature with image_output. The device runs running, and keeps
     committed when it differs. When restamped, the image has another date
     after its first check, as when someone copies it again. upgrade_duration
-    is the mock's; when sized, the intent has the image size of the mock.
-    The progress that the prepare job showed is in progress_seen."""
+    is the mock's, as are xcopy_records and xcopy_status; when sized, the
+    intent has the image size of the mock. With scp_recorder, the device
+    has an SCP adapter that gives its puts to it. Without url_base, the
+    intent has no url-base, and without image_path no image-path. vrf is
+    the file-transfer VRF of the device. The
+    progress that the prepare job showed is in progress_seen."""
     var dev_ref: ?swdev.DeviceMgr = None
     var mock: ?swxemock.IosXeSoftwareMock = None
     var cli: ?xecli.CliMock = None
     var finished = False
     var progress_seen: list[u64] = []
+    var cli_copied = False
 
     def on_reconf(n: str) -> None:
         pass
@@ -1764,7 +2185,17 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         if finished or m is None or c is None or d is None:
             return
         if "xcopy" in m!.get_rpcs():
-            c!.set_reply("dir bootflash:", DIR_STAGED)
+            s = m!.get_staged()
+            f = s.file
+            if files:
+                c!.set_reply("dir bootflash:", DIR_STAGED)
+            elif f is not None:
+                # dir is the only listing: it shows the file as xcopy writes it.
+                c!.set_reply("dir bootflash:", _dir(["packages.conf", f], size=s.size))
+        if not cli_copied and COPY_COMMAND in c!.get_commands():
+            # A copy over the CLI writes the file that NETCONF installs.
+            cli_copied = True
+            m!.place(IMAGE_FILE, swxemock.IMAGE_SIZE)
         seen = d!.get_swmgr().get_job_progress("prepare")
         if seen is not None and (len(progress_seen) == 0 or progress_seen[-1] != seen!):
             progress_seen.append(seen!)
@@ -1779,7 +2210,8 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         d = dev_ref
         if d is not None:
             mods = d.get_modules().0
-            if "Cisco-IOS-XE-install-oper" not in mods or xecli_yang.MODULE not in mods:
+            if "Cisco-IOS-XE-install-oper" not in mods or xecli_yang.MODULE not in mods or \
+                    (scp_recorder is not None and scp_yang.MODULE not in mods):
                 after 0.01: start()
                 return
             _attach(d)
@@ -1803,19 +2235,26 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         m = swxemock.IosXeSoftwareMock(ms, t.log_handler, upgrade_duration=upgrade_duration,
                                        failure=swxemock.FAILURE_NONE, running=running,
                                        prestaged=prestaged, preadded=preadded, committed_release=committed,
-                                       xcopy_records=xcopy_records)
+                                       xcopy_records=xcopy_records, xcopy_status=xcopy_status,
+                                       xcopy_status_refused=xcopy_status_refused)
         mock = m
         cli = c
+        if scp_recorder is not None:
+            scp_recorder.set_device(m, c)
         m.attach()
         c.set_reply("dir bootflash:", dir_output)
         c.set_reply(clitest.RUNNING_CHANGE_COMMAND, clitest.CONFIG_CHANGE_SAVED)
         c.set_reply(clitest.STARTUP_CHANGE_COMMAND, clitest.CONFIG_CHANGE_SAVED)
         c.set_reply(VERIFY_COMMAND, verify_output)
         c.set_reply(VERIFY_IMAGE_COMMAND, image_output)
+        c.set_question(COPY_COMMAND, COPY_QUESTION, "", COPY_DONE)
+        c.set_delay(COPY_COMMAND, 0.1)
+        c.set_reply_on(COPY_COMMAND, "dir bootflash:", DIR_STAGED)
         c.set_delay(VERIFY_COMMAND, verify_delay)
         if restamped:
             c.set_reply_on(VERIFY_COMMAND, "dir bootflash:", DIR_STAGED_LATER)
-        software = Software("camp-1", NEW_REQUESTED, image_url=IMAGE_URL)
+        software = Software("camp-1", NEW_REQUESTED, image_path=IMAGE_PATH if image_path else None,
+                            url_base=URL_BASE if url_base else None)
         if sized:
             software.image_size = u64(swxemock.IMAGE_SIZE)
         if checksum:
@@ -1823,6 +2262,9 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe", software=software)
         dmc.mock.enabled = True
         dmc.extra_adapter.create("iosxe-cli")
+        if scp_recorder is not None:
+            dmc.extra_adapter.create("scp")
+        dmc.file_transfer.vrf = vrf
         d.set_dmc(dmc)
         after 0.02: poll()
 
@@ -1843,7 +2285,7 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
 
 
     def __startup__():
-        dev_ref = new_iosxe_cli_mock_device_mgr(t, name, on_reconf, files)
+        dev_ref = new_iosxe_cli_mock_device_mgr(t, name, on_reconf, files, scp_recorder, xcopy_events)
         after 0.01: start()
         after timeout: report_timeout()
 
@@ -1974,6 +2416,119 @@ actor _test_iosxe_missing_image_is_copied_and_verified(t: testing.EnvT):
 
 
 
+actor _test_iosxe_missing_image_is_sent_over_scp(t: testing.EnvT):
+    """A device with an SCP adapter gets the image of its intent sent from
+    the image folder, without a url-base and without xcopy, and the CLI
+    verifies it."""
+    recorder = _ScpRecorder()
+
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
+            testing.assertEqual(["install", "activate", "install-commit", "remove"], m.get_rpcs())
+            testing.assertEqual(["iosxe/" + IMAGE_FILE + " -> bootflash:" + IMAGE_FILE], recorder.get_calls(),
+                                "one put in prepare; install finds the image")
+            testing.assertTrue(VERIFY_COMMAND in c.get_commands(), "the image is verified")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-scp", DIR_EMPTY, VERIFY_EQUAL, settled, scp_recorder=recorder,
+                    url_base=False)
+
+
+
+actor _test_iosxe_scp_refusal_fails_prepare(t: testing.EnvT):
+    """A device that refuses the SCP transfer fails prepare at once, with
+    the error of the SCP adapter and what IOS XE needs, and no xcopy. The
+    SCP adapter gives a refusal as a PermanentError."""
+    error = "SCP to bootflash:" + IMAGE_FILE + " failed: unexpected SCP reply: Administratively disabled."
+    recorder = _ScpRecorder(error=error, permanent=True)
+
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("failed", status, d.get_swmgr().get_reason())
+            reason = d.get_swmgr().get_reason()
+            testing.assertTrue(reason is not None and error + " (the device needs ip scp server enable)" in reason, str(reason))
+            testing.assertEqual([], m.get_rpcs())
+            testing.assertEqual(1, len(recorder.get_calls()))
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-scp-refused", DIR_EMPTY, VERIFY_EQUAL, settled, scp_recorder=recorder)
+
+
+
+actor _test_iosxe_scp_progress(t: testing.EnvT):
+    """While the SCP adapter sends the image, the prepare job shows how far
+    it is. The adapter has sent 250 of the 1000 bytes, and bootflash has
+    400 of them. The progress comes from the transfer list of the adapter,
+    or from the size of the file on bootflash when the adapter does not
+    answer a read of the list."""
+    cases: list[(dev: str, listed: bool, want: u64, not_want: u64)] = [
+        (dev="d-scp-progress", listed=True, want=u64(25), not_want=u64(40)),
+        (dev="d-scp-progress-listing", listed=False, want=u64(40), not_want=u64(25)),
+    ]
+    var runs: dict[str, _StagingRun] = {}
+    var left = 2
+
+    def check(c: (dev: str, listed: bool, want: u64, not_want: u64)) -> action(swxemock.IosXeSoftwareMock, xecli.CliMock, swdev.DeviceMgr, str) -> None:
+        def settled(m: swxemock.IosXeSoftwareMock, cm: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+            try:
+                testing.assertEqual("succeeded", status, c.dev + ": " + str(d.get_swmgr().get_reason()))
+                r = runs.get(c.dev)
+                seen = r.get_progress_seen() if r is not None else []
+                testing.assertTrue(c.want in seen, "{c.dev}: progress {c.want} in {seen}")
+                testing.assertTrue(c.not_want not in seen, "{c.dev}: no progress {c.not_want} in {seen}")
+            except Exception as e:
+                t.failure(e)
+                return
+            left -= 1
+            if left == 0:
+                t.success()
+        return settled
+
+    def __startup__():
+        for c in cases:
+            runs[c.dev] = _StagingRun(t, c.dev, DIR_EMPTY, VERIFY_EQUAL, check(c),
+                                      scp_recorder=_ScpRecorder(slow=True, listed=c.listed),
+                                      sized=True, url_base=False, timeout=5.0)
+
+
+
+actor _test_iosxe_no_url_base_without_scp_fails_prepare(t: testing.EnvT):
+    """A device without an SCP adapter fetches its image: an intent without
+    url-base fails prepare, and so does one without image-path."""
+    var left = 2
+
+    def check(want: str) -> action(swxemock.IosXeSoftwareMock, xecli.CliMock, swdev.DeviceMgr, str) -> None:
+        def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+            try:
+                testing.assertEqual("failed", status, d.get_swmgr().get_reason())
+                reason = d.get_swmgr().get_reason()
+                testing.assertTrue(reason is not None and want in reason, str(reason))
+                testing.assertEqual([], m.get_rpcs())
+            except Exception as e:
+                t.failure(e)
+                return
+            left -= 1
+            if left == 0:
+                t.success()
+        return settled
+
+    def __startup__():
+        _StagingRun(t, "d-no-url-base", DIR_EMPTY, VERIFY_EQUAL,
+                    check("no url-base configured: without an SCP adapter, the device fetches its image"),
+                    url_base=False)
+        _StagingRun(t, "d-no-path", DIR_EMPTY, VERIFY_EQUAL,
+                    check("no image-path configured for release " + NEW_REQUESTED),
+                    image_path=False)
+
+
+
 actor _test_iosxe_slow_verify_runs_once(t: testing.EnvT):
     """A check that takes longer than the poll period runs once after the
     transfer: the polls of the transfer stop when it is done."""
@@ -1993,29 +2548,163 @@ actor _test_iosxe_slow_verify_runs_once(t: testing.EnvT):
 
 actor _test_iosxe_transfer_progress(t: testing.EnvT):
     """While xcopy writes the image, the prepare job shows how far it is,
-    from the size of the file on bootflash."""
-    var run: ?_StagingRun = None
+    from the size of the file on bootflash: in the listing over NETCONF, or
+    in dir bootflash: when NETCONF has no listing of the files."""
+    cases: list[(dev: str, files: bool)] = [
+        (dev="d-progress", files=True),
+        (dev="d-progress-dir", files=False),
+    ]
+    var runs: dict[str, _StagingRun] = {}
+    var left = 2
 
+    def check(c: (dev: str, files: bool)) -> action(swxemock.IosXeSoftwareMock, xecli.CliMock, swdev.DeviceMgr, str) -> None:
+        def settled(m: swxemock.IosXeSoftwareMock, cm: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+            try:
+                testing.assertEqual("succeeded", status, c.dev + ": " + str(d.get_swmgr().get_reason()))
+                r = runs.get(c.dev)
+                seen = r.get_progress_seen() if r is not None else []
+                testing.assertTrue(any([p > u64(0) and p < u64(100) for p in seen]),
+                                   "{c.dev}: a progress between 0 and 100: {seen}")
+            except Exception as e:
+                t.failure(e)
+                return
+            left -= 1
+            if left == 0:
+                t.success()
+        return settled
+
+    def __startup__():
+        # The xcopy of the mock takes about 2 s, near the default limit of 3 s.
+        t.timeout(10.0)
+        for c in cases:
+            runs[c.dev] = _StagingRun(t, c.dev, DIR_EMPTY, VERIFY_EQUAL, check(c), upgrade_duration=2.0,
+                                      sized=True, timeout=8.0, files=c.files)
+
+
+
+actor _test_iosxe_vrf_copies_the_image(t: testing.EnvT):
+    """A device that reaches the image through a VRF gets it with copy over
+    the CLI, not xcopy, and the run goes on as after xcopy."""
     def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
-            r = run
-            seen = r!.get_progress_seen() if r is not None else []
-            testing.assertTrue(any([p > u64(0) and p < u64(100) for p in seen]), "a progress between 0 and 100: {seen}")
+            testing.assertEqual(["install", "activate", "install-commit", "remove"], m.get_rpcs())
+            testing.assertTrue(COPY_COMMAND in c.get_commands(), "the image is copied over the CLI: {c.get_commands()}")
             t.success()
         except Exception as e:
             t.failure(e)
 
     def __startup__():
-        run = _StagingRun(t, "d-progress", DIR_EMPTY, VERIFY_EQUAL, settled, upgrade_duration=2.0, sized=True,
-                          timeout=8.0)
+        _StagingRun(t, "d-vrf-copy", DIR_EMPTY, VERIFY_EQUAL, settled, vrf="xfer")
 
 
 
-actor _test_iosxe_xcopy_without_records_ends_at_the_image_size(t: testing.EnvT):
+actor _test_iosxe_vrf_copy_rpc_without_the_cli(t: testing.EnvT):
+    """Without the CLI adapter, a device that reaches the image through a
+    VRF gets it with the copy RPC, and the run goes on as after xcopy."""
+    def settled(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
+            testing.assertEqual(["copy", "install", "activate", "install-commit", "remove"], m.get_rpcs())
+            inputs = m.get_inputs()
+            source = inputs.source
+            destination = inputs.destination
+            testing.assertTrue(source is not None and source == IMAGE_URL, "the copy fetches the image URL: {source}")
+            testing.assertTrue(destination is not None and destination == IMAGE_FILE,
+                               "the copy writes the image file on bootflash: {destination}")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _UpgradeRun(t, "d-vrf-copy-rpc", 0.0, swxemock.FAILURE_NONE, OLD_RELEASE,
+                    NEW_REQUESTED, IMAGE_PATH, settled, vrf="xfer")
+
+
+
+actor _test_iosxe_vrf_copy_failure_fails_prepare(t: testing.EnvT):
+    """Without the CLI adapter, a copy RPC through a VRF that fails fails
+    prepare with the error line of copy, without the credentials of the
+    URL."""
+    def settled(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("failed", status, "a failed copy is a failed run")
+            testing.assertEqual(["copy"], m.get_rpcs(), "nothing may be installed after a failed copy")
+            url = swxe.redact_url(IMAGE_URL)
+            testing.assertEqual("download failed: %Error opening " + url + " (HTTP error: Connection failure)",
+                                d.get_swmgr().get_reason(), "the reason is the error of copy")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _UpgradeRun(t, "d-vrf-copy-fails", 0.0, swxemock.FAILURE_DOWNLOAD, OLD_RELEASE,
+                    NEW_REQUESTED, IMAGE_PATH, settled, vrf="xfer")
+
+
+
+actor _test_iosxe_vrf_copy_of_an_empty_file_fails_prepare(t: testing.EnvT):
+    """A copy RPC over scp that cannot connect replies that it succeeded
+    and leaves an empty file. Prepare fails, also when the intent has no
+    checksum and no image size to check the file against."""
+    def settled(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("failed", status, "an empty image is a failed run")
+            testing.assertEqual(["copy"], m.get_rpcs(), "nothing may be installed from an empty file")
+            testing.assertEqual("download failed: copy left " + IMAGE_FILE + " empty", d.get_swmgr().get_reason())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _UpgradeRun(t, "d-vrf-copy-empty", 0.0, swxemock.FAILURE_NONE, OLD_RELEASE,
+                    NEW_REQUESTED, IMAGE_PATH, settled, vrf="xfer", copy_empty=True)
+
+
+
+actor _test_iosxe_refused_xcopy_status_fetches_with_copy(t: testing.EnvT):
+    """A device that has Cisco-IOS-XE-xcopy-events but refuses the
+    subscription to the status of an xcopy fetches its image with copy over
+    the CLI instead, and sends no xcopy."""
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
+            testing.assertEqual(["install", "activate", "install-commit", "remove"], m.get_rpcs(), "no xcopy")
+            testing.assertTrue(COPY_COMMAND in c.get_commands(), "copy over the CLI: {c.get_commands()}")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-xcopy-status-refused", DIR_EMPTY, VERIFY_EQUAL, settled, sized=True,
+                    xcopy_status_refused=True, timeout=6.0)
+
+
+
+actor _test_iosxe_xcopy_without_status_fetches_with_copy(t: testing.EnvT):
+    """A device that takes xcopy but sends no status of an xcopy, without
+    Cisco-IOS-XE-xcopy-events, fetches its image with copy over the CLI
+    instead: the size of the file on bootflash does not say that an xcopy
+    is done."""
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
+            testing.assertEqual(["install", "activate", "install-commit", "remove"], m.get_rpcs(), "no xcopy")
+            testing.assertTrue(COPY_COMMAND in c.get_commands(), "copy over the CLI: {c.get_commands()}")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-xcopy-no-status", DIR_EMPTY, VERIFY_EQUAL, settled, sized=True,
+                    xcopy_events=False, timeout=6.0)
+
+
+
+actor _test_iosxe_xcopy_status_ends_the_transfer(t: testing.EnvT):
     """A device that records no operation for an xcopy, as IOS XE 17.9.5a,
-    ends the transfer when the file on bootflash has the image size of the
-    intent."""
+    ends the transfer with the status of the xcopy, also when the intent
+    has no image size."""
     def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
@@ -2025,8 +2714,7 @@ actor _test_iosxe_xcopy_without_records_ends_at_the_image_size(t: testing.EnvT):
             t.failure(e)
 
     def __startup__():
-        _StagingRun(t, "d-no-xcopy-record", DIR_EMPTY, VERIFY_EQUAL, settled, sized=True, xcopy_records=False,
-                    timeout=6.0)
+        _StagingRun(t, "d-xcopy-status-ends", DIR_EMPTY, VERIFY_EQUAL, settled, xcopy_records=False)
 
 
 
@@ -2088,12 +2776,16 @@ actor _test_iosxe_checksum_mismatch_fails_in_prepare(t: testing.EnvT):
 # only, with --tag iosxe-software, the IOSXE_CLI_* settings of
 # adapters.test_iosxe_cli, and:
 #
-#   IOSXE_SOFTWARE_RELEASE    the release to upgrade to, e.g. 17.15.04c
-#   IOSXE_SOFTWARE_IMAGE_URL  where the device fetches the image from
+#   IOSXE_SOFTWARE_RELEASE     the release to upgrade to, e.g. 17.15.04c
+#   IOSXE_SOFTWARE_URL_BASE    where the device fetches images from, e.g.
+#                              http://192.0.2.10/images/
+#   IOSXE_SOFTWARE_IMAGE_PATH  the image's path under it, e.g.
+#                              c8000v-universalk9.17.15.04c.SPA.bin
 #   IOSXE_SOFTWARE_SHA512     the sha512 of the image, optional
 #   IOSXE_SOFTWARE_SIZE       the size of the image in bytes, optional; without
 #                             it the driver does not check the room on bootflash
 #   IOSXE_SOFTWARE_CLI_ONLY   1 to start without NETCONF, as on IOS XE 16.8
+#   IOSXE_SOFTWARE_VRF        the file-transfer VRF of the device, optional
 #   IOSXE_LOG_LEVEL           the log level of the device, e.g. trace for the
 #                             text that the CLI session receives
 #
@@ -2113,15 +2805,16 @@ proc def _test_live_software_upgrade(t: testing.EnvT):
     device. Report the status and the prepare job as they change."""
     log = logging.Logger(t.log_handler)
     release = clitest.live_setting(t, "IOSXE_SOFTWARE_RELEASE", "")
-    url = clitest.live_setting(t, "IOSXE_SOFTWARE_IMAGE_URL", "")
+    url_base = clitest.live_setting(t, "IOSXE_SOFTWARE_URL_BASE", "")
+    image_path = clitest.live_setting(t, "IOSXE_SOFTWARE_IMAGE_PATH", "")
     sha512 = clitest.live_setting(t, "IOSXE_SOFTWARE_SHA512", "")
     size = clitest.live_setting(t, "IOSXE_SOFTWARE_SIZE", "")
     cli_only = clitest.live_setting(t, "IOSXE_SOFTWARE_CLI_ONLY", "") == "1"
     last = ""
-    TestLiveSoftwareUpgradeActor(t=t, log=log, release=release, url=url, sha512=sha512, size=size, cli_only=cli_only, _initial_last=last)
+    TestLiveSoftwareUpgradeActor(t=t, log=log, release=release, url_base=url_base, image_path=image_path, sha512=sha512, size=size, cli_only=cli_only, _initial_last=last)
 
 
-actor TestLiveSoftwareUpgradeActor(t: testing.EnvT, log, release, url, sha512, size, cli_only, _initial_last):
+actor TestLiveSoftwareUpgradeActor(t: testing.EnvT, log, release, url_base, image_path, sha512, size, cli_only, _initial_last):
     var dev: ?swdev.DeviceMgr = None
     var dmc: ?DeviceMetaConfig = None
     var last = _initial_last
@@ -2188,8 +2881,8 @@ actor TestLiveSoftwareUpgradeActor(t: testing.EnvT, log, release, url, sha512, s
 
     def __startup__():
 
-        if release == "" or url == "":
-            finish(ValueError("set IOSXE_SOFTWARE_RELEASE and IOSXE_SOFTWARE_IMAGE_URL"))
+        if release == "" or url_base == "" or image_path == "":
+            finish(ValueError("set IOSXE_SOFTWARE_RELEASE, IOSXE_SOFTWARE_URL_BASE and IOSXE_SOFTWARE_IMAGE_PATH"))
         else:
             schema = yang.compile(swxe_yang.models)
             cli_schema = yang.compile(xecli_yang.models)
@@ -2200,13 +2893,16 @@ actor TestLiveSoftwareUpgradeActor(t: testing.EnvT, log, release, url, sha512, s
                                               src_dnode=cli_schema, oper_src_dnode=cli_schema),
             }
             d = swdev.DeviceMgr(types, t.env, "xe", t.log_handler, lambda name: None, swdev.SchemaRegistry())
-            software = Software("live", release, image_url=url, allow_staging=True)
+            software = Software("live", release, image_path=image_path, url_base=url_base, allow_staging=True)
             software.veto.create("live-test", reason="stage first")
             if sha512 != "":
                 software.image_checksum.create("sha512", sha512)
             if size != "":
                 software.image_size = u64(int(size))
             m = DeviceMetaConfig("xe", clitest.live_credentials(t), type="iosxe")
+            vrf = clitest.live_setting(t, "IOSXE_SOFTWARE_VRF", "")
+            if vrf != "":
+                m.file_transfer.vrf = vrf
             level = clitest.live_setting(t, "IOSXE_LOG_LEVEL", "")
             if level != "":
                 m.debug.log_level = level
@@ -2227,15 +2923,318 @@ actor TestLiveSoftwareUpgradeActor(t: testing.EnvT, log, release, url, sha512, s
 
 
 
+# The live transfer test stages a file on a real IOS XE device in each way
+# that the adapter transfers an image, under a veto, so that nothing is
+# installed. Run it on a lab device only, with --tag iosxe-transfer, the
+# IOSXE_CLI_* settings of adapters.test_iosxe_cli, IOSXE_NETCONF_PORT and:
+#
+#   IOSXE_TRANSFER_FILE      a local file, which the SCP case sends from its
+#                            folder; its name is the image-path of the
+#                            intent and the file on bootflash:
+#   IOSXE_TRANSFER_URL_BASE  the url-base under which the device fetches the
+#                            same file, e.g. from the image server of
+#                            fleetmgr/test/lab
+#   IOSXE_TRANSFER_CASES     the cases to run, comma separated, default all of
+#                            scp,xcopy,cli-copy,copy-rpc
+#   IOSXE_SOFTWARE_VRF       the file-transfer VRF of the copy cases, default
+#                            Mgmt-intf; it makes the adapter fetch with copy
+#
+# The SCP adapter logs in on IOSXE_CLI_PORT, so the device needs ip scp
+# server enable. The test deletes the file on bootflash before each case and
+# at the end. fleetmgr/test/lab has a recipe for its CEs: just transfer-test.
+
+## The release of the intent of the live transfer test. The device never
+## runs it, so prepare runs, and the veto keeps install from starting.
+LIVE_TRANSFER_RELEASE = "99.99.99"
+
+## Seconds between the polls of the adapter in the live transfer test. In
+## the lab, xcopy fetches 64 MiB in less than the 10 s of production, so
+## with that period prepare would show no progress before the end.
+LIVE_TRANSFER_POLL = 1.0
+
+
+proc def _live_transfer_adapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig, log_handler: logging.Handler,
+                                env: ?Env) -> swdev.SoftwareAdapter:
+    """The adapter that polls every LIVE_TRANSFER_POLL seconds, with the
+    other periods of production."""
+    return swxe.IosXeSoftwareAdapter(dev, dmc, log_handler, env, LIVE_TRANSFER_POLL,
+                                     swxe.RELOAD_POLL_PERIOD, swxe.ADAPTER_WAIT)
+
+# Each case: the extra adapters of the device, whether it has a transfer
+# VRF, the transfer that upgrade_plan must pick, and the progress that
+# prepare shows while the transfer runs: "partway", "none", or "any". An
+# xcopy shows any: IOS XE 17.18.2 lists its file at the full size seconds
+# before all of it is written, so a poll may see only that.
+_LIVE_TRANSFERS: list[(name: str, scp: bool, cli: bool, vrf: bool, transfer: str, progress: str)] = [
+    (name="scp", scp=True, cli=True, vrf=False, transfer="scp", progress="partway"),
+    (name="xcopy", scp=False, cli=True, vrf=False, transfer="netconf", progress="any"),
+    (name="cli-copy", scp=False, cli=True, vrf=True, transfer="cli", progress="partway"),
+    (name="copy-rpc", scp=False, cli=False, vrf=True, transfer="netconf", progress="none"),
+]
+
+
+def _hex(data: bytes) -> str:
+    """data in lowercase hexadecimal digits."""
+    digits = "0123456789abcdef"
+    out: list[str] = []
+    for i in range(len(data)):
+        b = data[i]
+        out.append(digits[b // 16] + digits[b % 16])
+    return "".join(out)
+
+
+def _test_hex():
+    cases: list[(data: bytes, want: str)] = [
+        (data=b"", want=""),
+        (data=b"\x00\x0f\x10\xff", want="000f10ff"),
+        (data=md5.hash(b"abc"), want="900150983cd24fb0d6963f7d28e17f72"),
+    ]
+    for c in cases:
+        testing.assertEqual(c.want, _hex(c.data), repr(c.data))
+
+
+def _progress_problem(seen: list[u64], want: str) -> ?str:
+    """What is wrong with the progress that a prepare job showed while its
+    transfer ran, or None. want is "partway": a value between 0 and 100;
+    "none": no value; "any": anything."""
+    partway = any([p > u64(0) and p < u64(100) for p in seen])
+    if want == "partway" and not partway:
+        return "no progress between 0 and 100: {seen}"
+    if want == "none" and len(seen) > 0:
+        return "progress {seen}, want none"
+    return None
+
+
+def _test_progress_problem():
+    cases: list[(seen: list[u64], want_progress: str, want: str)] = [
+        (seen=[u64(0), u64(40), u64(100)], want_progress="partway", want="-"),
+        (seen=[u64(0), u64(100)], want_progress="partway", want="no progress between 0 and 100: [0, 100]"),
+        (seen=[], want_progress="partway", want="no progress between 0 and 100: []"),
+        (seen=[], want_progress="none", want="-"),
+        (seen=[u64(100)], want_progress="none", want="progress [100], want none"),
+        (seen=[u64(100)], want_progress="any", want="-"),
+        (seen=[], want_progress="any", want="-"),
+    ]
+    for c in cases:
+        p = _progress_problem(c.seen, c.want_progress)
+        testing.assertEqual(c.want, p if p is not None else "-", "{c.seen} {c.want_progress}")
+
+
+proc def _test_live_transfers(t: testing.EnvT):
+    t.require("iosxe-transfer")
+    t.timeout(3600.0)
+    """Stage a file in each way that the adapter transfers an image, and
+    check the progress that prepare showed and the file on bootflash."""
+    names = clitest.live_setting(t, "IOSXE_TRANSFER_CASES", "scp,xcopy,cli-copy,copy-rpc").split(",")
+    LiveTransfers(t, clitest.live_setting(t, "IOSXE_TRANSFER_FILE", ""),
+                  clitest.live_setting(t, "IOSXE_TRANSFER_URL_BASE", ""),
+                  [c for c in _LIVE_TRANSFERS if c.name in names])
+
+
+actor LiveTransfers(t: testing.EnvT, path: str, url_base: str,
+                    cases: list[(name: str, scp: bool, cli: bool, vrf: bool, transfer: str, progress: str)]):
+    """Run each case on one DeviceMgr: give the device the extra adapters
+    and the VRF of the case, wait for their modules, delete the file on
+    bootflash, then set an intent with the next prepare attempt and watch
+    the prepare job until it ends."""
+    log = logging.Logger(t.log_handler)
+    var dev: ?swdev.DeviceMgr = None
+    var file_name = ""
+    var digest = ""
+    var size = 0
+    var index = 0
+    var software: ?Software = None
+    var seen: list[u64] = []
+    var running = False
+    var polls = 0
+    var finished = False
+
+    def finish(err: ?Exception):
+        if not finished:
+            finished = True
+            if err is not None:
+                t.failure(err)
+            else:
+                t.success()
+
+    def _case_name() -> str:
+        return cases[index].name if index < len(cases) else "end"
+
+    def _dmc() -> DeviceMetaConfig:
+        """The device of the case, with the software intent so far."""
+        c = cases[index]
+        m = DeviceMetaConfig("xe", clitest.live_credentials(t), type="iosxe")
+        m.address.create("primary", clitest.live_setting(t, "IOSXE_CLI_ADDRESS", "127.0.0.1"),
+                         port=u64(int(clitest.live_setting(t, "IOSXE_NETCONF_PORT", "830"))))
+        port = u64(int(clitest.live_setting(t, "IOSXE_CLI_PORT", "22")))
+        ssh = clitest.live_ssh(t)
+        extras = (["iosxe-cli"] if c.cli else []) + (["scp"] if c.scp else [])
+        for e in extras:
+            extra = m.extra_adapter.create(e, port=port)
+            extra.ssh = ExtraSsh(key_exchange=list(ssh.key_exchange), host_key_algorithm=list(ssh.host_key_algorithm),
+                                 public_key_algorithm=list(ssh.public_key_algorithm))
+        if c.vrf:
+            m.file_transfer.vrf = clitest.live_setting(t, "IOSXE_SOFTWARE_VRF", "Mgmt-intf")
+        level = clitest.live_setting(t, "IOSXE_LOG_LEVEL", "")
+        if level != "":
+            m.debug.log_level = level
+        sw = software
+        if sw is not None:
+            m.software = Software.from_gdata(sw.to_gdata())
+        return m
+
+    def _delete(cont: action() -> None):
+        """Delete the file on bootflash; a file that is not there is fine."""
+        def deleted(out: ?ixrpc.Cisco_IOS_XE_rpc__delete__output, err: ?Exception):
+            if err is not None:
+                log.info("live transfer: delete", {"error": swdev.error_text(err)})
+            cont()
+        d = dev
+        if d is not None:
+            ixrpc.rpc_root(swdev.DeviceTreeProvider(d)).delete(deleted, ixrpc.Cisco_IOS_XE_rpc__delete__input("bootflash:" + file_name))
+
+    def _start_case():
+        if finished:
+            return
+        if index == len(cases):
+            _delete(_done)
+            return
+        d = dev
+        if d is not None:
+            d.set_dmc(_dmc())
+            after 1.0: _adapters_up(600)
+
+    def _done():
+        finish(None)
+
+    def _adapters_up(tries: int):
+        """Wait until the device has the modules of the case and no others
+        that would change the transfer."""
+        d = dev
+        if finished or d is None:
+            return
+        c = cases[index]
+        # As the driver plans: from the adapters that are connected now.
+        mods = set(d!.get_connected_modules().keys())
+        wanted = [swxe.INSTALL_MODULE, swxe.CISCO_RPC_MODULE] + ([xecli_yang.MODULE] if c.cli else []) + \
+                 ([scp_yang.MODULE] if c.scp else []) + \
+                 ([swxe.XCOPY_MODULE, swxe.XCOPY_EVENTS_MODULE] if c.name == "xcopy" else [])
+        unwanted = ([] if c.cli else [xecli_yang.MODULE]) + ([] if c.scp else [scp_yang.MODULE])
+        missing = [w for w in wanted if w not in mods]
+        extra = [u for u in unwanted if u in mods]
+        if len(missing) == 0 and len(extra) == 0:
+            how = swxe.upgrade_plan(mods, c.vrf).transfer
+            if how != c.transfer:
+                finish(ValueError("{c.name}: the plan transfers with {how}, not {c.transfer}"))
+                return
+            _delete(_set_intent)
+        elif tries == 0:
+            finish(ValueError("{c.name}: the device has no {missing}, or still has {extra}"))
+        else:
+            after 1.0: _adapters_up(tries - 1)
+
+    def _set_intent():
+        c = cases[index]
+        sw = Software("live", LIVE_TRANSFER_RELEASE, image_path=file_name, url_base=None if c.scp else url_base,
+                      allow_staging=True)
+        sw.veto.create("live-test", reason="stage only")
+        sw.image_checksum.create("md5", digest)
+        sw.image_size = u64(size)
+        sw.prepare_attempt = u64(index + 1)
+        software = sw
+        seen = []
+        running = False
+        polls = 0
+        log.info("live transfer: case", {"case": c.name, "file": file_name, "size": size})
+        d = dev
+        if d is not None:
+            d.set_dmc(_dmc())
+            after 0.2: _poll()
+
+    def _poll():
+        """Watch the prepare job until it ends, and keep its progress."""
+        d = dev
+        if finished or d is None:
+            return
+        c = cases[index]
+        polls += 1
+        job = d!.get_swmgr().get_job_state("prepare")
+        p = d!.get_swmgr().get_job_progress("prepare")
+        if job == "running":
+            running = True
+        if running and p is not None and (len(seen) == 0 or seen[-1] != p!):
+            seen.append(p!)
+        if running and job == "done":
+            _check_file()
+        elif running and job == "failed":
+            finish(ValueError("{c.name}: prepare failed: {d!.get_swmgr().get_job_message("prepare")}"))
+        elif polls > 6000:
+            finish(ValueError("{c.name}: prepare did not end in 20 minutes: {job}"))
+        else:
+            after 0.2: _poll()
+
+    def _check_file():
+        """Check the progress, and the size of the file on bootflash."""
+        c = cases[index]
+        problem = _progress_problem(seen, c.progress)
+        if problem is not None:
+            finish(ValueError("{c.name}: {problem}; a transfer that ends within a poll of {LIVE_TRANSFER_POLL} s shows none, so try a bigger file"))
+            return
+        def listed(root: ?ygdata.Node, err: ?Exception):
+            if err is not None:
+                finish(err)
+                return
+            n = swxe.staged_size(root, file_name)
+            if n is None or n! != u64(size):
+                finish(ValueError("{c.name}: {file_name} on bootflash has {n} bytes, not {size}"))
+                return
+            print("{c.name}: staged {size} bytes, progress {seen}")
+            index += 1
+            _start_case()
+        d = dev
+        if d is not None:
+            d.get(listed, swxe.bootflash_filter("netconf"))
+
+    def __startup__():
+        if path == "" or url_base == "":
+            finish(ValueError("set IOSXE_TRANSFER_FILE and IOSXE_TRANSFER_URL_BASE"))
+            return
+        if len(cases) == 0:
+            finish(ValueError("IOSXE_TRANSFER_CASES names no case"))
+            return
+        fc = file.FileCap(t.env.cap)
+        reader = file.ReadFile(file.ReadFileCap(fc), path)
+        data = await async reader.read()
+        await async reader.close()
+        digest = _hex(md5.hash(data))
+        size = len(data)
+        slash = path.rfind("/")
+        folder = path[:slash] if slash > 0 else "."
+        file_name = path[slash + 1:]
+        schema = yang.compile(swxe_yang.models)
+        cli_schema = yang.compile(xecli_yang.models)
+        scp_schema = yang.compile(scp_yang.models)
+        types = {
+            "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
+                                      oper_src_dnode=schema, software_adapter_type=_live_transfer_adapter),
+            "iosxe-cli": swdev.DeviceType(name="iosxe-cli", adapter_type=clitest.live_adapter,
+                                          src_dnode=cli_schema, oper_src_dnode=cli_schema),
+            "scp": swdev.DeviceType(name="scp", adapter_type=scp.ScpAdapter, src_dnode=scp_schema,
+                                    oper_src_dnode=scp_schema),
+        }
+        dev = swdev.DeviceMgr(types, t.env, "xe", t.log_handler, lambda name: None, swdev.SchemaRegistry(),
+                              images=swimg.ImageReader(fc, folder))
+        log.info("live transfer: file", {"path": path, "size": size, "md5": digest})
+        _start_case()
+
+
+
 #############################################################################
 # Over the CLI only, as IOS XE 16.8 on a C1111, where NETCONF does not start
 #############################################################################
 
 ## The old image that a device in bundle mode boots.
 BUNDLE_IMAGE = "bootflash:c8000v-universalk9.17.18.02.SPA.bin"
-COPY_COMMAND = "copy " + IMAGE_URL + " bootflash:" + IMAGE_FILE
-COPY_QUESTION = "Destination filename [" + IMAGE_FILE + "]? "
-COPY_DONE = "\r\nAccessing " + IMAGE_URL + "...\r\nLoading " + IMAGE_URL + " !!\r\n1000 bytes copied in 0.128 secs (7812 bytes/sec)"
 ADD_COMMAND = "install add file bootflash:" + IMAGE_FILE
 ACTIVATE_COMMAND = "install activate auto-abort-timer 30 prompt-level none"
 ONE_SHOT_COMMAND = "install add file bootflash:" + IMAGE_FILE + " activate commit prompt-level none"
@@ -2411,7 +3410,7 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         c.set_reply(clitest.STARTUP_CHANGE_COMMAND, clitest.CONFIG_CHANGE_SAVED)
         for command in [ADD_COMMAND, ACTIVATE_COMMAND, ONE_SHOT_COMMAND, "install commit", "install remove inactive"]:
             c.set_delay(command, 0.1)
-        software = Software("camp-1", NEW_REQUESTED, image_url=IMAGE_URL)
+        software = Software("camp-1", NEW_REQUESTED, image_path=IMAGE_PATH, url_base=URL_BASE)
         software.image_checksum.create("sha512", HASH)
         if short or staged_short:
             software.image_size = u64(600000000)
@@ -2698,6 +3697,84 @@ def _test_transfer_failure():
     testing.assertEqual(swxe.transfer_failure(cause, u64(1), None), cause, "size unknown")
 
 
+def _test_xcopy_takes_timeout():
+    cases: list[(str, ?str, bool)] = [
+        ("the first revision, IOS XE 17.5 to 17.7", "2021-03-01", False),
+        ("IOS XE 17.8", "2022-03-01", True),
+        ("IOS XE 17.9", "2022-07-01", True),
+        ("IOS XE 17.18", "2025-07-01", True),
+        ("no revision", None, False),
+    ]
+    for what, revision, want in cases:
+        testing.assertEqual(want, swxe.xcopy_takes_timeout(revision), what)
+
+
+def _test_xcopy_input_has_the_timeout_when_given():
+    with_timeout = swxe.xcopy_input("u1", IMAGE_URL, IMAGE_FILE, u64(swxe.XCOPY_TIMEOUT))
+    testing.assertEqual("29", str(with_timeout.timeout), "the timeout in minutes")
+    without = swxe.xcopy_input("u1", IMAGE_URL, IMAGE_FILE)
+    testing.assertTrue(without.timeout is None, "no timeout for a device that does not take one")
+
+
+def _test_xcopy_failure():
+    cases: list[(str, str, str, str, str)] = [
+        ("the download error, then the error string",
+         "xcopy-utility-failed", "Curl error - 7", "derr-no-con", "derr-no-con: Curl error - 7"),
+        ("before IOS XE 17.18: the error code, then the error string",
+         "xcopy-utility-failed", "Curl error - 22", "", "xcopy-utility-failed: Curl error - 22"),
+        ("derr-ok says nothing", "xcopy-timeout-error", "", "derr-ok", "xcopy-timeout-error"),
+        ("an error string alone", "", "Curl error - 28", "", "Curl error - 28"),
+        ("nothing", "", "", "", "xcopy-failed"),
+    ]
+    for what, errcode, errstr, download_error, want in cases:
+        testing.assertEqual(want, swxe.xcopy_failure(errcode, errstr, download_error), what)
+
+
+## xcopy-status notifications from a C8000V with 17.18.2: of a file that
+## the http server does not have, of a server without a route to it, of a
+## wrong scp password, of a copy that succeeded and of one that runs.
+XCOPY_STATUS_MISSING = """<xcopy-status xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-xcopy-events">
+  <uuid>f-404</uuid><status>xcopy-failed</status><percentage>0</percentage><download-speed>0</download-speed>
+  <expected-duration>0</expected-duration><time-left>0</time-left><time-spent>0</time-spent><filesize>0</filesize>
+  <downloaded-size>0</downloaded-size><start-time>2026-11-26T10:20:19+00:00</start-time>
+  <event-time>2026-11-26T10:20:21+00:00</event-time><errcode>xcopy-utility-failed</errcode>
+  <errstr>Curl error - 22</errstr><dwnld-err>derr-http-returned-error</dwnld-err>
+</xcopy-status>"""
+XCOPY_STATUS_NO_ROUTE = XCOPY_STATUS_MISSING.replace("f-404", "f-noroute").replace("Curl error - 22", "Curl error - 28") \
+    .replace("derr-http-returned-error", "derr-oper-tout")
+XCOPY_STATUS_SCP_PASSWORD = XCOPY_STATUS_MISSING.replace("f-404", "s-badpw").replace("<percentage>0", "<percentage>232") \
+    .replace("Curl error - 22", "Curl error - 67").replace("derr-http-returned-error", "derr-login-denied")
+XCOPY_STATUS_SUCCESS = XCOPY_STATUS_MISSING.replace("f-404", "ok-2").replace("xcopy-failed", "xcopy-success") \
+    .replace("xcopy-utility-failed", "xcopy-no-error").replace("<errstr>Curl error - 22</errstr>", "<errstr/>") \
+    .replace("derr-http-returned-error", "derr-ok")
+XCOPY_STATUS_RUNNING = XCOPY_STATUS_SUCCESS.replace("xcopy-success", "xcopy-inprogress")
+
+
+def _test_xcopy_status_reads_the_notification():
+    """The uuid, the status, and the reason of a failure come out of an
+    xcopy-status as the device sends it, decoded as the adapter decodes
+    it. The other leaves do not matter."""
+    schema = yang.compile(swxe_yang.models)
+    cases: list[(str, str, str)] = [
+        ("a missing file", XCOPY_STATUS_MISSING,
+         "f-404 xcopy-failed derr-http-returned-error: Curl error - 22"),
+        ("no route to the server", XCOPY_STATUS_NO_ROUTE, "f-noroute xcopy-failed derr-oper-tout: Curl error - 28"),
+        ("a wrong scp password", XCOPY_STATUS_SCP_PASSWORD,
+         "s-badpw xcopy-failed derr-login-denied: Curl error - 67"),
+        ("before IOS XE 17.18, without the download error",
+         XCOPY_STATUS_MISSING.replace("<dwnld-err>derr-http-returned-error</dwnld-err>", ""),
+         "f-404 xcopy-failed xcopy-utility-failed: Curl error - 22"),
+        ("a copy that succeeded", XCOPY_STATUS_SUCCESS, "ok-2 xcopy-success "),
+        ("a copy that runs", XCOPY_STATUS_RUNNING, "ok-2 xcopy-inprogress "),
+        ("no uuid", XCOPY_STATUS_MISSING.replace("<uuid>f-404</uuid>", ""), "none"),
+    ]
+    for what, text, want in cases:
+        payload = yxml.from_xml(schema, xml.decode(text), loose=True,
+                                root_path=["Cisco-IOS-XE-xcopy-events:xcopy-status"])
+        got = swxe.xcopy_status(payload)
+        testing.assertEqual(want, "{got.uuid} {got.status} {got.reason}" if got is not None else "none", what)
+
+
 actor _test_iosxe_bundle_mode_without_the_cli_fails(t: testing.EnvT):
     """A device that says over NETCONF that it booted in bundle mode would
     refuse the add. Without the CLI adapter there is no way to convert it,
@@ -2714,7 +3791,7 @@ actor _test_iosxe_bundle_mode_without_the_cli_fails(t: testing.EnvT):
 
     def __startup__():
         _UpgradeRun(t, "d-bundle-netconf", 0.0, swxemock.FAILURE_NONE, OLD_RELEASE,
-                    NEW_REQUESTED, IMAGE_URL, settled, bundle=True)
+                    NEW_REQUESTED, IMAGE_PATH, settled, bundle=True)
 
 
 

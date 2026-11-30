@@ -8,7 +8,7 @@
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import WeekCalendar from '#lib/maintenance/WeekCalendar.svelte';
   import { SCHEDULE_COLOR_OTHER, scheduleColors } from '#lib/maintenance/palette.ts';
-  import { scheduleRulesText, scheduleUsage } from '#lib/maintenance/schedule-form.ts';
+  import { freezeDaysText, freezeText, scheduleRulesText, scheduleUsage } from '#lib/maintenance/schedule-form.ts';
   import { formatUtcOffset } from '#lib/core/time.ts';
   import type { PageProps } from './$types';
 
@@ -19,6 +19,7 @@
   onLoaded(() => data.schedules, (value) => (list = value));
   onLoaded(() => data.usage, (value) => (usage = value));
   let schedules = $derived(list?.schedules ?? []);
+  let sharedFreezes = $derived(schedules[0]?.sharedFreezes ?? []);
   // A failed read of the usage leaves its columns out rather than show
   // every schedule unused.
   let usageShown = $derived(!usage?.loadError);
@@ -64,6 +65,7 @@
     <h1>Maintenance schedules</h1>
   </div>
   <div class="page-actions">
+    <a class="btn btn-secondary" href="/schedules/freezes">Freeze dates</a>
     <a class="btn btn-primary" href="/schedules/new">New schedule</a>
   </div>
 </div>
@@ -89,6 +91,12 @@
     {:else}
       <WeekCalendar {schedules} {now} {colors} hrefFor={href} />
     {/if}
+    {#if sharedFreezes.length > 0}
+      <p class="shared">
+        Frozen for all schedules: {sharedFreezes.map(freezeText).join(' · ')}.
+        <a href="/schedules/freezes">Edit</a>
+      </p>
+    {/if}
   </section>
 
   {#if schedules.length > 0}
@@ -101,7 +109,7 @@
           <thead>
             <tr>
               <th>Schedule</th>
-              <th>UTC offset</th>
+              <th>Time zone</th>
               <th>Windows</th>
               {#if usageShown}
                 <th class="right">Bound devices</th>
@@ -119,7 +127,12 @@
                   </a>
                 </td>
                 <td class="mono">UTC{formatUtcOffset(row.schedule.utcOffset)}</td>
-                <td class="mono rules">{scheduleRulesText(row.schedule)}</td>
+                <td class="rules">
+                  {scheduleRulesText(row.schedule, false)}
+                  {#each row.schedule.freezes as f (f.id)}
+                    <span class="frozen">Frozen {freezeDaysText(f)}{f.description ? ` (${f.description})` : ''}</span>
+                  {/each}
+                </td>
                 {#if usageShown}
                   <td class="tn right">
                     {#if row.usage === null}
@@ -203,6 +216,17 @@
   .rules {
     color: var(--sw-text-secondary);
     font-size: var(--sw-text-xs);
+  }
+
+  .frozen {
+    display: block;
+    color: var(--sw-text-muted);
+  }
+
+  .shared {
+    margin: 12px 0 0;
+    font-size: var(--sw-text-xs);
+    color: var(--sw-text-muted);
   }
 
   .dim {

@@ -29,15 +29,21 @@ There is no range expansion. A flotilla assigned 500 devices receives 500
 complete `/device` entries, including addresses, credentials, SSH options, policy,
 mock and debug settings, feature flags, and software intent.
 
-## Build and regenerate
+## Build
 
-    just gen
     just build
 
-Set `ACTON=/path/to/acton` when the compiler is not on `PATH`. Regeneration
-produces both generated system-spec packages from `spec/`; the build produces
-both binaries. `just build` builds them with `--release`, optimized for
-execution speed and without debug symbols.
+Set `ACTON=/path/to/acton` when the compiler is not on `PATH`. The build
+produces both binaries. `just build` builds them with `--release`, optimized
+for execution speed and without debug symbols.
+
+The modules of both system specifications, such as `fleetmgr.sysspec` and
+`flotilla.layers.y_0`, are derived modules. The entry in `derived_modules`
+of `Build.act` names them, with the function `spec.derive_modules` of
+`src/spec.act` and the YANG files below `spec/yang/` as its input files. A
+build runs the function when a YANG file is changed, added or removed, and
+writes the source of the modules below `out/derived/src/`. The modules have
+no file under `src/` and are not committed.
 
 ## Ten-flotilla subprocess demo
 
@@ -503,11 +509,11 @@ the most at once, its notification period and its failure budget. The new
 campaign page counts, for each model, the devices that already run the
 picked image or a newer release, and leaves out the ones that run it. The
 devices pages show whether each device can be reached. The top serves the
-UI itself: the static build is embedded
-in the `fleetmgr` binary as `src/fleetmgr/webui_assets.act`, so with
+UI itself: the static build in `webui/build` is committed and embedded
+in the `fleetmgr` binary (`derived_modules` in `Build.act`), so with
 `just demo` running the UI is at http://127.0.0.1:18200/. After a UI change,
-`just gen-webui` rebuilds the UI and regenerates that module (needs Node),
-then `just build` picks it up. For UI work,
+`just gen-webui` rebuilds `webui/build` (needs Node), then `just build`
+picks it up. For UI work,
 
     just webui
 
@@ -544,8 +550,9 @@ device list entry links its name to the referenced `/fleet/device` entry,
 routing each member to its flotilla before merging all software intent into the
 same device entry that the inventory transform writes. Each member names its
 `image` from `/images`: the device's target release is the image's
-`version`, and its image URL is the list's `url-base` followed by the image
-name. A member whose image is not in the list, or has no version, gets only
+`version`, its `image-path` is the image's `file`, and its `url-base` is the
+list's `url-base`. The device fetches `url-base` followed by `image-path`. A
+member whose image is not in the list, or has no version, gets only
 the campaign's name, its attempt and the veto, with no target release, and the
 campaign's plan alarms say so.
 
@@ -558,6 +565,13 @@ uploads the image files into the top's image folder,
 `--software.image-dir`, and adds their entries. Like `/schedules`, the
 container is a transform that produces no configuration, so campaigns link
 the whole list.
+
+A fleet device with an `extra-adapter` of type `scp` gets its image sent
+instead: its flotilla copies the image's file from the image folder to the
+device over SCP, on port 22 unless the entry sets `port`, and the device
+needs no `url-base`. The top gives each flotilla the image folder of its
+command line. The campaign alarms on a missing `url-base` only for the
+members that fetch their image.
 
 The RFS transform renders that entry directly into the flotilla's standard
 `/device` schema. Its actor keeps one on-change subscription on the flotilla

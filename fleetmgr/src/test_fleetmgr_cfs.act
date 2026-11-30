@@ -257,7 +257,7 @@ actor _test_campaign_transform(t: testing.AsyncT):
             digest = checksum.digest
         if dev.software.target_release != "17.18.03a" or \
            dev.software.upgrade_campaign != "xe-upgrade" or \
-           dev.software.image_url != URL_BASE + IMAGE or \
+           dev.software.image_path != IMAGE or dev.software.url_base != URL_BASE or \
            digest != IMAGE_MD5 or len(dev.software.image_checksum) != 1 or \
            dev.software.image_size != u64(IMAGE_SIZE):
             t.failure(ValueError("campaign was not routed to the device's flotilla: md5 {digest}, size {dev.software.image_size}"))
@@ -926,7 +926,7 @@ def _paced_campaign(names: list[str]) -> InputCampaign:
 def _with_nightly(linked: y_0.root) -> y_0.root:
     """A ten minute nightly window at launch, the schedule the paced
     campaign defaults to."""
-    linked.schedules.schedule.create("nightly").window.create(u64(0), duration=u64(600))
+    linked.schedules.schedule.create("nightly").window.create(u64(1), at=u64(0), duration=u64(600))
     return linked
 
 
@@ -1029,7 +1029,8 @@ def _test_campaign_member_images():
     out = y_1.root.from_gdata(o)
     for name in ["cpe-2", "cpe-3"]:
         dev = out.rfs.get(cfs.flotilla_of(name))!.device.get(name)!
-        testing.assertEqual(dev.software.image_url, None, name)
+        testing.assertEqual(dev.software.image_path, None, name)
+        testing.assertEqual(dev.software.url_base, None, name)
     testing.assertEqual(cfs.member_targets(campaign, inventory), {"cpe-1": "17.18.03a"})
     testing.assertEqual(cfs.image_alarms(campaign, inventory, set()), [
         "image gone.bin is not in the image list (1 device)",
@@ -1039,27 +1040,32 @@ def _test_campaign_member_images():
                         ["image no-version.bin has no version (1 device)"], "cpe-2 freed")
 
 
-def _test_campaign_image_file():
-    """A member's URL is url-base followed by its image's file, a path in
-    the image folder, and without a file by the image's name."""
+def _test_campaign_image_path():
+    """A member's image-path is its image's file, a path in the image
+    folder, and without a file the image's name. Its url-base is the
+    url-base of the image list."""
     inventory = _flat_inventory(["cpe-1"])
     campaign = InputCampaign(name="files", admin_state="run")
     campaign.device.create("cpe-1", image=IMAGE)
 
-    def url() -> ?str:
+    def written() -> (path: ?str, base: ?str):
         o: y_1.root = y_1.root.from_gdata(cfs.campaign_config(campaign, inventory, {"cpe-1"}, set(), None, set()).to_gdata())
-        return o.rfs.get(cfs.flotilla_of("cpe-1"))!.device.get("cpe-1")!.software.image_url
+        sw = o.rfs.get(cfs.flotilla_of("cpe-1"))!.device.get("cpe-1")!.software
+        return (path=sw.image_path, base=sw.url_base)
 
-    testing.assertEqual(url(), URL_BASE + IMAGE)
+    testing.assertEqual(written().path, IMAGE)
+    testing.assertEqual(written().base, URL_BASE)
     moved = "iosxe/17.18/" + IMAGE
     _with_file(inventory, moved)
-    testing.assertEqual(url(), URL_BASE + moved)
+    testing.assertEqual(written().path, moved)
+    testing.assertEqual(written().base, URL_BASE)
     testing.assertEqual(cfs.member_targets(campaign, inventory), {"cpe-1": "17.18.03a"})
 
 
 def _test_campaign_without_url_base():
-    """Without url-base the release is still set but there is no URL, and
-    the campaign says devices cannot fetch images."""
+    """Without url-base in the image list the release and the image-path
+    are still set but the intent has no url-base, and the campaign says
+    devices cannot fetch images."""
     inventory = _flat_inventory(["cpe-1"])
     inventory.images.url_base = None
     campaign = InputCampaign(name="no-url", admin_state="run")
@@ -1067,9 +1073,31 @@ def _test_campaign_without_url_base():
     o: y_1.root = y_1.root.from_gdata(cfs.campaign_config(campaign, inventory, {"cpe-1"}, set(), None, set()).to_gdata())
     dev = o.rfs.get(cfs.flotilla_of("cpe-1"))!.device.get("cpe-1")!
     testing.assertEqual(dev.software.target_release, "17.18.03a")
-    testing.assertEqual(dev.software.image_url, None)
+    testing.assertEqual(dev.software.url_base, None)
+    testing.assertEqual(dev.software.image_path, IMAGE)
     testing.assertEqual(cfs.image_alarms(campaign, inventory, set()),
                         ["no url-base in the image list: devices cannot fetch images"])
+
+
+def _test_url_base_alarm_skips_members_with_scp():
+    """A member whose fleet device has the SCP adapter gets its image sent,
+    so only the members that fetch their image need url-base."""
+    cases: list[(url_base: ?str, scp: list[str], want: list[str])] = [
+        (url_base=None, scp=[], want=["no url-base in the image list: devices cannot fetch images"]),
+        (url_base=None, scp=["cpe-1"], want=["no url-base in the image list: devices cannot fetch images"]),
+        (url_base=None, scp=["cpe-1", "cpe-2"], want=[]),
+        (url_base=URL_BASE, scp=[], want=[]),
+        (url_base=URL_BASE, scp=["cpe-1", "cpe-2"], want=[]),
+    ]
+    for c in cases:
+        inventory = _flat_inventory(["cpe-1", "cpe-2"])
+        inventory.images.url_base = c.url_base
+        for name in c.scp:
+            inventory.fleet.device.get(name)!.extra_adapter.create(cfs.SCP_TYPE)
+        campaign = InputCampaign(name="scp", admin_state="run")
+        campaign.device.create("cpe-1", image=IMAGE)
+        campaign.device.create("cpe-2", image=IMAGE)
+        testing.assertEqual(cfs.image_alarms(campaign, inventory, set()), c.want, "{c.url_base} {c.scp}")
 
 
 actor _test_campaign_deadline_without_windows_plans(t: testing.AsyncT):
@@ -2083,7 +2111,7 @@ def _test_window_open_since_yesterday_is_an_occurrence():
     """A window that opens at 23:00 for 4 h is still open at 01:00 the next
     day, so it is the first occurrence then."""
     linked = y_0.root()
-    linked.schedules.schedule.create("late").window.create(u64(23 * 3600), duration=u64(4 * 3600))
+    linked.schedules.schedule.create("late").window.create(u64(1), at=u64(23 * 3600), duration=u64(4 * 3600))
     sched = linked.schedules.schedule.get("late")
     if sched is not None:
         testing.assertEqual(cfs.occurrences(sched, 86400 + 3600)[0],
@@ -2092,12 +2120,114 @@ def _test_window_open_since_yesterday_is_an_occurrence():
         testing.assertTrue(False, "the schedule must exist")
 
 
+def _test_windows_open_at_the_same_time():
+    """Short weekday and long weekend windows both open at 22:00. On friday
+    a 5 h window opens then too, and the longer of the two counts."""
+    linked = y_0.root()
+    sched = linked.schedules.schedule.create("split")
+    weekdays = sched.window.create(u64(1), at=u64(22 * 3600), duration=u64(3 * 3600))
+    weekdays.day = ["mon", "tue", "wed", "thu", "fri"]
+    weekend = sched.window.create(u64(2), at=u64(22 * 3600), duration=u64(8 * 3600))
+    weekend.day = ["sat", "sun"]
+    friday = sched.window.create(u64(3), at=u64(22 * 3600), duration=u64(5 * 3600))
+    friday.day = ["fri"]
+    # Day 4, 1970-01-05, was a monday; sunday's window is still open then.
+    want: list[(int, int)] = []
+    for p in [(3, 8), (4, 3), (5, 3), (6, 3), (7, 3), (8, 5), (9, 8), (10, 8), (11, 3), (12, 3)]:
+        want.append((p.0 * 86400 + 22 * 3600, p.0 * 86400 + (22 + p.1) * 3600))
+    s = linked.schedules.schedule.get("split")
+    if s is not None:
+        testing.assertEqual(cfs.occurrences(s, 4 * 86400), want)
+    else:
+        testing.assertTrue(False, "the schedule must exist")
+
+
+def _test_date_day():
+    testing.assertEqual(cfs.date_day("1970-01-01"), 0)
+    testing.assertEqual(cfs.date_day("1969-12-31"), -1)
+    testing.assertEqual(cfs.date_day("2000-02-29"), 11016)
+    testing.assertEqual(cfs.date_day("2024-03-01"), 19783)
+    testing.assertEqual(cfs.date_day("2026-11-27"), 20784)
+    for bad in ["1900-02-29", "2026-02-30", "2026-13-01", "2026-1-01", "2026-01-0x", "x", ""]:
+        testing.assertEqual(cfs.date_day(bad), None, bad)
+
+
+def _test_one_time_window():
+    """A window with a date opens on that local date only, its weekdays
+    left aside. On the date, a daily window opens at the same time, and
+    the longer one counts. A date past the horizon, gone or not a date
+    gives no window."""
+    linked = y_0.root()
+    sched = linked.schedules.schedule.create("once")
+    sched.utc_offset = 60
+    sched.window.create(u64(1), at=u64(2 * 3600), duration=u64(2 * 3600))
+    big = sched.window.create(u64(2), at=u64(2 * 3600), duration=u64(6 * 3600))
+    big.date = "1970-01-08"
+    big.day = ["mon"]
+    for p in [(3, "1970-01-20"), (4, "1970-01-02"), (5, "1970-02-30")]:
+        other = sched.window.create(u64(p.0), at=u64(12 * 3600), duration=u64(3600))
+        other.date = p.1
+    # Day 7 is 1970-01-08; local 02:00 is 01:00 UTC.
+    want: list[(int, int)] = []
+    for d in range(4, 13):
+        hours = 6 if d == 7 else 2
+        want.append((d * 86400 + 3600, d * 86400 + (1 + hours) * 3600))
+    s = linked.schedules.schedule.get("once")
+    if s is not None:
+        testing.assertEqual(cfs.occurrences(s, 4 * 86400), want)
+    else:
+        testing.assertTrue(False, "the schedule must exist")
+
+
+def _test_freeze():
+    """A window open for any part of a frozen local day is left out, also
+    one that opens the evening before. A freeze that ends before it starts
+    freezes nothing; one with a day that does not exist freezes all."""
+    linked = y_0.root()
+    sched = linked.schedules.schedule.create("frozen")
+    sched.utc_offset = 60
+    sched.window.create(u64(1), at=u64(22 * 3600), duration=u64(4 * 3600))
+    sched.freeze.create(u64(1), start="1970-01-08", end="1970-01-09")
+    sched.freeze.create(u64(2), start="1970-01-12", end="1970-01-11")
+    # Local 22:00 is 21:00 UTC. At 01:00 local on day 4, the window of
+    # day 3 is still open; those of days 6, 7 and 8 touch days 7 and 8.
+    want: list[(int, int)] = []
+    for d in [3, 4, 5, 9, 10, 11, 12]:
+        want.append((d * 86400 + 21 * 3600, d * 86400 + 25 * 3600))
+    s = linked.schedules.schedule.get("frozen")
+    if s is not None:
+        testing.assertEqual(cfs.occurrences(s, 4 * 86400), want)
+        s.freeze.create(u64(3), start="1970-02-30", end="1970-03-01")
+        testing.assertEqual(cfs.occurrences(s, 4 * 86400), [])
+    else:
+        testing.assertTrue(False, "the schedule must exist")
+
+
+def _test_campaign_skips_the_days_of_a_freeze_of_all_schedules():
+    """A freeze of all schedules leaves out the windows on its days, in the
+    schedule's own zone. Local midnight at UTC+01:00 is 23:00 UTC the day
+    before, so a freeze of UTC days would leave out other windows."""
+    now = 10 * 86400
+    linked = _with_nightly(_flat_inventory(["d0"]))
+    nightly = linked.schedules.schedule.get("nightly")
+    if nightly is not None:
+        nightly.utc_offset = 60
+    linked.schedules.freeze.create(u64(1), start="1970-01-13", end="1970-01-14")
+    campaign = InputCampaign(name="frozen", admin_state="plan", default_schedule="nightly")
+    campaign.device.create("d0", image=IMAGE)
+    ctl = fctl.Controller()
+    cfs.configure_campaign(ctl, campaign, linked, now)
+    # Day 12 is 1970-01-13; the window of day 10 closed at 00:10 local.
+    testing.assertEqual([w.1 for w in ctl.current],
+                        [d * 86400 - 3600 for d in [11, 14, 15, 16, 17, 18]])
+
+
 def _test_campaign_open_window_takes_only_its_rest():
     """A window opened 3.5 h ago with 30 min left takes the two 10 min
     devices that fit at one at a time; the rest go to tomorrow's window."""
     names = ["o{i}" for i in range(6)]
     linked = _flat_inventory(names, upgrade_duration=600)
-    linked.schedules.schedule.create("day").window.create(u64(0), duration=u64(14400))
+    linked.schedules.schedule.create("day").window.create(u64(1), at=u64(0), duration=u64(14400))
     campaign = InputCampaign(
         name="late",
         admin_state="plan",
@@ -2125,7 +2255,7 @@ def _daily_campaign(name: str, devices: int, deadline: ?int, target: int,
     together. A stagger of None leaves the campaign's default."""
     names = ["d{i}" for i in range(devices)]
     linked = _flat_inventory(names, upgrade_duration=600)
-    linked.schedules.schedule.create("day").window.create(u64(0), duration=u64(3600))
+    linked.schedules.schedule.create("day").window.create(u64(1), at=u64(0), duration=u64(3600))
     campaign = InputCampaign(
         name=name,
         admin_state="plan",
@@ -2369,7 +2499,7 @@ def _test_campaign_long_device_waits_for_a_window_it_fits():
     second does not fit in the half left, so it goes to the next day,
     and the short ones take the rest of the first window."""
     linked = y_0.root()
-    linked.schedules.schedule.create("day").window.create(u64(0), duration=u64(3600))
+    linked.schedules.schedule.create("day").window.create(u64(1), at=u64(0), duration=u64(3600))
     names: list[str] = []
     for group in [("a", 2, 1800), ("b", 10, 60)]:
         for i in range(group.1):
@@ -2403,7 +2533,7 @@ def _test_campaign_device_without_a_window_keeps_the_concurrency():
     no window at any concurrency. The other 99 fit at 10 at once, so the
     plan stays at 10 and only that device raises an alarm."""
     campaign, linked = _daily_campaign("unfit", 100, 2 * 86400 + 3600, 10, 50)
-    sunday = linked.schedules.schedule.create("sunday").window.create(u64(0),
+    sunday = linked.schedules.schedule.create("sunday").window.create(u64(1), at=u64(0),
                                                                      duration=u64(3600))
     sunday.day = ["sun"]
     _bind(linked, "d99", "sunday")
@@ -2447,7 +2577,7 @@ def _notice_windows(period: int, run_since: ?int, now: int) -> list[(str, int, i
     and a notification period of period days, at time now: its schedule has
     a 1 h window at 02:00 every day."""
     linked = _flat_inventory(["d0"])
-    linked.schedules.schedule.create("day").window.create(u64(7200), duration=u64(3600))
+    linked.schedules.schedule.create("day").window.create(u64(1), at=u64(7200), duration=u64(3600))
     campaign = InputCampaign(name="notice", admin_state="run", default_schedule="day",
                              notification_period=u64(period))
     campaign.device.create("d0", image=IMAGE)
@@ -2654,9 +2784,9 @@ actor _test_campaign_devices_follow_their_own_schedule(t: testing.AsyncT):
     def __startup__():
         linked = _flat_inventory(["n1", "w1", "w2"])
         sch = linked.schedules.schedule.create("night")
-        sch.window.create(u64(0), duration=u64(3600))
+        sch.window.create(u64(1), at=u64(0), duration=u64(3600))
         wk = linked.schedules.schedule.create("weekend")
-        wk.window.create(u64(3600), duration=u64(3600))
+        wk.window.create(u64(1), at=u64(3600), duration=u64(3600))
         _bind(linked, "w1", "weekend")
         _bind(linked, "w2", "weekend")
         campaign = InputCampaign(
@@ -2683,9 +2813,9 @@ def _test_snapshot_plan_two_schedules():
     linked = _flat_inventory(["n0", "n1", "n2", "n3", "n4",
                               "w0", "w1", "w2", "w3", "w4"], upgrade_duration=8)
     sch = linked.schedules.schedule.create("night")
-    sch.window.create(u64(0), duration=u64(3600))
+    sch.window.create(u64(1), at=u64(0), duration=u64(3600))
     wk = linked.schedules.schedule.create("weekend")
-    wk.window.create(u64(7200), duration=u64(3600))
+    wk.window.create(u64(1), at=u64(7200), duration=u64(3600))
     for name in ["w0", "w1", "w2", "w3", "w4"]:
         _bind(linked, name, "weekend")
     campaign = InputCampaign(
@@ -2731,8 +2861,8 @@ def _test_mixed_fleet_runs_its_plan_without_alarm():
     the ramp's one device and raises no alarm either: it judges each
     device by its own estimate, not by the campaign's average of 191 s."""
     linked = y_0.root()
-    linked.schedules.schedule.create("fast").window.create(u64(0), duration=u64(1200))
-    linked.schedules.schedule.create("slow").window.create(u64(0), duration=u64(14400))
+    linked.schedules.schedule.create("fast").window.create(u64(1), at=u64(0), duration=u64(1200))
+    linked.schedules.schedule.create("slow").window.create(u64(1), at=u64(0), duration=u64(14400))
     names: list[str] = []
     # (name prefix, devices, upgrade duration, schedule)
     for group in [("f", 200, 30, "fast"), ("s", 20, 1800, "slow")]:
@@ -2981,13 +3111,13 @@ actor TestCampaignReplanKeepsReleasedDevicesActor(t: testing.AsyncT, names, link
 
 def _intents(out: gdata.Node) -> list[str]:
     """Each device in out, the output of a campaign, as "name campaign
-    target URL [veto holders]", sorted."""
+    target url-base image-path [veto holders]", sorted."""
     lines: list[str] = []
     for flotilla in y_1.root.from_gdata(out).rfs:
         for dev in flotilla.device:
             sw = dev.software
             holders = ",".join([v.holder for v in sw.veto])
-            lines.append("{dev.name} {sw.upgrade_campaign} {sw.target_release} {sw.image_url} [{holders}]")
+            lines.append("{dev.name} {sw.upgrade_campaign} {sw.target_release} {sw.url_base} {sw.image_path} [{holders}]")
     return sorted(lines)
 
 
@@ -3034,7 +3164,7 @@ actor _test_campaign_writes_its_intent_in_plan(t: testing.AsyncT):
             return
         done = True
         got = _intents(out)
-        want = ["{name} paced 17.18.03a {URL_BASE}{IMAGE} [campaign:paced]"
+        want = ["{name} paced 17.18.03a {URL_BASE} {IMAGE} [campaign:paced]"
                 for name in ["cpe-1", "cpe-2", "cpe-3"]]
         if got == want:
             t.success()
@@ -3186,7 +3316,7 @@ proc def _WaitingRun(t: testing.AsyncT, mode: str):
                              target_concurrency=u64(1), max_concurrency=u64(1))
     campaign.device.create("cpe-1", image=IMAGE)
     linked = _flat_inventory(["cpe-1"], 4)
-    linked.schedules.schedule.create("late").window.create(u64((now - 1) % 86400),
+    linked.schedules.schedule.create("late").window.create(u64(1), at=u64((now - 1) % 86400),
                                                            duration=u64(9))
     WaitingRunActor(t=t, mode=mode, campaign=campaign, linked=linked)
 
@@ -3564,8 +3694,8 @@ actor TestCampaignImageChangeMakesAnswersStaleActor(t: testing.AsyncT, names, co
 
 proc def _test_campaign_image_move_keeps_answers(t: testing.AsyncT):
     """Moving an image's file, a new file leaf, gives a member that already
-    answered the new URL and keeps its answer: the target release is the
-    same, so nothing is stale."""
+    answered the new image-path and keeps its answer: the target release is
+    the same, so nothing is stale."""
     names = ["cpe-1"]
     conf = _paced_campaign(names)
     moved_file = "iosxe/17.18/" + IMAGE
@@ -3577,7 +3707,7 @@ proc def _test_campaign_image_move_keeps_answers(t: testing.AsyncT):
 actor TestCampaignImageMoveKeepsAnswersActor(t: testing.AsyncT, names, conf, moved_file, answered):
     var controller: ?cfs.UpgradeCampaignTransform = None
     var moved = False
-    var url_written = False
+    var path_written = False
     var done = False
 
     def move() -> None:
@@ -3596,8 +3726,8 @@ actor TestCampaignImageMoveKeepsAnswersActor(t: testing.AsyncT, names, conf, mov
         dev = y_1.root.from_gdata(out).rfs.get(cfs.flotilla_of("cpe-1"))
         if dev is not None:
             d = dev.device.get("cpe-1")
-            if d is not None and d.software.image_url == URL_BASE + moved_file and not url_written:
-                url_written = True
+            if d is not None and d.software.image_path == moved_file and not path_written:
+                path_written = True
                 # A status can come before the output it goes with, so ask
                 # for one more: it is from after the move.
                 move()
@@ -3616,12 +3746,12 @@ actor TestCampaignImageMoveKeepsAnswersActor(t: testing.AsyncT, names, conf, mov
                 move()
         elif got != answered:
             fail("after the move: {got}")
-        elif url_written:
+        elif path_written:
             done = True
             t.success()
 
     def timeout() -> None:
-        fail("moved {moved}, new URL written {url_written}")
+        fail("moved {moved}, new image-path written {path_written}")
 
     ctl = cfs.UpgradeCampaignTransform(_campaign_path("paced"), on_output, lambda d: None, on_oper, None)
 
@@ -5803,7 +5933,7 @@ def _soon(names: list[str], admin_state: str, allow_staging: bool,
     for name in names:
         campaign.device.create(name, image=IMAGE)
     linked = _flat_inventory(names)
-    linked.schedules.schedule.create("soon").window.create(u64((now + 3600) % 86400),
+    linked.schedules.schedule.create("soon").window.create(u64(1), at=u64((now + 3600) % 86400),
                                                            duration=u64(600))
     return (campaign, linked)
 
@@ -6478,7 +6608,7 @@ actor _NoticePlan(t: testing.AsyncT, paused: bool):
         conf = _paced_campaign(["cpe-1"])
         conf.admin_state = "plan"
         conf.notification_period = u64(1)
-        sched.window.create(u64((start + 3600) % 86400), duration=u64(600))
+        sched.window.create(u64(1), at=u64((start + 3600) % 86400), duration=u64(600))
         ctl.on_conf(conf, linked.to_gdata(), InputMemory(run_since=u64(since)) if paused else None)
         ctl.on_rfs((rfs_name=cfs.flotilla_of("cpe-1"), device_name="cpe-1"),
                    _tagged("upgrade-needed", "paced", "17.18.03a"), None)
@@ -6540,8 +6670,8 @@ actor _NoticeRelease(t: testing.AsyncT, period: int):
         conf.target_concurrency = u64(1)
         conf.max_concurrency = u64(1)
         conf.notification_period = u64(period)
-        sched.window.create(u64((start - 60) % 86400), duration=u64(1800))
-        sched.window.create(u64((start + 3) % 86400), duration=u64(1800))
+        sched.window.create(u64(1), at=u64((start - 60) % 86400), duration=u64(1800))
+        sched.window.create(u64(2), at=u64((start + 3) % 86400), duration=u64(1800))
         ctl.on_conf(conf, linked.to_gdata(), InputMemory(run_since=u64(start - 86400 + 1)))
         ctl.on_rfs((rfs_name=cfs.flotilla_of("cpe-1"), device_name="cpe-1"),
                    _tagged("upgrade-needed", "paced", "17.18.03a"), None)
@@ -6614,22 +6744,34 @@ actor TestCampaignKeepsRunSinceThroughAPauseAndARestartActor(t: testing.EnvT, fs
                 return int(r)
         return None
 
-    def cleanup() -> None:
-        await async db.db.close()
+    def cleanup(error: ?str, attempt: int) -> None:
+        """Close the database once no transaction of the stack is open, and
+        remove it. Then pass t, or fail it with error."""
+        try:
+            await async db.db.close()
+        except Exception as e:
+            if attempt < 100:
+                after now 0.05: cleanup(error, attempt + 1)
+            else:
+                fail("the database did not close: {e}")
+            return
         await async fs.rmtree(db_path)
         await async fs.rmdir(db_path)
+        if error is not None:
+            fail(error)
+        else:
+            done = True
+            t.success()
 
     def restored_published(tries: int) -> None:
         got = published()
         if got is not None:
-            cleanup()
             if got == first:
-                done = True
-                t.success()
+                cleanup(None, 0)
             else:
-                fail("after the restart, run-since is {got}, not {first}")
+                cleanup("after the restart, run-since is {got}, not {first}", 0)
         elif tries > 0:
-            after 0.05: restored_published(tries - 1)
+            after now 0.05: restored_published(tries - 1)
         else:
             fail("after the restart, the campaign published no run-since")
 
@@ -6645,8 +6787,17 @@ actor TestCampaignKeepsRunSinceThroughAPauseAndARestartActor(t: testing.EnvT, fs
             return
         layer.newsession().recompute(recomputed)
 
-    def restart() -> None:
-        await async db.db.close()
+    def restart(attempt: int) -> None:
+        """Restart once no transaction of the stack is open: a new stack
+        restores the database of the first."""
+        try:
+            await async db.db.close()
+        except Exception as e:
+            if attempt < 100:
+                after now 0.05: restart(attempt + 1)
+            else:
+                fail("the database did not close for the restart: {e}")
+            return
         db = swlmdb.LmdbStore(cap, db_path)
         layer = sysspec.get_layers(
             swdev.DeviceRegistry(sysspec.device_types, log_handler=t.log_handler),
@@ -6657,7 +6808,7 @@ actor TestCampaignKeepsRunSinceThroughAPauseAndARestartActor(t: testing.EnvT, fs
         if isinstance(r, Exception):
             fail("the edit to run again failed: {r}")
             return
-        after 0.3: restart()
+        after now 0.3: restart(0)
 
     def paused(r: value) -> None:
         if isinstance(r, Exception):
@@ -6674,9 +6825,9 @@ actor TestCampaignKeepsRunSinceThroughAPauseAndARestartActor(t: testing.EnvT, fs
         got = published()
         if got is not None:
             first = got
-            after 1.1: pause()
+            after now 1.1: pause()
         elif tries > 0:
-            after 0.05: first_published(tries - 1)
+            after now 0.05: first_published(tries - 1)
         else:
             fail("the campaign published no run-since")
 
@@ -6976,16 +7127,22 @@ def _request_text(d: ?gdata.Node) -> str:
 
 
 actor _Wire(write: action(gdata.Node) -> None, request: action(?gdata.Node) -> None):
-    """The way from a campaign actor to its transform. It counts the writes
-    of the output, and holds them, in order, while held. It logs the
+    """The way between a campaign actor and its transform. It counts the
+    writes of the output, and holds them, in order, while held. It logs the
     dynstate writes, and holds them, in order, while the requests are
-    held."""
+    held. It gives the actor each commit, and counts them. It keeps the
+    number of the last request that it passed on, and of the last request
+    that the memory of a commit took."""
     var held = False
     var queue: list[gdata.Node] = []
     var writes = 0
     var requests_held = False
     var requests: list[?gdata.Node] = []
     var log: list[str] = []
+    var prev: ?gdata.Container = None
+    var asked = 0
+    var took = 0
+    var delivered = 0
 
     def output(conf: gdata.Node) -> None:
         writes += 1
@@ -6994,12 +7151,36 @@ actor _Wire(write: action(gdata.Node) -> None, request: action(?gdata.Node) -> N
         else:
             write(conf)
 
-    def dynstate(d: ?gdata.Node) -> None:
+    def pass_on(d: ?gdata.Node) -> None:
+        asked = cfs.asked_request(InputDynstate.from_gdata(d))
+        request(d)
+
+    def dynstate(data: ?InputDynstate) -> None:
+        d = data?.to_gdata(prev)
+        prev = d if isinstance(d, gdata.Container) else None
         log.append(_request_text(d))
         if requests_held:
             requests.append(d)
         else:
-            request(d)
+            pass_on(d)
+
+    def deliver(a: cfs.UpgradeCampaignTransform, conf: InputCampaign, linked: gdata.Node,
+                memory: ?InputMemory) -> None:
+        """Give the actor a committed configuration and memory."""
+        delivered += 1
+        took = cfs.kept_request(memory)
+        a.on_conf(conf, linked, memory)
+
+    def shut(a: cfs.UpgradeCampaignTransform, memory: ?InputMemory) -> None:
+        """Shut the actor down with the memory of the last commit."""
+        delivered += 1
+        took = cfs.kept_request(memory)
+        a.shutdown(memory)
+
+    def progress() -> (asked: int, took: int, delivered: int):
+        """The number of the last request passed on, of the last request
+        that the memory of a commit took, and the count of commits."""
+        return (asked=asked, took=took, delivered=delivered)
 
     def hold() -> None:
         held = True
@@ -7018,12 +7199,12 @@ actor _Wire(write: action(gdata.Node) -> None, request: action(?gdata.Node) -> N
     def release_requests() -> None:
         requests_held = False
         for d in requests:
-            request(d)
+            pass_on(d)
         requests = []
 
     def release_request() -> None:
         if len(requests) > 0:
-            request(requests[0])
+            pass_on(requests[0])
             requests = requests[1:]
 
     def seen() -> (int, list[str]):
@@ -7045,6 +7226,28 @@ actor _Campaigns():
 
     def wire_of(name: str) -> ?_Wire:
         return wires.get(name)
+
+    def unsettled(configured: set[str]) -> list[str]:
+        """The configured campaigns that have not settled, each as text: the
+        memory of the campaign has not taken the last request that its actor
+        sent, or a commit reached the actor while this looked. The actor
+        answers between the two looks at its wire, so it has acted on each
+        commit delivered before the first look, and its requests have
+        reached the wire before the second."""
+        res: list[str] = []
+        for campaign, w in wires.items():
+            if campaign not in configured:
+                continue
+            first = w.progress()
+            a = acts.get(campaign)
+            freed: set[str] = set()
+            if a is not None:
+                freed = a.freed_members()
+            second = w.progress()
+            if second.took < second.asked or second.delivered != first.delivered:
+                res.append("{campaign} asked {second.asked}, took {second.took}, "
+                           + "{second.delivered - first.delivered} commits arrived, freed {freed}")
+        return res
 
     def clear() -> None:
         acts = {}
@@ -7090,12 +7293,11 @@ def _campaign_stack(register: action(str, cfs.UpgradeCampaignTransform, _Wire) -
 
     def make(params: ttt.TransformActorParams) -> ttt.TransformActor:
         wire = _Wire(params.write_output, params.update_dynstate)
-        dyn = yadata.ToGdataPrevWrapper(wire.dynstate)
         oper = yadata.ToGdataPrevWrapper(params.update_oper)
-        a = cfs.UpgradeCampaignTransform(params.path, wire.output, dyn.update, oper.update, None)
+        a = cfs.UpgradeCampaignTransform(params.path, wire.output, wire.dynstate, oper.update, None)
         register(campaign_name(params.path), a, wire)
-        return ttt.TransformActor(action lambda c, l, m: a.on_conf(input(c), l, memory(m)),
-                                  lambda m: a.shutdown(memory(m)))
+        return ttt.TransformActor(action lambda c, l, m: wire.deliver(a, input(c), l, memory(m)),
+                                  lambda m: wire.shut(a, memory(m)))
 
     root = ttt.Container({
         gdata.Id("http://stratoweave.org/yang/stratoweave-images", "images"):
@@ -7367,7 +7569,8 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
                   log_handler: logging.Handler, report: action(str, ?str) -> None):
     """Run the steps of case on stack, over the LMDB database at db_path,
     then report the case and what went wrong, or None. A check looks again
-    every 50 ms, for five seconds at most."""
+    every 50 ms, for five seconds at most, and a wait lasts its seconds,
+    both on the wall clock."""
     var db = _initial_db
     var stack = _initial_stack
     var last = _initial_root
@@ -7411,7 +7614,7 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
         if tries > 100:
             finish("step {step} ({steps[step].kind}): {what}")
         else:
-            after 0.05: run()
+            after now 0.05: run()
 
     def check(ok: bool, got: str) -> None:
         if ok:
@@ -7437,8 +7640,13 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
             advance()
 
     def restart() -> None:
-        """Restart once no transaction of the stack is open: a new stack
-        restores the database of the old one."""
+        """Restart once every configured campaign has settled and the stack
+        has closed its transactions. A deleted campaign has no memory to
+        take its actor's last request."""
+        unsettled = campaigns.unsettled({c.name for c in last.software.upgrade_campaign})
+        if unsettled != []:
+            again("not settled: " + "; ".join(unsettled))
+            return
         try:
             await async db.db.close()
         except Exception as e:
@@ -7595,7 +7803,7 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
         elif k == "restart":
             restart()
         elif k == "wait":
-            after s.seconds: advance()
+            after now s.seconds: advance()
         elif k == "acquired":
             got = _acquired(stack.below().get())
             check(got == s.want, "acquired {got}")
@@ -7613,7 +7821,7 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
                 if k == "quiet" and tries == 0:
                     # Let the time pass first, then check once.
                     tries = 100
-                    after s.seconds: run()
+                    after now s.seconds: run()
                 else:
                     on_wire(s, w)
             else:
@@ -8372,7 +8580,6 @@ proc def _test_a_campaign_created_again_after_a_restart_acquires_every_member(t:
     database: created again, it acquires every member. Also when the delete
     crosses the freeing: the request then reaches the transform of the
     deleted campaign."""
-    t.skip("TTT writes the dynstate of a deleted transform: https://github.com/stratoweave/stratoweave/issues/828")
     _stack_cases(t, [
         ("with a restart between",
          _freed_ab() + [_do_edit([]), _step("restart")] + _created_again()),

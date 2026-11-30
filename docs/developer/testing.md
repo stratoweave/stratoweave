@@ -106,12 +106,32 @@ patterns:
 Use end-to-end tests when a change crosses layers or when a regression would
 only be visible after the whole system has processed the input.
 
+## Tests against real devices
+
+Some tests of the library talk to a real device, so `acton test` skips them
+unless their tag is given. Run them on lab devices only: some change or
+reload the device. The comment above each test lists its settings, which it
+reads from the environment.
+
+| Tag | Module | What it does |
+| --- | --- | --- |
+| `crpd` | `test_device_crpd` | Configures a Junos cRPD over NETCONF |
+| `iosxe-cli` | `adapters.test_iosxe_cli` | Reads an IOS XE device and runs the RPCs of the CLI adapter, beside NETCONF too |
+| `iosxe-install` | `adapters.test_iosxe_cli` | Installs a release over the CLI and reloads the device |
+| `iosxe-configure` | `adapters.test_iosxe_cli` | Sets and saves the BOOT variable |
+| `iosxe-software` | `adapters.test_software_iosxe` | Upgrades an IOS XE device through the software manager |
+| `iosxe-transfer` | `adapters.test_software_iosxe` | Stages a file in each way that the IOS XE adapter transfers an image, under a veto |
+| `scp` | `adapters.test_scp` | Sends a file with the SCP adapter and reads its transfer list |
+
+The C8000V lab in `fleetmgr/test/lab` runs the transfer tests on one of its
+CEs with `just transfer-test ce1`.
+
 ## Recommended workflow
 
 1. Update the YANG spec or transform implementation.
-2. Run `make gen` if the change touched `spec/yang`, generated layers, or the
-   system layout.
-3. Add or update the closest `_test_*` case.
-4. Run `make test`.
-5. If a snapshot changed intentionally, inspect `snapshots/output/...` versus
+2. Add or update the closest `_test_*` case.
+3. Run `make test`. When the change touched `spec/yang` or the system
+   layout, the build of the tests runs the function of the entry and makes
+   the derived modules again.
+4. If a snapshot changed intentionally, inspect `snapshots/output/...` versus
    `snapshots/expected/...`, then accept it with `acton test --accept`.

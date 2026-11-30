@@ -1,10 +1,11 @@
 // Window occurrences of a maintenance schedule on the absolute clock, the
 // way fleetmgr's planner generates them (fleetmgr/src/fleetmgr/cfs.act,
-// occurrences): each rule opens at its local time of day on its listed
-// weekdays, every day when none are listed, over a fixed horizon. The
-// calendar cuts them into the viewer's local days.
+// occurrences): each rule opens at its local time of day on its date, or
+// else on its listed weekdays, every day when none are listed, over a
+// fixed horizon, and a window open for any part of a frozen day is left
+// out. The calendar cuts them into the viewer's local days.
 
-import type { MaintenanceWindow, Schedule } from '#lib/software/model.ts';
+import type { Freeze, MaintenanceWindow, Schedule } from '#lib/software/model.ts';
 
 /** How far ahead the planner generates occurrences. */
 export const HORIZON_DAYS = 9;
@@ -32,6 +33,60 @@ function weekdayOf(local: number): number {
   return mod(Math.floor(local / DAY) + 3, 7);
 }
 
+/** A date YYYY-MM-DD as days since 1970-01-01; null when it is not a
+ * date. */
+export function dateDay(text: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!m) return null;
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(t);
+  // Date.UTC rolls 2026-02-30 over into March.
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1) return null;
+  return Math.round(t / 1000 / DAY);
+}
+
+/** Days since 1970-01-01 -> YYYY-MM-DD. */
+export function dayDate(day: number): string {
+  return new Date(day * DAY * 1000).toISOString().slice(0, 10);
+}
+
+/** The weekday of a date, monday zero. */
+export function dateWeekday(day: number): number {
+  return weekdayOf(day * DAY);
+}
+
+/** A frozen stretch on the absolute clock. */
+export interface FrozenSpan {
+  schedule: string;
+  freeze: Freeze;
+  /** A freeze of all schedules. */
+  shared: boolean;
+  /** Seconds since the Unix epoch: the first day's local midnight and the
+   * midnight after the last day. */
+  start: number;
+  end: number;
+}
+
+/** The schedule's freezes and those of all schedules on the absolute
+ * clock; null when one has a day that does not exist, which freezes every
+ * day. A freeze that ends before it starts freezes nothing. */
+export function frozenSpans(schedule: Schedule): FrozenSpan[] | null {
+  const off = schedule.utcOffset * 60;
+  const out: FrozenSpan[] = [];
+  const all = [
+    ...schedule.freezes.map((freeze) => ({ freeze, shared: false })),
+    ...schedule.sharedFreezes.map((freeze) => ({ freeze, shared: true }))
+  ];
+  for (const { freeze, shared } of all) {
+    const first = dateDay(freeze.start);
+    const last = dateDay(freeze.end);
+    if (first === null || last === null) return null;
+    if (first > last) continue;
+    out.push({ schedule: schedule.name, freeze, shared, start: first * DAY - off, end: (last + 1) * DAY - off });
+  }
+  return out;
+}
+
 /** A rule's weekdays as indexes, monday zero; unknown names are dropped. */
 function dayIndexes(days: string[]): number[] {
   return days.map((d) => WEEKDAYS.indexOf(d as Weekday)).filter((i) => i >= 0);
@@ -40,29 +95,44 @@ function dayIndexes(days: string[]): number[] {
 /** The occurrences whose local day lies within `horizonDays` of the
  * schedule's local day of `from`, in start order. With `closedBefore`,
  * occurrences already closed at that time are left out, as the planner
- * leaves out the ones closed now. */
+ * leaves out the ones closed now. An occurrence open for any part of a
+ * frozen day is left out. Rules that open at the same time give one
+ * occurrence, the longest, as in the planner. */
 export function occurrences(
   schedule: Schedule,
   from: number,
   horizonDays = HORIZON_DAYS,
   closedBefore?: number
 ): Occurrence[] {
+  const frozen = frozenSpans(schedule);
+  if (frozen === null) return [];
   const off = schedule.utcOffset * 60;
   const localFrom = from + off;
   const day0 = localFrom - mod(localFrom, DAY);
   const out: Occurrence[] = [];
   for (const rule of schedule.windows) {
     const days = dayIndexes(rule.days);
+    const once = rule.date ? dateDay(rule.date) : null;
+    if (rule.date && once === null) continue;
     for (let k = 0; k < horizonDays; k++) {
       const localDay = day0 + k * DAY;
-      if (days.length > 0 && !days.includes(weekdayOf(localDay))) continue;
+      if (once !== null) {
+        if (Math.floor(localDay / DAY) !== once) continue;
+      } else if (days.length > 0 && !days.includes(weekdayOf(localDay))) continue;
       const start = localDay + rule.at - off;
       const end = start + rule.duration;
+      if (frozen.some((f) => start < f.end && end > f.start)) continue;
       if (closedBefore !== undefined && end <= closedBefore) continue;
       out.push({ schedule: schedule.name, rule, start, end });
     }
   }
-  return out.sort((a, b) => a.start - b.start || a.end - b.end);
+  out.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: Occurrence[] = [];
+  for (const o of out) {
+    if (merged.length > 0 && merged[merged.length - 1].start === o.start) merged[merged.length - 1] = o;
+    else merged.push(o);
+  }
+  return merged;
 }
 
 export interface DayColumn {
@@ -129,6 +199,48 @@ export function dayBlocks(occs: Occurrence[], days: DayColumn[]): Block[] {
   return out;
 }
 
+export interface FrozenBlock {
+  /** The schedules it freezes: one, or for a freeze of all schedules
+   * those whose zone puts it here. */
+  schedules: string[];
+  freeze: Freeze;
+  shared: boolean;
+  /** Where the frozen span starts, also when the day cuts it. */
+  spanStart: number;
+  /** The part inside the day. */
+  start: number;
+  end: number;
+  day: number;
+}
+
+/** Every schedule's frozen spans cut at the calendar's day boundaries. A
+ * freeze of all schedules is one block for the schedules that share a
+ * zone, not one per schedule. */
+export function frozenBlocks(schedules: Schedule[], days: DayColumn[]): FrozenBlock[] {
+  const spans: { schedules: string[]; freeze: Freeze; shared: boolean; start: number; end: number }[] = [];
+  const sharedAt = new Map<string, string[]>();
+  for (const span of schedules.flatMap((s) => frozenSpans(s) ?? [])) {
+    const key = `${span.freeze.id}@${span.start}`;
+    const names = span.shared ? sharedAt.get(key) : undefined;
+    if (names) {
+      names.push(span.schedule);
+      continue;
+    }
+    const entry = { ...span, schedules: [span.schedule] };
+    if (span.shared) sharedAt.set(key, entry.schedules);
+    spans.push(entry);
+  }
+  const out: FrozenBlock[] = [];
+  days.forEach((day, di) => {
+    for (const span of spans) {
+      const a = Math.max(span.start, day.start);
+      const b = Math.min(span.end, day.end);
+      if (b > a) out.push({ ...span, spanStart: span.start, start: a, end: b, day: di });
+    }
+  });
+  return out;
+}
+
 /** All schedules' occurrences over the calendar's days, from one local
  * day before the first (a schedule far east or west of the viewer opens
  * its day earlier or later) to one after the last. */
@@ -158,10 +270,11 @@ function daysFromIndexes(indexes: Iterable<number>): Weekday[] {
 }
 
 /** The rule after its occurrence opening at `occStart` moved by `shift`
- * seconds and `dayMove` days. Every weekday of a rule shares the opening
- * time, so a shift past midnight moves them all; the day move applies to
- * the dragged weekday only, and only onto a weekday the rule does not
- * have yet. A daily rule stays daily. */
+ * seconds and `dayMove` days. A one-time rule moves its date. Every
+ * weekday of a rule shares the opening time, so a shift past midnight
+ * moves them all; the day move applies to the dragged weekday only, and
+ * only onto a weekday the rule does not have yet. A daily rule stays
+ * daily. */
 export function moveRule(
   rule: MaintenanceWindow,
   utcOffset: number,
@@ -172,14 +285,16 @@ export function moveRule(
   const raw = rule.at + shift;
   const carry = Math.floor(raw / DAY);
   const at = mod(raw, DAY);
-  if (rule.days.length === 0) return { at, duration: rule.duration, days: [] };
+  const once = rule.date ? dateDay(rule.date) : null;
+  if (once !== null) return { ...rule, at, date: dayDate(once + carry + dayMove) };
+  if (rule.days.length === 0) return { ...rule, at, days: [] };
   const dragged = weekdayOf(occStart + utcOffset * 60);
   const others = dayIndexes(rule.days)
     .filter((i) => i !== dragged)
     .map((i) => mod(i + carry, 7));
   let moved = mod(dragged + carry + dayMove, 7);
   if (others.includes(moved)) moved = mod(dragged + carry, 7);
-  return { at, duration: rule.duration, days: daysFromIndexes([...others, moved]) };
+  return { ...rule, at, days: daysFromIndexes([...others, moved]) };
 }
 
 /** The rule after one edge of its occurrence opening at `occStart` moved
@@ -194,14 +309,22 @@ export function resizeRule(
 ): MaintenanceWindow {
   const occEnd = occStart + rule.duration;
   if (edge === 'end') {
-    return { at: rule.at, duration: Math.max(SNAP_S, to - occStart), days: [...rule.days] };
+    return { ...rule, duration: Math.max(SNAP_S, to - occStart), days: [...rule.days] };
   }
   const start = Math.min(to, occEnd - SNAP_S);
   return { ...moveRule(rule, utcOffset, occStart, start - occStart, 0), duration: occEnd - start };
 }
 
-/** A rule on one weekday for a span dragged out on the calendar. */
+/** A rule on one weekday for a span dragged out on the calendar. Its id
+ * is 0: the editor gives it one. */
 export function ruleForSpan(start: number, end: number, utcOffset: number): MaintenanceWindow {
   const local = start + utcOffset * 60;
-  return { at: mod(local, DAY), duration: end - start, days: [WEEKDAYS[weekdayOf(local)]] };
+  return {
+    id: 0,
+    description: '',
+    at: mod(local, DAY),
+    date: '',
+    duration: end - start,
+    days: [WEEKDAYS[weekdayOf(local)]]
+  };
 }

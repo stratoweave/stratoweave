@@ -7,7 +7,8 @@ import {
   SCHEDULES_ROOT,
   parseCampaigns,
   parseFleet,
-  parseSchedules
+  parseSchedules,
+  parseSharedFreezes
 } from '#lib/software/model.ts';
 
 import type { PageLoad } from './$types';
@@ -27,6 +28,7 @@ export const load: PageLoad = async ({ fetch, depends, params }) => {
       name: params.name,
       schedule,
       existingNames: all.map((s) => s.name),
+      sharedFreezes: parseSharedFreezes(schedules),
       usage: scheduleUsage(params.name, parseFleet(fleet).devices, parseCampaigns(software)),
       loadError: ''
     };
@@ -36,6 +38,7 @@ export const load: PageLoad = async ({ fetch, depends, params }) => {
       name: params.name,
       schedule: null,
       existingNames: [],
+      sharedFreezes: [],
       usage: { boundDevices: 0, defaultOf: [] },
       loadError: message
     };

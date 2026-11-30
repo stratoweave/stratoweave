@@ -2,32 +2,39 @@
 
 The YANG to Acton compilation phase turns a StratoWeave system specification
 and its YANG models into the Acton modules used by transform code and the
-runtime. Run it after changing the system specification, a YANG model, a device
-type, or a device schema filter:
+runtime. It is part of the build. The build runs it after a change of the
+system specification, a YANG model, a device type, or a device schema filter:
 
 ```bash title="Compile YANG to Acton"
-make gen
+acton build
 ```
 
-The project's generator entry point, for example `spec/src/sorespo_gen.act`,
-loads the YANG models for each transform layer and device type, compiles the
-system specification, applies any schema filters, and calls `gen_app(...)`.
-Generated files are written below the project's source package. They should not
-be edited by hand.
+The modules are
+[derived modules](https://acton.guide/compilation/derived_modules.html) of
+the project. An entry in the table `derived_modules` of `Build.act` names
+them, with a function of the project and the YANG models as its input files.
+The function, for example `derive_modules` in `minisys/src/spec.act`, takes
+the YANG models for each transform layer and device type from its input
+files, compiles the system specification, applies any schema filters, and
+returns the source of each module. The build writes the source below
+`out/derived/src/<project>/`. The modules have no file under `src/`, and
+their source should not be edited by hand.
+[System specification](../developer/system-spec.md#deriving-the-modules-of-the-system)
+shows the entry and the function.
 
 ## Transform layer modules
 
-Each transform layer produces five modules in `src/<project>/layers/`. The
+Each transform layer produces five modules below `<project>.layers`. The
 number in the module name is the layer's position in the system specification,
 starting with layer 0 at the top of the transform stack.
 
 | Module | Purpose |
 | --- | --- |
-| `y_<N>.act` | Strict typed classes for transform input. Mandatory leaves and leaves with defaults are available as non-optional values. |
-| `y_<N>_loose.act` | Loose typed classes for transform output. All fields except list keys are optional, so a transform can emit only the values it intends to change. |
-| `y_<N>_oper.act` | Loose typed classes that include config-false state and generated subscription paths for the layer. |
-| `base_<N>.act` | Base classes implemented by transforms, together with helpers such as `o_root()` for creating output for the next layer. |
-| `t_<N>.act` | Runtime glue that connects transform implementations, target links, and the transform tree. |
+| `y_<N>` | Strict typed classes for transform input. Mandatory leaves and leaves with defaults are available as non-optional values. |
+| `y_<N>_loose` | Loose typed classes for transform output. All fields except list keys are optional, so a transform can emit only the values it intends to change. |
+| `y_<N>_oper` | Loose typed classes that include config-false state and generated subscription paths for the layer. |
+| `base_<N>` | Base classes implemented by transforms, together with helpers such as `o_root()` for creating output for the next layer. |
+| `t_<N>` | Runtime glue that connects transform implementations, target links, and the transform tree. |
 
 Transform implementations normally import `base_<N>` and subclass one of its
 generated base classes. The strict and loose `y_` types are then encountered
@@ -51,13 +58,13 @@ with output from other transforms further down the stack.
 
 ## Device modules
 
-Each device type produces three modules in `src/<project>/devices/`:
+Each device type produces three modules below `<project>.devices`:
 
 | Module | Purpose |
 | --- | --- |
-| `<device>.act` | Typed, config-true device classes used to construct configuration, for example with `root()`, `create(...)`, and `to_gdata()`. |
-| `<device>_oper.act` | Typed operational view that includes config-false state and generated subscription paths. |
-| `<device>_schema.act` | The compiled YANG schema represented as Acton data. The config module imports it, and the runtime uses it when validating and serializing data. |
+| `<device>` | Typed, config-true device classes used to construct configuration, for example with `root()`, `create(...)`, and `to_gdata()`. |
+| `<device>_oper` | Typed operational view that includes config-false state and generated subscription paths. |
+| `<device>_schema` | The compiled YANG schema represented as Acton data. The config module imports it, and the runtime uses it when validating and serializing data. |
 
 The schema module is not a backup copy of the generated API. Separating the
 large schema data from the typed config classes keeps the generated modules
@@ -69,9 +76,18 @@ subscription API.
 
 ## Application wiring
 
-Compilation also creates the modules that assemble the application. The
-generated `sysspec.act` imports each layer and device module, builds the layer
-stack, and registers the config and operational schemas for every device type.
-The generated `device_types.act` provides the device type registry. Unlike the
-other generated files, it is only created when missing so a project can extend
-the registry with device types supplied by other packages.
+Compilation also creates the module that assembles the application. The
+derived module `<project>.sysspec` imports each layer and device module,
+builds the layer stack, and registers the config and operational schemas for
+every device type.
+
+`sysspec` imports the module `<project>.device_types`, which provides the
+device type registry. Unlike the other modules, it is not made by the
+compilation: it is the file `src/<project>/device_types.act`, which the
+developer writes, so a project can extend the registry with device types
+supplied by other packages. A build stops when the file is missing. A new
+project writes the file with the text that
+`stratoweave.build.device_types_source()` returns, an empty registry and the
+platform probes of StratoWeave.
+[Device platform](device-platform.md#choosing-the-probes-for-an-app) shows
+the text.
