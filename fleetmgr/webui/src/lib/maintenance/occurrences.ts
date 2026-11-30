@@ -2,9 +2,10 @@
 // way fleetmgr's planner generates them (fleetmgr/src/fleetmgr/cfs.act,
 // occurrences): each rule opens at its local time of day on its date, or
 // else on its listed weekdays, every day when none are listed, over a
-// fixed horizon. The calendar cuts them into the viewer's local days.
+// fixed horizon, and a window open for any part of a frozen day is left
+// out. The calendar cuts them into the viewer's local days.
 
-import type { MaintenanceWindow, Schedule } from '#lib/software/model.ts';
+import type { Freeze, MaintenanceWindow, Schedule } from '#lib/software/model.ts';
 
 /** How far ahead the planner generates occurrences. */
 export const HORIZON_DAYS = 9;
@@ -54,6 +55,38 @@ export function dateWeekday(day: number): number {
   return weekdayOf(day * DAY);
 }
 
+/** A frozen stretch on the absolute clock. */
+export interface FrozenSpan {
+  schedule: string;
+  freeze: Freeze;
+  /** A freeze of all schedules. */
+  shared: boolean;
+  /** Seconds since the Unix epoch: the first day's local midnight and the
+   * midnight after the last day. */
+  start: number;
+  end: number;
+}
+
+/** The schedule's freezes and those of all schedules on the absolute
+ * clock; null when one has a day that does not exist, which freezes every
+ * day. A freeze that ends before it starts freezes nothing. */
+export function frozenSpans(schedule: Schedule): FrozenSpan[] | null {
+  const off = schedule.utcOffset * 60;
+  const out: FrozenSpan[] = [];
+  const all = [
+    ...schedule.freezes.map((freeze) => ({ freeze, shared: false })),
+    ...schedule.sharedFreezes.map((freeze) => ({ freeze, shared: true }))
+  ];
+  for (const { freeze, shared } of all) {
+    const first = dateDay(freeze.start);
+    const last = dateDay(freeze.end);
+    if (first === null || last === null) return null;
+    if (first > last) continue;
+    out.push({ schedule: schedule.name, freeze, shared, start: first * DAY - off, end: (last + 1) * DAY - off });
+  }
+  return out;
+}
+
 /** A rule's weekdays as indexes, monday zero; unknown names are dropped. */
 function dayIndexes(days: string[]): number[] {
   return days.map((d) => WEEKDAYS.indexOf(d as Weekday)).filter((i) => i >= 0);
@@ -62,14 +95,17 @@ function dayIndexes(days: string[]): number[] {
 /** The occurrences whose local day lies within `horizonDays` of the
  * schedule's local day of `from`, in start order. With `closedBefore`,
  * occurrences already closed at that time are left out, as the planner
- * leaves out the ones closed now. Rules that open at the same time give
- * one occurrence, the longest, as in the planner. */
+ * leaves out the ones closed now. An occurrence open for any part of a
+ * frozen day is left out. Rules that open at the same time give one
+ * occurrence, the longest, as in the planner. */
 export function occurrences(
   schedule: Schedule,
   from: number,
   horizonDays = HORIZON_DAYS,
   closedBefore?: number
 ): Occurrence[] {
+  const frozen = frozenSpans(schedule);
+  if (frozen === null) return [];
   const off = schedule.utcOffset * 60;
   const localFrom = from + off;
   const day0 = localFrom - mod(localFrom, DAY);
@@ -85,6 +121,7 @@ export function occurrences(
       } else if (days.length > 0 && !days.includes(weekdayOf(localDay))) continue;
       const start = localDay + rule.at - off;
       const end = start + rule.duration;
+      if (frozen.some((f) => start < f.end && end > f.start)) continue;
       if (closedBefore !== undefined && end <= closedBefore) continue;
       out.push({ schedule: schedule.name, rule, start, end });
     }
@@ -158,6 +195,48 @@ export function dayBlocks(occs: Occurrence[], days: DayColumn[]): Block[] {
     }
     for (const b of blocks) b.lanes = laneEnds.length;
     out.push(...blocks);
+  });
+  return out;
+}
+
+export interface FrozenBlock {
+  /** The schedules it freezes: one, or for a freeze of all schedules
+   * those whose zone puts it here. */
+  schedules: string[];
+  freeze: Freeze;
+  shared: boolean;
+  /** Where the frozen span starts, also when the day cuts it. */
+  spanStart: number;
+  /** The part inside the day. */
+  start: number;
+  end: number;
+  day: number;
+}
+
+/** Every schedule's frozen spans cut at the calendar's day boundaries. A
+ * freeze of all schedules is one block for the schedules that share a
+ * zone, not one per schedule. */
+export function frozenBlocks(schedules: Schedule[], days: DayColumn[]): FrozenBlock[] {
+  const spans: { schedules: string[]; freeze: Freeze; shared: boolean; start: number; end: number }[] = [];
+  const sharedAt = new Map<string, string[]>();
+  for (const span of schedules.flatMap((s) => frozenSpans(s) ?? [])) {
+    const key = `${span.freeze.id}@${span.start}`;
+    const names = span.shared ? sharedAt.get(key) : undefined;
+    if (names) {
+      names.push(span.schedule);
+      continue;
+    }
+    const entry = { ...span, schedules: [span.schedule] };
+    if (span.shared) sharedAt.set(key, entry.schedules);
+    spans.push(entry);
+  }
+  const out: FrozenBlock[] = [];
+  days.forEach((day, di) => {
+    for (const span of spans) {
+      const a = Math.max(span.start, day.start);
+      const b = Math.min(span.end, day.end);
+      if (b > a) out.push({ ...span, spanStart: span.start, start: a, end: b, day: di });
+    }
   });
   return out;
 }

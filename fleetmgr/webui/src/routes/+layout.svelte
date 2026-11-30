@@ -42,6 +42,7 @@
     '/images/new': 'Add image',
     '/schedules': 'Schedules',
     '/schedules/new': 'New schedule',
+    '/schedules/freezes': 'Freeze dates',
     '/groups': 'Redundancy groups',
     '/groups/new': 'New group',
     '/config': 'Config',

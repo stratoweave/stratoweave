@@ -3,16 +3,18 @@
     SNAP_S,
     calendarOccurrences,
     dayBlocks,
+    frozenBlocks,
     localDays,
     moveRule,
     resizeRule,
     ruleForSpan,
     snapTime,
     type Block,
+    type FrozenBlock,
     type Occurrence
   } from '#lib/maintenance/occurrences.ts';
   import { SCHEDULE_COLOR_OTHER, scheduleColors } from '#lib/maintenance/palette.ts';
-  import { ruleText, scheduleRulesText } from '#lib/maintenance/schedule-form.ts';
+  import { freezeText, ruleText, scheduleRulesText } from '#lib/maintenance/schedule-form.ts';
   import type { MaintenanceWindow, Schedule } from '#lib/software/model.ts';
   import { clockLabel, dayLabel, formatClock, formatTimeOfDay, formatUtcOffset } from '#lib/core/time.ts';
 
@@ -97,6 +99,10 @@
   let columns = $derived(localDays(now, days));
   let blocks = $derived(dayBlocks(calendarOccurrences(shown, columns), columns));
   let perDay = $derived(columns.map((_, i) => blocks.filter((b) => b.day === i)));
+  // Frozen days are hatched under the windows: in the schedule's colour,
+  // grey for a freeze of all schedules.
+  let frozen = $derived(frozenBlocks(shown, columns));
+  let frozenPerDay = $derived(columns.map((_, i) => frozen.filter((f) => f.day === i)));
   let byName = $derived(new Map(schedules.map((s) => [s.name, s])));
   let todayIndex = $derived(columns.findIndex((c) => now >= c.start && now < c.end));
   let viewerOffset = $derived(formatUtcOffset(-new Date(now * 1000).getTimezoneOffset()));
@@ -141,6 +147,11 @@
     const s = byName.get(o.schedule);
     const rule = s ? ` · ${ruleText(o.rule, s.utcOffset)}` : '';
     return `${o.schedule}: opens ${formatClock(o.start)}, closes ${formatClock(o.end)}${rule}`;
+  }
+
+  function describeFrozen(f: FrozenBlock): string {
+    const what = f.shared ? 'frozen for all schedules' : 'frozen';
+    return `${f.schedules.join(', ')}: ${what} · ${freezeText(f.freeze)}`;
   }
 
   function dayEls(): HTMLElement[] {
@@ -355,6 +366,15 @@
   </div>
   {#each columns as col, i (col.start)}
     <div class="day" class:today={i === todayIndex} data-col={i}>
+      {#each frozenPerDay[i] as f (`${f.shared ? '*' : f.schedules[0]}#${f.freeze.id}@${f.spanStart}`)}
+        <div
+          class="frozen"
+          title={drag ? undefined : describeFrozen(f)}
+          style:top={`${((f.start - col.start) / 3600) * hourPx}px`}
+          style:height={`${((f.end - f.start) / 3600) * hourPx}px`}
+          style:--frozen={f.shared ? 'var(--sw-text-muted)' : colorOf(f.schedules[0])}
+        ></div>
+      {/each}
       {#each perDay[i] as b, j (`${b.occurrence.schedule}#${b.occurrence.rule.id}@${b.occurrence.start}`)}
         {@const color = colorOf(b.occurrence.schedule)}
         {@const h = height(b)}
@@ -485,6 +505,17 @@
 
   .day.today {
     box-shadow: inset 0 0 0 1px var(--sw-accent-glow-strong);
+  }
+
+  .frozen {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--frozen) 28%, transparent) 0 2px,
+      transparent 2px 7px
+    );
   }
 
   .block {

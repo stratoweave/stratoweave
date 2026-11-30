@@ -20,6 +20,7 @@
       schedule={data.schedule}
       existingNames={data.existingNames}
       usage={data.usage}
+      sharedFreezes={data.sharedFreezes}
       now={Date.now() / 1000}
     />
   {/key}

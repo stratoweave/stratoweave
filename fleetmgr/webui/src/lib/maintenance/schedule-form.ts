@@ -2,7 +2,15 @@
 // (starts, ends, repeat), validated into the model's time of day, date,
 // duration and weekdays, and turned into the YANG-JSON the API takes.
 
-import type { Campaign, Device, MaintenanceWindow, Schedule, ScheduleJson } from '#lib/software/model.ts';
+import type {
+  Campaign,
+  Device,
+  Freeze,
+  FreezeJson,
+  MaintenanceWindow,
+  Schedule,
+  ScheduleJson
+} from '#lib/software/model.ts';
 import { formatDuration, formatTimeOfDay, formatUtcOffset } from '#lib/core/time.ts';
 import { WEEKDAYS, dateDay, dateWeekday, dayDate, type Weekday } from './occurrences';
 
@@ -76,11 +84,20 @@ export interface WindowDraft {
   duration: number | null;
 }
 
+/** A freeze row: dates YYYY-MM-DD as the date inputs give them. */
+export interface FreezeDraft {
+  id: number;
+  label: string;
+  start: string;
+  end: string;
+}
+
 export interface ScheduleDraft {
   name: string;
   /** Minutes east of UTC. */
   utcOffset: number;
   windows: WindowDraft[];
+  freezes: FreezeDraft[];
 }
 
 /** A draft row for a window of the model. */
@@ -103,7 +120,11 @@ export function newWindowDraft(id: number, at = 79200): WindowDraft {
   return windowDraft({ id, description: '', at, date: '', duration: 4 * 3600, days: [] });
 }
 
-/** The lowest id no window has yet. */
+export function freezeDraft(f: Freeze): FreezeDraft {
+  return { id: f.id, label: f.description, start: f.start, end: f.end };
+}
+
+/** The lowest id no window, or no freeze, has yet. */
 export function freeWindowId(windows: { id: number }[]): number {
   const used = new Set(windows.map((w) => w.id));
   let id = 1;
@@ -118,11 +139,16 @@ function browserOffset(): number {
 }
 
 export function emptyDraft(): ScheduleDraft {
-  return { name: '', utcOffset: browserOffset(), windows: [newWindowDraft(1)] };
+  return { name: '', utcOffset: browserOffset(), windows: [newWindowDraft(1)], freezes: [] };
 }
 
 export function draftFromSchedule(s: Schedule): ScheduleDraft {
-  return { name: s.name, utcOffset: s.utcOffset, windows: s.windows.map(windowDraft) };
+  return {
+    name: s.name,
+    utcOffset: s.utcOffset,
+    windows: s.windows.map(windowDraft),
+    freezes: s.freezes.map(freezeDraft)
+  };
 }
 
 /** "22:00", "7:30", "12:07:18" -> seconds after midnight; null when
@@ -186,6 +212,11 @@ export function withRepeat(w: WindowDraft, repeat: Repeat, date: string): Window
   return { ...w, repeat, days, date: repeat === 'once' && !w.date ? date : w.date };
 }
 
+/** Today's local date in a schedule's zone. */
+export function todayDate(now: number, utcOffset: number): string {
+  return dayDate(Math.floor((now + utcOffset * 60) / DAY));
+}
+
 /** The local date in a schedule's zone of the next time a window at
  * `at` opens: today while its time is ahead, else tomorrow. */
 export function nextDate(now: number, utcOffset: number, at: number | null): string {
@@ -239,7 +270,7 @@ export function utcOffsetOptions(current: number): { value: string; label: strin
 export interface DraftValidation {
   ok: boolean;
   /** By field: name, window.<id>.at, window.<id>.date, window.<id>.end,
-   * window.<id>.days. */
+   * window.<id>.days, freeze.<id>.start, freeze.<id>.end. */
   errors: Record<string, string>;
   warnings: string[];
 }
@@ -269,6 +300,22 @@ function sameStartError(windows: (MaintenanceWindow | null)[], i: number): strin
   return '';
 }
 
+// /schedules/new and /schedules/freezes are pages, not schedules.
+const RESERVED_NAMES = ['new', 'freezes'];
+
+/** By field: freeze.<id>.start, freeze.<id>.end. */
+export function freezeErrors(freezes: FreezeDraft[]): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const f of freezes) {
+    const first = dateDay(f.start);
+    const last = dateDay(f.end);
+    if (first === null) errors[`freeze.${f.id}.start`] = 'Pick the first day.';
+    if (last === null) errors[`freeze.${f.id}.end`] = 'Pick the last day.';
+    else if (first !== null && last < first) errors[`freeze.${f.id}.end`] = 'Ends before it starts.';
+  }
+  return errors;
+}
+
 export function validateScheduleDraft(
   draft: ScheduleDraft,
   existingNames: string[],
@@ -285,6 +332,8 @@ export function validateScheduleDraft(
       errors['name'] = 'Letters, digits, dots, dashes and underscores; it becomes part of a URL.';
     } else if (existingNames.includes(name)) {
       errors['name'] = `${name} already exists.`;
+    } else if (RESERVED_NAMES.includes(name)) {
+      errors['name'] = `${name} is the name of a page.`;
     }
   }
   const parsed = draft.windows.map(draftWindow);
@@ -310,6 +359,7 @@ export function validateScheduleDraft(
       errors[`window.${w.id}.days`] = 'Pick at least one day.';
     }
   });
+  Object.assign(errors, freezeErrors(draft.freezes));
   if (draft.windows.length === 0) {
     warnings.push('Without windows the schedule offers no time: campaigns defaulting to it and devices bound to it plan nothing.');
   }
@@ -335,6 +385,15 @@ export function draftWindow(w: WindowDraft): MaintenanceWindow | null {
   };
 }
 
+/** The freeze row as a freeze of the model; null while it does not
+ * parse. */
+export function draftFreeze(f: FreezeDraft): Freeze | null {
+  const first = dateDay(f.start);
+  const last = dateDay(f.end);
+  if (first === null || last === null || last < first) return null;
+  return { id: f.id, description: f.label.trim(), start: f.start, end: f.end };
+}
+
 /** The draft as a parsed schedule. Rows that do not parse are left out,
  * so a half-typed draft still previews. */
 export function draftToSchedule(draft: ScheduleDraft): Schedule {
@@ -344,7 +403,24 @@ export function draftToSchedule(draft: ScheduleDraft): Schedule {
     if (window !== null) windows.push(window);
   }
   windows.sort((a, b) => a.at - b.at || a.id - b.id);
-  return { name: draft.name.trim(), utcOffset: draft.utcOffset, windows };
+  return {
+    name: draft.name.trim(),
+    utcOffset: draft.utcOffset,
+    windows,
+    freezes: draftFreezes(draft.freezes),
+    sharedFreezes: []
+  };
+}
+
+/** The freeze rows that parse, as freezes of the model. */
+export function draftFreezes(rows: FreezeDraft[]): Freeze[] {
+  const freezes: Freeze[] = [];
+  for (const f of rows) {
+    const freeze = draftFreeze(f);
+    if (freeze !== null) freezes.push(freeze);
+  }
+  freezes.sort((a, b) => a.start.localeCompare(b.start) || a.id - b.id);
+  return freezes;
 }
 
 /** The draft as a save would store it, to tell an edited draft from the
@@ -354,7 +430,12 @@ export function draftKey(draft: ScheduleDraft): string {
   const rows = draft.windows.map((w) =>
     JSON.stringify(draftWindow(w) ?? [w.id, w.label, w.at.trim(), w.end.trim(), w.endDay, w.repeat, w.days, w.date])
   );
-  return JSON.stringify([draft.name.trim(), draft.utcOffset, rows.sort()]);
+  return JSON.stringify([draft.name.trim(), draft.utcOffset, rows.sort(), freezesKey(draft.freezes)]);
+}
+
+/** The freeze rows as a save would store them, in any order. */
+export function freezesKey(rows: FreezeDraft[]): string {
+  return JSON.stringify(rows.map((f) => JSON.stringify(draftFreeze(f) ?? [f.id, f.label, f.start, f.end])).sort());
 }
 
 /** The draft row a rule of draftToSchedule(draft) came from. */
@@ -365,7 +446,7 @@ export function rowOfRule(draft: ScheduleDraft, rule: MaintenanceWindow): Window
 /** The wire entry. The offset is always sent: a PUT replaces the entry,
  * and an omitted leaf would fall back to the model default. */
 export function scheduleToJson(s: Schedule): ScheduleJson {
-  return {
+  const json: ScheduleJson = {
     name: s.name,
     'utc-offset': s.utcOffset,
     window: s.windows.map((w) => {
@@ -376,6 +457,14 @@ export function scheduleToJson(s: Schedule): ScheduleJson {
       return entry;
     })
   };
+  if (s.freezes.length > 0) json.freeze = s.freezes.map(freezeToJson);
+  return json;
+}
+
+export function freezeToJson(f: Freeze): FreezeJson {
+  const entry: FreezeJson = { id: f.id, start: f.start, end: f.end };
+  if (f.description) entry.description = f.description;
+  return entry;
 }
 
 /** Creation merges into the datastore root under the module wrapper: the
@@ -429,6 +518,24 @@ export function windowText(w: MaintenanceWindow): string {
   const one = once !== null ? dateWeekday(once) : w.days.length === 1 ? WEEKDAYS.indexOf(w.days[0] as Weekday) : -1;
   if (one >= 0) return `${days} ${formatTimeOfDay(w.at)} – ${DAY_NAMES[WEEKDAYS[(one + endDay) % 7]]} ${end}`;
   return `${days} ${formatTimeOfDay(w.at)}–${end} +${endDay} day${endDay === 1 ? '' : 's'}`;
+}
+
+/** "5 Dec 2026"; the text itself when it is not a date. */
+function shortDateText(date: string): string {
+  if (dateDay(date) === null) return date;
+  const [y, m, d] = date.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+
+/** "20 Dec 2026 – 4 Jan 2027", "5 Dec 2026". */
+export function freezeDaysText(f: Freeze): string {
+  return f.start === f.end ? shortDateText(f.start) : `${shortDateText(f.start)} – ${shortDateText(f.end)}`;
+}
+
+/** freezeDaysText after the label, if any: "year end: 20 Dec 2026 – 4 Jan
+ * 2027". */
+export function freezeText(f: Freeze): string {
+  return f.description ? `${f.description}: ${freezeDaysText(f)}` : freezeDaysText(f);
 }
 
 /** windowText after the label, if any: "weeknights: Mon–Fri 22:00–01:00". */

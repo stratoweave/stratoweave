@@ -180,6 +180,22 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   add one, in quarter-hour steps. A rule has one opening time, so moving
   one window moves all of its weekdays in time; sideways only the dragged
   weekday moves. A one-time window moves its date.
+- A schedule's `freeze` list, keyed by `id` like the windows, holds local
+  days on which no window runs: `start` and `end` dates, both included,
+  and an optional `description` shown as the label. A window open for any
+  part of a frozen day is left out whole, as the planner does. The editor
+  lists them under Freeze dates; a new one is today in the schedule's
+  zone, and a new first day takes the last one along when it would end
+  before it. The calendars hatch frozen days in the schedule's colour and
+  the schedules table lists them under the windows.
+- The `freeze` list of `maintenance:schedules` itself freezes all
+  schedules, each in its own zone; a campaign without a schedule does not
+  freeze. Freeze dates on the schedules page edits it at
+  /schedules/freezes, so a new schedule cannot be named `freezes` (nor
+  `new`). A save writes each freeze on its own: DELETE the removed ones,
+  PUT the changed ones and PATCH the new ones into the datastore root; a
+  PUT of the list would need the whole schedules container. The calendars
+  hatch these days grey, one block for the schedules that share a zone.
 - Add device and Import PATCH new fleet entries. `credentials` has the
   username, the password when typed and the private key file picked, as one
   `key` entry named by the file name; the file is read in the browser, and

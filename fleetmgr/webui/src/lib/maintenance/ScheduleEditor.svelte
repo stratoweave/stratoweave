@@ -15,6 +15,7 @@
     restconfPutJson,
     wrapListEntryBody
   } from '#lib/core/restconf/client.ts';
+  import FreezeRows from '#lib/maintenance/FreezeRows.svelte';
   import WeekCalendar from '#lib/maintenance/WeekCalendar.svelte';
   import { HORIZON_DAYS, WEEKDAYS, occurrences } from '#lib/maintenance/occurrences.ts';
   import { scheduleColors } from '#lib/maintenance/palette.ts';
@@ -29,6 +30,7 @@
     emptyDraft,
     endDayOptions,
     freeWindowId,
+    freezeText,
     labelledWindowText,
     newWindowDraft,
     nextDate,
@@ -39,6 +41,7 @@
     windowText,
     scheduleCreatePatch,
     scheduleToJson,
+    todayDate,
     usageChangeText,
     validateScheduleDraft,
     withDayToggled,
@@ -52,7 +55,13 @@
     type ScheduleUsage,
     type WindowDraft
   } from '#lib/maintenance/schedule-form.ts';
-  import { DATA_ROOT, SCHEDULE_LIST_ROOT, type MaintenanceWindow, type Schedule } from '#lib/software/model.ts';
+  import {
+    DATA_ROOT,
+    SCHEDULE_LIST_ROOT,
+    type Freeze,
+    type MaintenanceWindow,
+    type Schedule
+  } from '#lib/software/model.ts';
   import { clockLabel, dayLabel, formatDuration, sameLocalDay } from '#lib/core/time.ts';
 
   interface Props {
@@ -60,11 +69,13 @@
     schedule: Schedule | null;
     existingNames: string[];
     usage: ScheduleUsage;
+    /** The freezes of all schedules. */
+    sharedFreezes: Freeze[];
     /** Unix seconds. */
     now: number;
   }
 
-  let { schedule, existingNames, usage, now }: Props = $props();
+  let { schedule, existingNames, usage, sharedFreezes, now }: Props = $props();
 
   const isNew = untrack(() => schedule === null);
   const loaded = untrack(() => (schedule ? draftFromSchedule(schedule) : emptyDraft()));
@@ -109,7 +120,7 @@
   // yet are simply not drawn.
   let preview = $derived(draftToSchedule(draft));
   let previewName = $derived(preview.name || 'new schedule');
-  let previewSchedule = $derived<Schedule>({ ...preview, name: previewName });
+  let previewSchedule = $derived<Schedule>({ ...preview, name: previewName, sharedFreezes });
   let colors = $derived(scheduleColors([...existingNames, previewName]));
   let upcomingAll = $derived(occurrences(previewSchedule, now, HORIZON_DAYS, now));
   let upcoming = $derived(upcomingAll.slice(0, 8));
@@ -475,6 +486,21 @@
           <span class="warning">{warning}</span>
         {/each}
       </div>
+    </Section>
+    <Section title="Freeze dates" description="A window that touches one of these days does not run.">
+      <FreezeRows
+        freezes={draft.freezes}
+        {errors}
+        today={() => todayDate(now, draft.utcOffset)}
+        onchange={(freezes) => (draft = { ...draft, freezes })}
+        ontouch={() => (touched = true)}
+      />
+      {#if sharedFreezes.length > 0}
+        <p class="hint">
+          Frozen for all schedules: {sharedFreezes.map(freezeText).join(' · ')}.
+          <a href="/schedules/freezes">Edit</a>
+        </p>
+      {/if}
     </Section>
   </section>
 

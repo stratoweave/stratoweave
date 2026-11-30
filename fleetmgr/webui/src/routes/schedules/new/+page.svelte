@@ -15,6 +15,7 @@
     schedule={null}
     existingNames={data.existingNames}
     usage={{ boundDevices: 0, defaultOf: [] }}
+    sharedFreezes={data.sharedFreezes}
     now={Date.now() / 1000}
   />
 {/if}
