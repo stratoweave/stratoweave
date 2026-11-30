@@ -18,7 +18,8 @@
   let { data }: PageProps = $props();
 
   const uid = $props.id();
-  const URL_BASE_TIP = 'Devices fetch an image from this URL followed by its file path. A device with the SCP adapter gets its images sent instead.';
+  const URL_BASE_TIP =
+    'Devices fetch an image from this URL followed by its file path. In an scp URL the path starts in the login\'s home folder; // after the host starts it at /. A device with the SCP adapter gets its images sent instead.';
   const BANDWIDTH_TIP = 'The most that the prepares of one campaign use together, for a campaign that sets none.';
   let dragging = $state(false);
   let statusMessage = $state<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -50,7 +51,7 @@
   // typing changes urlBase, so the dots are never saved.
   let editingUrlBase = $state(false);
 
-  /** scp://admin:••••@host:/images/ for scp://admin:secret@host:/images/. */
+  /** scp://admin:••••@host//images/ for scp://admin:secret@host//images/. */
   function maskPassword(url: string): string {
     const m = /^((?:[a-z][a-z0-9+.-]*:\/\/)?)([^/]*)@/i.exec(url);
     const colon = m ? m[2].indexOf(':') : -1;
@@ -145,7 +146,7 @@
       <input
         id={`${uid}-url-base`}
         class="input mono"
-        placeholder="e.g. scp://user:password@host:/images/"
+        placeholder="e.g. scp://user:password@host//srv/images/"
         title={URL_BASE_TIP}
         aria-describedby={`${uid}-url-base-tip`}
         value={editingUrlBase ? urlBase : maskPassword(urlBase)}
