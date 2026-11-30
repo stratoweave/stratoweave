@@ -1120,6 +1120,8 @@
   campaign page's failed devices have one for all of them. It raises each
   member's `attempt`, so that the campaign takes it as a new member, also
   one that a complete campaign freed.
+- The campaign page says when the campaign was complete, and has no Pause
+  then. An image's page names the campaigns that use the image.
 - The devices and device pages show whether each device can be reached.
   [#816]
 - The redundancy group pages set a group's `failure-policy` next to its

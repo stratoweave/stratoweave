@@ -124,6 +124,9 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   For a campaign that leaves them to the plan and the image list, the form
   shows the plan's `prepare-between-windows` next to an automatic Between
   windows, and its `prepare-max-bandwidth` in an empty Max bandwidth.
+- A campaign's `state/completed` says when it was complete: every member
+  done, and freed for other campaigns. The campaign page shows it and
+  offers no Pause then.
 - Reads of the fleet and of the campaigns ask with the RFC 8040 `fields`
   parameter for only what the page shows; `src/lib/software/model.ts` has
   one constant per selection. The fleet list (`data/fleetmgr:fleet`
@@ -306,7 +309,8 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back`.
   The `succeeded` counter includes `up-to-date`, `failed` includes
   `rolled-back`; `pending`/`unknown` count into nothing, so counters need
-  not sum to `total`. Status is not latched — it tracks live device state.
+  not sum to `total`. Status is not latched — it tracks live device state
+  until the campaign is complete and keeps each member's result.
 - The Config page shows layer 0, the top's configuration, from
   `GET /layer/0` (next to RESTCONF, not under it): `content=config`,
   `nonconfig` (the state its transforms publish, such as campaign
@@ -346,9 +350,10 @@ adds no semantics the model does not carry —
 anything done here can be done identically over NETCONF or plain RESTCONF.
 Two rules go beyond the model, in the wizard and on the campaign page: a
 newly set deadline must lie ahead, and the pace comes from a deadline or a
-number of devices at once, not both. Nothing is latched: status tracks
-live device state. Pause merges `admin-state: plan`: members that upgrade
-stop before their install and go on when the campaign runs again.
+number of devices at once, not both. Status tracks live device state
+until the campaign is complete. Pause merges `admin-state: plan`:
+members that upgrade stop before their install and go on when the
+campaign runs again.
 
 With `allow-staging` (Prepare ahead), members copy their image before
 their window. A member's prepare is scheduled, preparing, retrying,

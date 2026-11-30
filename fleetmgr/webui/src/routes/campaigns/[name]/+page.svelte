@@ -395,6 +395,9 @@
   });
 
   let unplacedSet = $derived(new Set(campaign?.plan?.unplaced ?? []));
+  /** When the campaign was complete and freed its members; null while it
+   * is not. A new member or a new attempt makes it incomplete again. */
+  let completed = $derived(counters?.completed ?? null);
 
   function passes(r: DeviceStatusRow, f: RowFilter): boolean {
     if (f === '') return true;
@@ -410,9 +413,8 @@
   });
   let paged = $derived(paginate(filteredRows, page, PAGE_SIZE));
 
-  // No "done" claim anywhere: status is not latched, it tracks live device
-  // state. The pill by the name says whether it runs, is planned or is
-  // paused; this line says what goes on.
+  // The pills by the name say whether it runs, is planned or is paused, and
+  // when it was complete; this line says what goes on.
   let summary = $derived.by(() => {
     const c = campaign;
     if (!c) return '';
@@ -603,6 +605,11 @@
       <div class="title">
         <h1>{campaign.name}</h1>
         <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} />
+        {#if completed !== null}
+          <span class="pill success" title="Every device is done, and the campaign has freed them for other campaigns.">
+            complete {formatClock(completed, now)}
+          </span>
+        {/if}
       </div>
       {#if summary}
         <p class="summary">{summary}</p>
@@ -633,7 +640,8 @@
         >
           Run
         </button>
-      {:else}
+      {:else if completed === null}
+        <!-- A complete campaign writes nothing more to its devices. -->
         <button
           class="btn btn-secondary"
           type="button"
