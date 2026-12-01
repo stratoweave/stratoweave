@@ -5,6 +5,7 @@ import ssh
 import ssh_config
 import std.xml as xml
 
+import auth as swauth
 import db as swdb
 import device as swdev
 import logs as swlogs
@@ -159,31 +160,29 @@ class SystemSettings(value):
     http_port: int
     netconf_port: int
     netconf_host_key_path: ?str
-    netconf_user: str
-    netconf_password: str
     netconf_ssh: SshTransportSettings
     exit_on_done: bool
     log: swlogs.LogSettings
     software_image_dir: ?str
+    auth_bootstrap: ?(user: str, password: str)
 
     def __init__(self, startup_config_files: list[str], db_spec: ?str,
                  http_port: int, netconf_port: int,
                  netconf_host_key_path: ?str,
-                 netconf_user: str, netconf_password: str,
                  netconf_ssh: SshTransportSettings,
                  exit_on_done: bool, log: swlogs.LogSettings,
-                 software_image_dir: ?str):
+                 software_image_dir: ?str,
+                 auth_bootstrap: ?(user: str, password: str)=None):
         self.startup_config_files = startup_config_files
         self.db_spec = db_spec
         self.http_port = http_port
         self.netconf_port = netconf_port
         self.netconf_host_key_path = netconf_host_key_path
-        self.netconf_user = netconf_user
-        self.netconf_password = netconf_password
         self.netconf_ssh = netconf_ssh
         self.exit_on_done = exit_on_done
         self.log = log
         self.software_image_dir = software_image_dir
+        self.auth_bootstrap = auth_bootstrap
 
     @staticmethod
     def parser() -> argconf.Parser:
@@ -197,20 +196,14 @@ class SystemSettings(value):
         p.add_int("http.port", default=80, help="HTTP listen port")
         p.add_int("netconf.port", default=830, help="NETCONF SSH listen port")
         p.add_str(
-            "netconf.user", default="admin",
-            help="NETCONF SSH username (v1 static credential)"
-        )
-        p.add_str(
-            "netconf.password", default="admin",
-            help="NETCONF SSH password (v1 static credential)"
-        )
-        p.add_str(
             "netconf.ssh.host_key",
             help="SSH host key file for NETCONF; ephemeral in-memory key if unset"
         )
         SshTransportSettings.declare(p, "netconf.ssh")
         p.add_bool("exit_on_done", help="Exit after startup config has been applied")
         p.add_str("software.image_dir", help="Folder with software image files; none if unset")
+        p.add_str("auth.bootstrap_user", help="User that the startup configuration gets, with auth.bootstrap_password")
+        p.add_str("auth.bootstrap_password", help="Password of auth.bootstrap_user")
         swlogs.LogSettings.declare(p)
         return p
 
@@ -220,18 +213,24 @@ class SystemSettings(value):
               environment: ?dict[str, str]=None) -> SystemSettings:
         """Resolve system settings without reading process state or files."""
         args = SystemSettings.parser().parse(argv, system_settings, environment)
+        user = args.get_opt_str("auth.bootstrap_user")
+        password = args.get_opt_str("auth.bootstrap_password")
+        bootstrap: ?(user: str, password: str) = None
+        if user is not None and password is not None and password != "":
+            bootstrap = (user=user, password=password)
+        elif user is not None or password is not None:
+            raise argconf.ConfigurationError("auth.bootstrap_user and auth.bootstrap_password go together, with a password that is not empty")
         return SystemSettings(
             args.get_str_list("startup_config_files"),
             args.get_opt_str("db"),
             args.get_int("http.port"),
             args.get_int("netconf.port"),
             args.get_opt_str("netconf.ssh.host_key"),
-            args.get_str("netconf.user"),
-            args.get_str("netconf.password"),
             SshTransportSettings.read(args, "netconf.ssh"),
             args.get_bool("exit_on_done"),
             swlogs.LogSettings.read(args),
-            args.get_opt_str("software.image_dir"))
+            args.get_opt_str("software.image_dir"),
+            bootstrap)
 
 
 NS_SW_RFS = "http://stratoweave.org/yang/stratoweave-rfs"
@@ -290,10 +289,18 @@ actor Lifecycle(logs: swlogs.Logs, env_exit: action(int) -> None):
         env_exit(code)
 
 
-actor StartupConfigApplier(startup_config_files: list[str], exit_on_done: bool, top_schema: yschema.DRoot, cfs: ttt.Layer, exit: action(int) -> None, rfcap: file.ReadFileCap, log_handler: logging.Handler):
+actor StartupConfigApplier(startup_config_files: list[str], bootstrap: ?(user: str, password: str), exit_on_done: bool, top_schema: yschema.DRoot, cfs: ttt.Layer, applied: com() -> None, exit: action(int) -> None, rfcap: file.ReadFileCap, log_handler: logging.Handler):
+    """Apply the startup configuration files and the bootstrap user to cfs.
+    Call applied when TTT has committed them, or at once when there are
+    none."""
 
     def __startup__():
         log = logging.Logger(log_handler)
+
+        def _committed(result):
+            # A failed edit also reaches _conf_load_done, which exits
+            if not isinstance(result, Exception):
+                applied()
 
         def _conf_load_done(result):
             if isinstance(result, Exception):
@@ -321,13 +328,24 @@ actor StartupConfigApplier(startup_config_files: list[str], exit_on_done: bool, 
                     log.error("Error reading config file", {"config_file": filename, "error": e})
                     exit(1)
                     return
+            boot = bootstrap
+            if boot is not None:
+                try:
+                    doc = swauth.bootstrap_config(cfs, boot.user, boot.password)
+                    input_merge = ygdata.merge(input_merge, yxml.from_xml(top_schema, xml.decode(doc), loose=True))
+                except Exception as e:
+                    log.error("Error in the bootstrap user", {"error": e})
+                    exit(1)
+                    return
 
             log.info("Applying config file(s)...")
             session = cfs.newsession()
-            session.edit_config(input_merge, None, _conf_load_done)
+            session.edit_config(input_merge, _committed, _conf_load_done)
 
-        if len(startup_config_files) > 0:
+        if len(startup_config_files) > 0 or bootstrap is not None:
             after 0.5: _apply()
+        else:
+            applied()
 
 
 

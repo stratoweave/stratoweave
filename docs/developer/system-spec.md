@@ -87,6 +87,10 @@ modules that are shipped with StratoWeave:
  Add it to the top layer. The
  files themselves go into the image folder (`--software.image-dir`) over
  `/image-file`, where `/image-folder` and `/image-move` keep them in folders.
+* `swyang.users` adds the user list, `/users`: the users that log in to the
+ NETCONF and HTTP servers; see [Users and logins](../operations/users.md).
+ StratoWeave adds it to the top layer of every application itself, so the
+ layer definitions need not list it.
 
 SORESPO also adds YANG modules of the `tmf` package to its CFS layer. This is
 its call, where `tmf_yang` is the module `tmf.tmf_yang`:
