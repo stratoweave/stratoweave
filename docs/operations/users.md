@@ -148,8 +148,8 @@ Each server logs its logins in its own file, `netconf.log` or `http.log`:
 | `Login refused` | `warning` | A password is refused |
 | `Login refused` | `debug` | A key is refused; clients try their keys before a password |
 
-Each line has the `user` and the `method`, `password` or `publickey`, and in
-`netconf.log` the `address` and `port` of the client. The
+Each line has the `user`, the `method`, `password` or `publickey`, and the
+`address` and `port` of the client. The
 default level is `warning`, so accepted logins are written only when the
 level of the server's part is `info` or more detailed; see
 [Logging](run.md#logging). At `info`, `http.log` has a `Login accepted` line
