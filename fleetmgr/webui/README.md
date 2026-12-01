@@ -58,7 +58,11 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   from their defaults, and opens the campaign page, which shows the plan
   and sets schedule and pace.
 - The image list's `url-base`, set on the images page, is where devices
-  fetch images from: url-base followed by the image name.
+  fetch images from: url-base followed by the image's `file`. A device
+  with the `scp` extra adapter gets its images sent over SCP instead. The
+  same card sets `prepare-max-bandwidth`, the cap of a campaign that sets
+  none, in Mbit/s in the form and bits/s as a string in the leaf. An empty
+  field stores the default, 1 Gbit/s.
 - Each fleet device entry carries config-false `state/platform`: `os`,
   `version`, `model` and `serial-number` as the device reports them, absent
   until it has connected. The devices list shows them and filters by model.
@@ -93,12 +97,16 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   or false, `prepare-between-windows` and `prepare-max-bandwidth`, in
   Mbit/s in the form and bits/s as a string in the leaf; unticked, a save
   leaves them as they are. Prepare again, on a member's page, merges the
-  member's `prepare-attempt` one higher, as the page last read it.
+  member's `prepare-attempt` one higher, as the page last read it. Try
+  again, on the page of a member whose status for its `attempt` is
+  `failed`, `rolled-back` or `not-started`, and for all such members on the
+  campaign page, merges each member's `attempt` one higher.
 - Progress is config-false `state` under each campaign, merged into GET
   responses; each `device-status` row also carries `version`, `model`,
   `stage`, `reason`, the `precheck` and `postcheck` verdicts, the `attempt`
   its status is for and, while the campaign holds the member, `held` and
-  `held-by`. The progress bar comes from the counters `total`,
+  `held-by`. While a `prepare` job transfers the image, its `progress`
+  draws a bar and the UI drops the bytes from its `message`. The progress bar comes from the counters `total`,
   `in-progress`, `succeeded`, `up-to-date`, `failed` and `held`, read with
   `fields` between state reads of a large campaign, and splits `held` into
   not answered and the rest by the last rows read. The redundancy groups card and the timeline's colours take
@@ -117,6 +125,9 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   For a campaign that leaves them to the plan and the image list, the form
   shows the plan's `prepare-between-windows` next to an automatic Between
   windows, and its `prepare-max-bandwidth` in an empty Max bandwidth.
+- A campaign's `state/completed` says when it was complete: every member
+  done, and freed for other campaigns. The campaign page shows it and
+  offers no Pause then.
 - Reads of the fleet and of the campaigns ask with the RFC 8040 `fields`
   parameter for only what the page shows; `src/lib/software/model.ts` has
   one constant per selection. The fleet list (`data/fleetmgr:fleet`
@@ -201,9 +212,12 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   `key` entry named by the file name; the file is read in the browser, and
   one with a passphrase is refused, since the adapters take none. With an
   address the entry gets an `address` named `oob` and needs a password or a
-  key; without one it is a mock. CLI over SSH adds `extra-adapter`
-  `iosxe-cli`, with the port typed; Import adds it only to the lines with
-  an address, as the CLI of a mock never connects.
+  key; without one it is a mock. Over SSH adds the `extra-adapter` entries
+  `iosxe-cli` (IOS XE CLI) and `scp` (SCP, on by default), both with the
+  port typed, only to a device with an address.
+- A device's page sets its settings in one form, `file-transfer/vrf`
+  among them, and its `extra-adapter` list, which offers `iosxe-cli` and
+  `scp`.
 - A device binds to a schedule with the `schedule` leaf on its fleet
   entry. Binding merges, so one PATCH binds any number of devices (1000
   in about a second). Unbinding PUTs each entry back without the leaf,
@@ -230,7 +244,10 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   `/image-file/{file}`, where a 404 counts as removed. The form requires
   `os`, `version` and a model, though the YANG does not. A model is added
   by Enter or by picking a suggestion; other text left in the model field
-  blocks the save, so a half-typed model is neither lost nor saved.
+  blocks the save, so a half-typed model is neither lost nor saved. The
+  suggestions are the models the fleet's devices report in
+  `state/platform/model`, with how many devices report each, read with
+  `fields`, then the models only other images list.
 - An image also has a `family` and a `default` flag. A family has at most
   one default; the YANG says so, but the server does not check it yet, so
   the UI keeps it. Ticking Default in the form takes the default over
@@ -296,7 +313,8 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back`.
   The `succeeded` counter includes `up-to-date`, `failed` includes
   `rolled-back`; `pending`/`unknown` count into nothing, so counters need
-  not sum to `total`. Status is not latched — it tracks live device state.
+  not sum to `total`. Status is not latched — it tracks live device state
+  until the campaign is complete and keeps each member's result.
 - The Config page shows layer 0, the top's configuration, from
   `GET /layer/0` (next to RESTCONF, not under it): `content=config`,
   `nonconfig` (the state its transforms publish, such as campaign
@@ -336,9 +354,10 @@ adds no semantics the model does not carry —
 anything done here can be done identically over NETCONF or plain RESTCONF.
 Two rules go beyond the model, in the wizard and on the campaign page: a
 newly set deadline must lie ahead, and the pace comes from a deadline or a
-number of devices at once, not both. Nothing is latched: status tracks
-live device state. Pause merges `admin-state: plan`: members that upgrade
-stop before their install and go on when the campaign runs again.
+number of devices at once, not both. Status tracks live device state
+until the campaign is complete. Pause merges `admin-state: plan`:
+members that upgrade stop before their install and go on when the
+campaign runs again.
 
 With `allow-staging` (Prepare ahead), members copy their image before
 their window. A member's prepare is scheduled, preparing, retrying,

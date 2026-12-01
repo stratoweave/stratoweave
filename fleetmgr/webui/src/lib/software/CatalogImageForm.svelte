@@ -20,16 +20,17 @@
   import TokenSelect from '#lib/core/ui/TokenSelect.svelte';
   import { deleteImage } from '#lib/software/delete-image.ts';
   import { baseName, folderHref, joinPath, parentOf } from '#lib/software/image-tree.ts';
+  import { campaignHref } from '#lib/software/links.ts';
   import {
     IMAGE_FILE_TYPES,
     OS_NAMES,
     checksumsLabel,
     checksumsText,
     familyFromName,
-    imageCountLabel,
+    deviceCountLabel,
     imageErrors,
     imageFromFileName,
-    knownModels,
+    modelSuggestions,
     otherDefaults,
     parseChecksums,
     previousImage,
@@ -68,9 +69,22 @@
     /** Why `images` could not be read. A save reads them again, so the
      * form works without them; only its checks and suggestions miss them. */
     loadError?: string;
+    /** The campaigns that name the image. */
+    campaigns?: string[];
+    /** The models the devices report, with how many report each. */
+    fleetModels?: [string, number][];
   }
 
-  let { image, images, onfiles, folder = '', file = '', loadError = '' }: Props = $props();
+  let {
+    image,
+    images,
+    onfiles,
+    folder = '',
+    file = '',
+    loadError = '',
+    campaigns = [],
+    fleetModels = []
+  }: Props = $props();
 
   const uid = $props.id();
   const isNew = untrack(() => image === null);
@@ -106,7 +120,7 @@
   let statusMessage = $state('');
   let form: HTMLElement | null = $state(null);
 
-  let modelOptions = $derived(knownModels(images).map(([value, count]) => ({ value, count })));
+  let modelOptions = $derived(modelSuggestions(images, fleetModels));
   let osOptions = $derived([...new Set([...OS_NAMES, ...images.map((i) => i.os)])]);
   let familyOptions = $derived([...new Set(images.map((i) => i.family).filter((f) => f))]);
 
@@ -237,6 +251,15 @@
 <div class="page-header">
   <div>
     <h1 class:mono={!isNew}>{isNew ? 'Add image' : stored}</h1>
+    {#if campaigns.length > 0}
+      <p
+        class="used-by"
+        title="A campaign keeps the image and its version for the devices it has let prepare or released: a save that changes the version fails."
+      >
+        Used by
+        {#each campaigns as c, i (c)}{#if i > 0},{' '}{/if}<a class="mono" href={campaignHref(c)}>{c}</a>{/each}
+      </p>
+    {/if}
   </div>
   <div class="page-actions">
     {#if !isNew}
@@ -321,7 +344,7 @@
       selected={models}
       label="Models"
       placeholder="add model"
-      countLabel={imageCountLabel}
+      countLabel={deviceCountLabel}
       required={true}
       invalid={!!shown.models}
       describedby={modelsMeta ? `${uid}-models-meta` : undefined}
@@ -413,6 +436,21 @@
 />
 
 <style>
+  .used-by {
+    margin: 4px 0 0;
+    font-size: var(--sw-text-sm);
+    color: var(--sw-text-secondary);
+  }
+
+  .used-by a {
+    color: var(--sw-accent-bright);
+    text-decoration: none;
+  }
+
+  .used-by a:hover {
+    color: var(--sw-accent);
+  }
+
   .form {
     max-width: 820px;
     display: grid;

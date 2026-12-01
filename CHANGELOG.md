@@ -1060,6 +1060,21 @@
   CLI over SSH box that gives the device the `iosxe-cli` extra adapter, on
   port 22 or the port typed. A device with an address needs a password or a
   key. Import gives the CLI only to the devices with an address. [#823]
+- The web UI's add and import device forms have IOS XE CLI and SCP boxes
+  under Over SSH, on port 22 or the port typed. SCP is on by default and
+  gives a device with an address the `scp` extra adapter, which sends it
+  its images from the image folder. A device's page offers `scp` as an
+  extra adapter, and sets the device's `file-transfer/vrf`.
+- The web UI's images page sets the image list's `prepare-max-bandwidth`
+  next to the URL base.
+- The web UI's image forms suggest the models that the devices report,
+  with how many devices report each, and then the models other images
+  list.
+- The web UI shows an image transfer as a progress bar with its percent,
+  without the bytes. A transfer of unknown size says how much in MB. The
+  campaign's device table fits a 1280 px screen without scrolling.
+- The demo images have sizes, and the IOS XE mock copies a file of the
+  image's size, so a demo transfer shows its percent.
 - The web UI works on narrow screens and has better contrast and
   accessibility. The campaign page leads with live progress and failures.
   [#679]
@@ -1109,6 +1124,15 @@
   campaign. The campaigns list shows when a campaign was complete, and a
   device's page shows, for a campaign that freed it, when the device was
   done and when it was freed, in place of its planned start.
+- A campaign member whose attempt failed has Try again on its page, and the
+  campaign page's failed devices have one for all of them. It raises each
+  member's `attempt`, so that the campaign takes it as a new member, also
+  one that a complete campaign freed.
+- The campaign page says when the campaign was complete, and has no Pause
+  then. An image's page names the campaigns that use the image.
+- A device's page lists only the campaigns that have not completed, and a
+  member's page says a complete campaign is complete, not running. The
+  image pills take a freed member's model from the fleet.
 - The devices and device pages show whether each device can be reached.
   [#816]
 - The redundancy group pages set a group's `failure-policy` next to its

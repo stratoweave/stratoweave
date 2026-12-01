@@ -10,7 +10,7 @@
   <LoadError message={data.loadError} />
 {:else if data.image !== null}
   {#key data.image.name}
-    <CatalogImageForm image={data.image} images={data.images} />
+    <CatalogImageForm image={data.image} images={data.images} campaigns={data.campaigns} fleetModels={data.fleetModels} />
   {/key}
 {:else}
   <section class="card">

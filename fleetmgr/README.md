@@ -66,8 +66,9 @@ its window opens.
 `demo-images.xml` fills the image list with test IOS XE images, the four
 families in three releases, each family in its own folder, `c1100`,
 `isr4300`, `c8000be` and `c8000v`, with 17.18.03a the default. The demo
-makes an empty file for each in `out/images`, sparse so it takes no disk,
-and keeps image files uploaded in the web UI there too. The processes use
+makes an empty file of each image's size in `out/images`, sparse so it
+takes no disk, and keeps image files uploaded in the web UI there too. The
+mocks copy files of the image's size, so a transfer shows its percent. The processes use
 these ports:
 
     process          HTTP          NETCONF

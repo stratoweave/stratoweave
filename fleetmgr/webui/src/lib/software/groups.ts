@@ -10,6 +10,7 @@ import type { ValidationResult } from '#lib/core/validation/types.ts';
 import {
   DEFAULT_PRIORITY,
   FLEET_DEVICE_LIST_ROOT,
+  isFailedStatus,
   type CampaignPlan,
   type Device,
   type DeviceStatusRow,
@@ -137,10 +138,6 @@ export interface CampaignGroup {
   holders: string[];
 }
 
-function isFailed(status: KnownStatus | undefined): boolean {
-  return status === 'failed' || status === 'rolled-back' || status === 'not-started';
-}
-
 /** Whether the member's device is in an unknown state: its run failed its
  * rollback, or its attempt did not start because the run of an earlier one
  * did. Such a member holds its groups until an operator acts, whatever
@@ -155,7 +152,7 @@ function memberState(status: KnownStatus, held: boolean): MemberState {
   if (held) return 'held';
   if (status === 'succeeded' || status === 'up-to-date') return 'done';
   if (status === 'in-progress') return 'upgrading';
-  if (isFailed(status)) return 'failed';
+  if (isFailedStatus(status)) return 'failed';
   return 'waiting';
 }
 

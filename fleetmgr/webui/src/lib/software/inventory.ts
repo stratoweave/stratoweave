@@ -5,6 +5,9 @@ import type { DeviceJson, FleetPatchJson } from '#lib/software/model.ts';
  * SSH. */
 export const CLI_ADAPTER = 'iosxe-cli';
 
+/** The extra adapter that sends images to a device over SCP. */
+export const SCP_ADAPTER = 'scp';
+
 /** A private key file as read in the browser. */
 export interface PrivateKey {
   /** The file name, which names the key in the device's credentials. */
@@ -24,13 +27,17 @@ export interface NewDeviceInput {
   /** Whether the device also connects to its CLI, as the CLI_ADAPTER
    * extra adapter. */
   cli: boolean;
-  /** The CLI's port as typed; '' for the adapter's own, 22. */
-  cliPort: string;
+  /** Whether it gets its images over SCP, as the SCP_ADAPTER extra
+   * adapter. */
+  scp: boolean;
+  /** The port of the SSH server that both log in to, as typed; '' for
+   * the adapters' own, 22. */
+  sshPort: string;
 }
 
-/** What import gives every device it adds. The CLI goes only to devices
- * with an address. */
-export type ImportShared = Pick<NewDeviceInput, 'type' | 'username' | 'password' | 'key' | 'cli' | 'cliPort'>;
+/** What import gives every device it adds. The CLI and SCP go only to
+ * devices with an address. */
+export type ImportShared = Pick<NewDeviceInput, 'type' | 'username' | 'password' | 'key' | 'cli' | 'scp' | 'sshPort'>;
 
 /** Devices per PATCH when importing in bulk. At 100k devices a PATCH costs
  * 0.6 s however small, so batches are big. Each flotilla gets about a
@@ -106,13 +113,12 @@ export function validateNewDevice(
     const bad = keyError(input.key.text);
     if (bad) errors['key'] = bad;
   }
-  if (input.cli) {
-    const cliPort = input.cliPort.trim();
-    if (!input.address.trim()) {
-      errors['cli'] = 'The CLI needs an address.';
-    } else if (cliPort && !validPort(cliPort)) {
-      errors['cli'] = 'Port must be 1-65535.';
-    }
+  // SCP is on by default; a mock gets neither adapter.
+  const sshPort = input.sshPort.trim();
+  if (input.cli && !input.address.trim()) {
+    errors['ssh'] = 'The IOS XE CLI needs an address.';
+  } else if ((input.cli || input.scp) && input.address.trim() && sshPort && !validPort(sshPort)) {
+    errors['ssh'] = 'Port must be 1-65535.';
   }
   return { ok: Object.keys(errors).length === 0, errors };
 }
@@ -135,8 +141,8 @@ export function parseImport(
   const errors: string[] = [];
   if (!shared.username.trim()) errors.push('no username');
   if (shared.key && keyError(shared.key.text)) errors.push('the key file cannot be used');
-  const cliPort = shared.cliPort.trim();
-  if (shared.cli && cliPort && !validPort(cliPort)) errors.push(`bad CLI port ${cliPort}`);
+  const sshPort = shared.sshPort.trim();
+  if ((shared.cli || shared.scp) && sshPort && !validPort(sshPort)) errors.push(`bad SSH port ${sshPort}`);
   const seen = new Set<string>();
   for (const [index, rawLine] of text.split('\n').entries()) {
     const line = rawLine.trim();
@@ -160,7 +166,7 @@ export function parseImport(
       errors.push(`line ${index + 1}: a port needs an address`);
       continue;
     }
-    inputs.push({ name, ...shared, address, port, cli: shared.cli && address !== '' });
+    inputs.push({ name, ...shared, address, port, cli: shared.cli && address !== '', scp: shared.scp && address !== '' });
   }
   if (!shared.password && !shared.key && inputs.some((input) => input.address)) {
     errors.push('devices with an address need a password or a key');
@@ -182,12 +188,11 @@ export function deviceEntries(inputs: NewDeviceInput[]): DeviceJson[] {
       const port = input.port.trim();
       if (port) oob.port = Number(port);
       entry.address = [oob];
-      if (input.cli) {
-        const cli: { type: string; port?: number } = { type: CLI_ADAPTER };
-        const cliPort = input.cliPort.trim();
-        if (cliPort) cli.port = Number(cliPort);
-        entry['extra-adapter'] = [cli];
-      }
+      const sshPort = input.sshPort.trim();
+      const adapters = [input.cli ? CLI_ADAPTER : '', input.scp ? SCP_ADAPTER : '']
+        .filter(Boolean)
+        .map((type) => (sshPort ? { type, port: Number(sshPort) } : { type }));
+      if (adapters.length > 0) entry['extra-adapter'] = adapters;
     } else {
       // No address means there is nothing to connect to: a mock.
       entry.mock = { enabled: true };

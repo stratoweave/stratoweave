@@ -15,7 +15,12 @@
   import PlanningFields from '#lib/software/PlanningFields.svelte';
   import PlanTimeline from '#lib/software/PlanTimeline.svelte';
   import PrepareBar from '#lib/software/PrepareBar.svelte';
-  import { getListEntryPath, restconfDelete, restconfPatchJson } from '#lib/core/restconf/client.ts';
+  import {
+    getListEntryPath,
+    restconfDelete,
+    restconfGetCachedOrNull,
+    restconfPatchJson
+  } from '#lib/core/restconf/client.ts';
   import { createPoller } from '#lib/core/polling/poller.ts';
   import { Announcer, CampaignLive, FAST_MS, type LiveFacts, type LiveView } from '#lib/software/campaign-live.ts';
   import {
@@ -45,13 +50,18 @@
   import {
     CAMPAIGN_LIST_ROOT,
     DATA_ROOT,
+    FLEET_DEVICE_MODELS,
     KNOWN_STATUSES,
     STATUS_LABEL,
     adminStatePatch,
     deviceStart,
+    isFailedStatus,
     isFinalStatus,
     joinState,
+    mayTryAgain,
     modeLabel,
+    parseFleetDeviceModels,
+    tryAgainPatch,
     type CampaignPlan,
     type DeviceStatusRow,
     type KnownStatus,
@@ -66,7 +76,7 @@
 
   let busy = $state(false);
   let actionError = $state('');
-  let confirmAction = $state<'run' | 'plan' | 'delete' | null>(null);
+  let confirmAction = $state<'run' | 'plan' | 'delete' | 'try' | null>(null);
 
   // Polled changes for a screen reader: emptied first, so that the same
   // words said again are read again.
@@ -175,10 +185,34 @@
     new Map<string, DeviceStatusRow>((campaign?.deviceStatus ?? []).map((r) => [r.device, r]))
   );
   let held = $derived(heldCounts(campaign?.deviceStatus ?? []));
+  // A member the campaign has freed has no model in its row; the fleet
+  // still has it. Read only when such a member is there.
+  let fleetModels = $state.raw(new Map<string, string>());
+  let needFleetModels = $derived(campaign?.devices.some((n) => !rowsByName.get(n)?.model) ?? false);
+  $effect(() => {
+    if (!needFleetModels) return;
+    let live = true;
+    restconfGetCachedOrNull<unknown>(FLEET_DEVICE_MODELS, fetch).then(
+      (json) => {
+        if (live) fleetModels = parseFleetDeviceModels(json);
+      },
+      () => {}
+    );
+    return () => {
+      live = false;
+    };
+  });
   // The image pills: the members by hardware model and the release they
   // upgrade to; each pill's tip names the image.
   let upgrades = $derived(
-    campaign ? upgradeCounts(campaign.devices, campaign.images, (n) => rowsByName.get(n)?.model ?? '', catalog) : []
+    campaign
+      ? upgradeCounts(
+          campaign.devices,
+          campaign.images,
+          (n) => rowsByName.get(n)?.model || fleetModels.get(n) || '',
+          catalog
+        )
+      : []
   );
 
   // Members that ran the target already take no cell in the timeline: they
@@ -372,11 +406,16 @@
     void live.reload();
   }
 
-  let failedRows = $derived(
-    (campaign?.deviceStatus ?? []).filter(
-      (r) => r.status === 'failed' || r.status === 'rolled-back' || r.status === 'not-started'
-    )
-  );
+  let failedRows = $derived((campaign?.deviceStatus ?? []).filter((r) => isFailedStatus(r.status)));
+  // The failed members that may be tried again, with their attempts. The
+  // rows can still list devices that left the campaign.
+  let retryable = $derived.by(() => {
+    const attempts = new Map((campaign?.devices ?? []).map((d, i) => [d, campaign?.attempts[i] ?? 0]));
+    return failedRows.flatMap((r) => {
+      const attempt = attempts.get(r.device);
+      return attempt !== undefined && mayTryAgain(r, attempt) ? [{ name: r.device, attempt }] : [];
+    });
+  });
 
   let statusCounts = $derived.by(() => {
     const counts = new Map<KnownStatus, number>();
@@ -387,6 +426,9 @@
   });
 
   let unplacedSet = $derived(new Set(campaign?.plan?.unplaced ?? []));
+  /** When the campaign was complete and freed its members; null while it
+   * is not. A new member or a new attempt makes it incomplete again. */
+  let completed = $derived(counters?.completed ?? null);
 
   function passes(r: DeviceStatusRow, f: RowFilter): boolean {
     if (f === '') return true;
@@ -402,9 +444,8 @@
   });
   let paged = $derived(paginate(filteredRows, page, PAGE_SIZE));
 
-  // No "done" claim anywhere: status is not latched, it tracks live device
-  // state. The pill by the name says whether it runs, is planned or is
-  // paused; this line says what goes on.
+  // The pills by the name say whether it runs, is planned or is paused, and
+  // when it was complete; this line says what goes on.
   let summary = $derived.by(() => {
     const c = campaign;
     if (!c) return '';
@@ -448,6 +489,11 @@
       title: 'Delete campaign',
       confirmLabel: 'Delete',
       confirmClass: 'btn-danger'
+    },
+    try: {
+      title: 'Try again',
+      confirmLabel: 'Try again',
+      confirmClass: 'btn-primary'
     }
   } as const;
 
@@ -477,6 +523,10 @@
     }
     if (confirmAction === 'plan')
       return 'Pause the campaign? Devices upgrading now stop before their install and go on when it runs again. Devices past their install finish.';
+    if (confirmAction === 'try') {
+      const which = retryable.length === 1 ? retryable[0].name : `the ${retryable.length.toLocaleString()} failed devices`;
+      return `Try ${which} again? The campaign takes each as a new member: it reads its release again and upgrades it in a window.`;
+    }
     return `Delete campaign ${c.name}? Its targets are withdrawn from the devices.`;
   });
 
@@ -530,7 +580,10 @@
         await goto('/campaigns', { refreshAll: true });
         return;
       }
-      await restconfPatchJson(DATA_ROOT, adminStatePatch(data.name, action));
+      await restconfPatchJson(
+        DATA_ROOT,
+        action === 'try' ? tryAgainPatch(data.name, retryable) : adminStatePatch(data.name, action)
+      );
       // Reads still in flight may predate the change; the reload shows it.
       live.wrote();
       await live.reload();
@@ -583,6 +636,11 @@
       <div class="title">
         <h1>{campaign.name}</h1>
         <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} />
+        {#if completed !== null}
+          <span class="pill success" title="Every device is done, and the campaign has freed them for other campaigns.">
+            complete {formatClock(completed, now)}
+          </span>
+        {/if}
       </div>
       {#if summary}
         <p class="summary">{summary}</p>
@@ -613,7 +671,8 @@
         >
           Run
         </button>
-      {:else}
+      {:else if completed === null}
+        <!-- A complete campaign writes nothing more to its devices. -->
         <button
           class="btn btn-secondary"
           type="button"
@@ -837,11 +896,26 @@
 
   {#if failedRows.length > 0}
     <section class="card failed-card">
-      <h2 class="fold-heading">
-        <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
-          Failed or rolled back ({failedRows.length})
-        </button>
-      </h2>
+      <div class="failed-head">
+        <h2 class="fold-heading">
+          <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
+            Failed or rolled back ({failedRows.length})
+          </button>
+        </h2>
+        {#if retryable.length > 0}
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            disabled={busy}
+            title={retryable.length === 1
+              ? `Try ${retryable[0].name} again`
+              : `Try the ${retryable.length.toLocaleString()} failed devices again`}
+            onclick={() => (confirmAction = 'try')}
+          >
+            Try again
+          </button>
+        {/if}
+      </div>
       {#if failedOpen}
         <div class="failed-body">
           <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} />
@@ -1144,6 +1218,13 @@
 
   .failed-body {
     margin-top: 12px;
+  }
+
+  .failed-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
   }
 
   .fold-heading {

@@ -31,7 +31,7 @@
     type GroupPolicy
   } from '#lib/software/model.ts';
   import { nameMatcher } from '#lib/software/selection.ts';
-  import { stageDetail } from '#lib/software/stages.ts';
+  import { jobProgress, stageDetail } from '#lib/software/stages.ts';
 
   interface Props {
     /** The campaign: a member opens as it shows it. */
@@ -140,7 +140,8 @@
       if (holder && rollbackFailed(holder.row)) return `held: behind ${holder.device.name} (rollback failed)`;
       return `held: ${heldText(m.row)}`;
     }
-    const detail = stageDetail(m.row) || m.row.reason || STATUS_LABEL[m.row.status];
+    const progress = jobProgress(m.row);
+    const detail = (stageDetail(m.row) || m.row.reason || STATUS_LABEL[m.row.status]) + (progress !== null ? ` · ${progress}%` : '');
     if (m.state === 'failed' && rollbackFailed(m.row)) {
       const why = 'Its device is in an unknown state, so it holds its groups until an operator acts.';
       return `${detail.replace(/\.$/, '')}. ${why}`;

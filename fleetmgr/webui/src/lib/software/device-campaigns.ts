@@ -10,7 +10,8 @@ import {
   planStartOf,
   planStartsPath,
   type CampaignConfig,
-  type DeviceCampaign
+  type DeviceCampaign,
+  type Member
 } from '#lib/software/model.ts';
 
 // The page polls every 5 s. Each poll reads this device's own status row
@@ -19,7 +20,7 @@ import {
 // each plan.
 async function inCampaign(
   config: CampaignConfig,
-  member: { image: string; prepareAttempt: number },
+  member: Member,
   device: string,
   fetch: typeof globalThis.fetch
 ): Promise<DeviceCampaign> {
@@ -27,15 +28,18 @@ async function inCampaign(
   const [status, plan, since] = await Promise.all([
     restconfGetOrNull<unknown>(getListEntryPath(`${entry}/state/device-status`, device), fetch),
     restconfGetCachedOrNull<unknown>(planStartsPath(entry), fetch),
-    restconfGetCachedOrNull<unknown>(`${entry}/state?fields=run-since`, fetch)
+    restconfGetCachedOrNull<unknown>(`${entry}/state?fields=run-since;completed`, fetch)
   ]);
+  const times = parseStateNode(since);
   return {
     name: config.name,
     adminState: config.adminState,
-    runSince: parseStateNode(since)?.runSince ?? null,
+    runSince: times?.runSince ?? null,
+    completed: times?.completed ?? null,
     defaultSchedule: config.defaultSchedule,
     image: member.image,
     allowStaging: config.allowStaging,
+    attempt: member.attempt,
     prepareAttempt: member.prepareAttempt,
     row: parseDeviceStatusEntry(status, device),
     start: planStartOf(plan, device)
@@ -44,6 +48,7 @@ async function inCampaign(
 
 // A campaign's device list is 7 MB at 100k members, so each campaign is
 // asked for this device's entry alone; a 404 means it is not a member.
+// Only the active campaigns count: a complete campaign has freed the device.
 export async function loadCampaigns(name: string, fetch: typeof globalThis.fetch) {
   try {
     const configs = parseCampaignConfigs(await restconfGetCachedOrNull<unknown>(CAMPAIGN_SETTINGS, fetch));
@@ -54,13 +59,13 @@ export async function loadCampaigns(name: string, fetch: typeof globalThis.fetch
         return parseMember(await restconfGetCachedOrNull<unknown>(path, fetch));
       })
     );
-    const memberOf: { config: CampaignConfig; member: { image: string; prepareAttempt: number } }[] = [];
+    const memberOf: { config: CampaignConfig; member: Member }[] = [];
     configs.forEach((config, i) => {
       const member = members[i];
       if (member !== null) memberOf.push({ config, member });
     });
     const campaigns = await Promise.all(memberOf.map((m) => inCampaign(m.config, m.member, name, fetch)));
-    return { campaigns, loadError: '' };
+    return { campaigns: campaigns.filter((c) => c.completed === null && c.row.freed === null), loadError: '' };
   } catch (loadError) {
     return { campaigns: [] as DeviceCampaign[], loadError: errorText(loadError, 'Failed to load the campaigns.') };
   }

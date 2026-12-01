@@ -7,6 +7,7 @@ import {
   CAMPAIGN_IMAGES,
   parseCampaignConfigs,
   parseImages,
+  parsePrepareMaxBandwidth,
   parseUrlBase
 } from '#lib/software/model.ts';
 
@@ -40,6 +41,7 @@ export const load: PageLoad = async ({ fetch, depends, url }) => {
     folder,
     images: parseImages(list.json),
     urlBase: parseUrlBase(list.json),
+    prepareMaxBandwidth: parsePrepareMaxBandwidth(list.json),
     listing: files.listing,
     inUse: campaigns,
     loadError: list.error,

@@ -14,11 +14,19 @@
 </script>
 
 {#if files.length > 0}
-  <AddImagesForm {files} {typed} folder={data.folder} images={data.images} loadError={data.loadError} />
+  <AddImagesForm
+    {files}
+    {typed}
+    folder={data.folder}
+    images={data.images}
+    fleetModels={data.fleetModels}
+    loadError={data.loadError}
+  />
 {:else}
   <CatalogImageForm
     image={null}
     images={data.images}
+    fleetModels={data.fleetModels}
     folder={data.folder}
     file={data.file}
     loadError={data.loadError}

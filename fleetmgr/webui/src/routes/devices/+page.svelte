@@ -13,7 +13,7 @@
   import { getListEntryPath, restconfDelete, restconfPatchJson } from '#lib/core/restconf/client.ts';
   import { bindPatch, unbindDevice } from '#lib/maintenance/binding.ts';
   import { SCHEDULE_COLOR_OTHER, scheduleColors } from '#lib/maintenance/palette.ts';
-  import CliField from '#lib/software/CliField.svelte';
+  import SshField from '#lib/software/SshField.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
   import { DATA_ROOT, FLEET_DEVICE_LIST_ROOT, parseFleet, type Device, type Schedule } from '#lib/software/model.ts';
   import { groupMatches, nameMatcher, scheduleMatches } from '#lib/software/selection.ts';
@@ -50,7 +50,8 @@
   let importPassword = $state('');
   let importKey = $state<PrivateKey | null>(null);
   let importCli = $state(false);
-  let importCliPort = $state('');
+  let importScp = $state(true);
+  let importSshPort = $state('');
   let touched = $state(false);
   let saving = $state(false);
   // What the page we came from did, such as a device page's delete.
@@ -281,7 +282,18 @@
   let errors = $derived(touched ? validation.errors : ({} as Record<string, string>));
 
   function openNew(): void {
-    draft = { name: '', type: 'iosxe', address: '', port: '', username: '', password: '', key: null, cli: false, cliPort: '' };
+    draft = {
+      name: '',
+      type: 'iosxe',
+      address: '',
+      port: '',
+      username: '',
+      password: '',
+      key: null,
+      cli: false,
+      scp: true,
+      sshPort: ''
+    };
     importOpen = false;
     touched = false;
     statusMessage = null;
@@ -337,7 +349,8 @@
         password: importPassword,
         key: importKey,
         cli: importCli,
-        cliPort: importCliPort
+        scp: importScp,
+        sshPort: importSshPort
       };
       const result = parseImport(importText, shared, existing);
       if (result.errors.length > 0) {
@@ -533,12 +546,14 @@
             touched = true;
           }}
         />
-        <CliField
+        <SshField
           cli={draft.cli}
-          port={draft.cliPort}
-          error={errors['cli']}
+          scp={draft.scp}
+          port={draft.sshPort}
+          error={errors['ssh']}
+          help="Only for a device with an address."
           onchange={(next) => {
-            patch({ cli: next.cli, cliPort: next.port });
+            patch({ cli: next.cli, scp: next.scp, sshPort: next.port });
             touched = true;
           }}
         />
@@ -593,13 +608,15 @@
           error={importKey ? keyError(importKey.text) : ''}
           onchange={(key) => (importKey = key)}
         />
-        <CliField
+        <SshField
           cli={importCli}
-          port={importCliPort}
+          scp={importScp}
+          port={importSshPort}
           help="Only for devices with an address."
           onchange={(next) => {
             importCli = next.cli;
-            importCliPort = next.port;
+            importScp = next.scp;
+            importSshPort = next.port;
           }}
         />
       </div>

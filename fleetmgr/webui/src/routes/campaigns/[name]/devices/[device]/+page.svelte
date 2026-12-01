@@ -22,8 +22,10 @@
     DATA_ROOT,
     STEP_LABEL,
     isFinalStatus,
+    mayTryAgain,
     modeLabel,
     prepareAgainPatch,
+    tryAgainPatch,
     type CheckResult,
     type DeviceCampaign,
     type DeviceStatusRow,
@@ -64,21 +66,28 @@
     );
   }
 
-  let confirmPrepare = $state(false);
+  let confirmAction = $state<'prepare' | 'try' | null>(null);
   let busy = $state(false);
   let actionError = $state('');
 
-  /** Raise the member's prepare-attempt: the campaign lets it prepare again
-   * at once, as its bandwidth cap allows. */
-  async function prepareAgain(): Promise<void> {
-    confirmPrepare = false;
+  /** Prepare again raises the member's prepare-attempt: the campaign lets it
+   * prepare again at once, as its bandwidth cap allows. Try again raises its
+   * attempt: the campaign takes it as a new member. */
+  async function act(): Promise<void> {
+    const action = confirmAction;
+    confirmAction = null;
     const campaign = campaignLoad?.campaign;
-    if (!campaign) return;
+    if (!campaign || !action) return;
     try {
       busy = true;
       actionError = '';
-      await restconfPatchJson(DATA_ROOT, prepareAgainPatch(campaign.name, data.deviceName, campaign.prepareAttempt));
-      // The next read must see the new prepare-attempt.
+      await restconfPatchJson(
+        DATA_ROOT,
+        action === 'prepare'
+          ? prepareAgainPatch(campaign.name, data.deviceName, campaign.prepareAttempt)
+          : tryAgainPatch(campaign.name, [{ name: data.deviceName, attempt: campaign.attempt }])
+      );
+      // The next read must see the new attempt.
       dropReadCache();
       await invalidate('data:campaign-device');
     } catch (error) {
@@ -86,6 +95,13 @@
     } finally {
       busy = false;
     }
+  }
+
+  function confirmText(action: 'prepare' | 'try', campaign: DeviceCampaign): string {
+    if (action === 'prepare') {
+      return `Prepare ${data.deviceName} again? ${campaign.name} lets it copy its image at once, as its bandwidth cap allows, until its window opens, but not in a time in which no member may prepare.`;
+    }
+    return `Try ${data.deviceName} again? ${campaign.name} takes it as a new member: it reads its release again and upgrades it in a window.`;
   }
 
   /** This device's start in the plan, real once released, else the
@@ -193,8 +209,13 @@
       {#if device !== null}
         <div class="page-actions">
           {#if mayPrepareAgain(campaign)}
-            <button class="btn btn-secondary" type="button" disabled={busy} onclick={() => (confirmPrepare = true)}>
+            <button class="btn btn-secondary" type="button" disabled={busy} onclick={() => (confirmAction = 'prepare')}>
               Prepare again
+            </button>
+          {/if}
+          {#if mayTryAgain(row, campaign.attempt)}
+            <button class="btn btn-secondary" type="button" disabled={busy} onclick={() => (confirmAction = 'try')}>
+              Try again
             </button>
           {/if}
           <a class="btn btn-secondary" href={deviceHref(device.name)}>Device settings</a>
@@ -207,13 +228,13 @@
   {/if}
 
   <ConfirmDialog
-    open={confirmPrepare}
-    title="Prepare again"
-    message={`Prepare ${data.deviceName} again? ${campaign.name} lets it copy its image at once, as its bandwidth cap allows, until its window opens, but not in a time in which no member may prepare.`}
-    confirmLabel="Prepare again"
+    open={confirmAction !== null}
+    title={confirmAction === 'try' ? 'Try again' : 'Prepare again'}
+    message={confirmAction ? confirmText(confirmAction, campaign) : ''}
+    confirmLabel={confirmAction === 'try' ? 'Try again' : 'Prepare again'}
     confirmClass="btn-primary"
-    oncancel={() => (confirmPrepare = false)}
-    onconfirm={prepareAgain}
+    oncancel={() => (confirmAction = null)}
+    onconfirm={act}
   />
 
   <section class="card run">
@@ -224,7 +245,7 @@
       </span>
       <span class="fact">
         <span class="fact-label">Mode</span>
-        <span>{modeLabel(campaign.adminState, campaign.runSince)}</span>
+        <span>{modeLabel(campaign.adminState, campaign.runSince, campaign.completed)}</span>
       </span>
       <span class="fact">
         <span class="fact-label">Image</span>
