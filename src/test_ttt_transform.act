@@ -1009,6 +1009,121 @@ actor _transform_exceptionBody(t: testing.AsyncT, sess):
         sess.edit_config(gdata.Leaf(1), cont)
 
 
+class RequireB(ttt.TransformFunction):
+    """Pass the config through, and fail when it has no b."""
+    def transform_wrapper(self, cfg: gdata.Node, linked: gdata.Node, memory: ?gdata.Node, dynstate: ?gdata.Node, prev_output):
+        if cfg.get_opt_leaf(q("b")) is None:
+            raise ValueError("value has no b")
+        return (cfg, memory)
+
+
+actor transform_exception_at_lock_fails_the_edit(t: testing.AsyncT):
+    """Deleting right removes a source from value transform in the layer
+    below. Transform function value rejects a config without b. The edit
+    fails, and both layers keep their config."""
+    stack = ttt.Layer("top", ttt.Container({
+        q("left"): ttt.Transform(ttt.PassThrough),
+        q("right"): ttt.Transform(ttt.PassThrough)
+    }), ttt.Layer("bottom", ttt.Container({q("value"): ttt.Transform(RequireB)}), None))
+    both = gdata.Container({
+        q("left"): gdata.Container({q("value"): gdata.Container({q("a"): gdata.Leaf(1)})}),
+        q("right"): gdata.Container({q("value"): gdata.Container({q("b"): gdata.Leaf(2)})})
+    })
+    merged = gdata.Container({q("value"): gdata.Container({q("a"): gdata.Leaf(1), q("b"): gdata.Leaf(2)})})
+
+    def deleted(r: value) -> None:
+        if not isinstance(r, Exception):
+            t.failure(AssertionError("Deleting right succeeded, although value then has no b"))
+            return
+        try:
+            testing.assertEqual(stack.get().prsrc(deterministic=True), both.prsrc(deterministic=True))
+            testing.assertEqual(stack.below().get().prsrc(deterministic=True), merged.prsrc(deterministic=True))
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def seeded(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        stack.newsession().edit_config(gdata.Container({q("right"): gdata.Absent()}), None, deleted)
+
+    def __startup__():
+        stack.newsession().edit_config(both, None, seeded)
+
+
+class RejectTwo(ttt.TransformFunction):
+    """Pass the config through, and fail for the config 2."""
+    def transform_wrapper(self, cfg: gdata.Node, linked: gdata.Node, memory: ?gdata.Node, dynstate: ?gdata.Node, prev_output):
+        if cfg == gdata.Leaf(2):
+            raise ValueError("x rejects 2")
+        return (cfg, None)
+
+
+def link_to_p(cfg: gdata.Node) -> list[ttt.TaggedPath]:
+    return [ttt.TaggedPath("peer", gdata.FNode(q("p")))]
+
+
+class MatchPeer(ttt.TransformFunction):
+    """Fail unless the config equals the config from p transform."""
+    def transform_wrapper(self, cfg: gdata.Node, linked: gdata.Node, memory: ?gdata.Node, dynstate: ?gdata.Node, prev_output):
+        if linked != gdata.Container({q("p"): cfg}):
+            raise ValueError("s differs from p")
+        return (gdata.Container(), None)
+
+
+actor transform_exception_before_linkage(t: testing.AsyncT):
+    """Transform function x rejects the config 2. s links to p, and
+    transform function s rejects its config unless it equals the config
+    from p transform.
+
+    The first edit changes x, p and s to 2. It fails with the error from x
+    transform, and the layer keeps its config.
+
+    The second edit changes p and s to 2. Transform function s first runs
+    with the config 1 from p transform and raises. The link update gives it
+    the config 2 from p transform, and the edit succeeds."""
+    layer = ttt.Layer("top", ttt.Container({
+        q("x"): ttt.Transform(RejectTwo),
+        q("p"): ttt.Transform(ttt.TransformFunction),
+        q("s"): ttt.Transform(MatchPeer, None, link_to_p)
+    }), ttt.Sink())
+    created_config = gdata.Container({q(name): gdata.Leaf(1) for name in ["x", "p", "s"]})
+    accepted_config = gdata.Container({q("x"): gdata.Leaf(1), q("p"): gdata.Leaf(2), q("s"): gdata.Leaf(2)})
+
+    def accepted(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        try:
+            testing.assertEqual(layer.get().prsrc(deterministic=True), accepted_config.prsrc(deterministic=True))
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def rejected(r: value) -> None:
+        try:
+            if isinstance(r, ValueError):
+                testing.assertEqual(r.error_message, "x rejects 2")
+            else:
+                raise AssertionError("The edit was not rejected")
+            testing.assertEqual(layer.get().prsrc(deterministic=True), created_config.prsrc(deterministic=True), "The layer kept the rejected edit")
+        except Exception as e:
+            t.failure(e)
+            return
+        layer.edit_config(gdata.Container({q("p"): gdata.Leaf(2), q("s"): gdata.Leaf(2)}), complete=accepted)
+
+    def created(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        layer.edit_config(gdata.Container({q(name): gdata.Leaf(2) for name in ["x", "p", "s"]}), complete=rejected)
+
+    def __startup__():
+        layer.edit_config(created_config, complete=created)
+
 
 ########################
 
