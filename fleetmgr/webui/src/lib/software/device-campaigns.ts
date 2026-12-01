@@ -28,12 +28,14 @@ async function inCampaign(
   const [status, plan, since] = await Promise.all([
     restconfGetOrNull<unknown>(getListEntryPath(`${entry}/state/device-status`, device), fetch),
     restconfGetCachedOrNull<unknown>(planStartsPath(entry), fetch),
-    restconfGetCachedOrNull<unknown>(`${entry}/state?fields=run-since`, fetch)
+    restconfGetCachedOrNull<unknown>(`${entry}/state?fields=run-since;completed`, fetch)
   ]);
+  const times = parseStateNode(since);
   return {
     name: config.name,
     adminState: config.adminState,
-    runSince: parseStateNode(since)?.runSince ?? null,
+    runSince: times?.runSince ?? null,
+    completed: times?.completed ?? null,
     defaultSchedule: config.defaultSchedule,
     image: member.image,
     allowStaging: config.allowStaging,
@@ -46,6 +48,7 @@ async function inCampaign(
 
 // A campaign's device list is 7 MB at 100k members, so each campaign is
 // asked for this device's entry alone; a 404 means it is not a member.
+// Only the active campaigns count: a complete campaign has freed the device.
 export async function loadCampaigns(name: string, fetch: typeof globalThis.fetch) {
   try {
     const configs = parseCampaignConfigs(await restconfGetCachedOrNull<unknown>(CAMPAIGN_SETTINGS, fetch));
@@ -62,7 +65,7 @@ export async function loadCampaigns(name: string, fetch: typeof globalThis.fetch
       if (member !== null) memberOf.push({ config, member });
     });
     const campaigns = await Promise.all(memberOf.map((m) => inCampaign(m.config, m.member, name, fetch)));
-    return { campaigns, loadError: '' };
+    return { campaigns: campaigns.filter((c) => c.completed === null && c.row.freed === null), loadError: '' };
   } catch (loadError) {
     return { campaigns: [] as DeviceCampaign[], loadError: errorText(loadError, 'Failed to load the campaigns.') };
   }

@@ -15,7 +15,12 @@
   import PlanningFields from '#lib/software/PlanningFields.svelte';
   import PlanTimeline from '#lib/software/PlanTimeline.svelte';
   import PrepareBar from '#lib/software/PrepareBar.svelte';
-  import { getListEntryPath, restconfDelete, restconfPatchJson } from '#lib/core/restconf/client.ts';
+  import {
+    getListEntryPath,
+    restconfDelete,
+    restconfGetCachedOrNull,
+    restconfPatchJson
+  } from '#lib/core/restconf/client.ts';
   import { createPoller } from '#lib/core/polling/poller.ts';
   import { Announcer, CampaignLive, FAST_MS, type LiveFacts, type LiveView } from '#lib/software/campaign-live.ts';
   import {
@@ -45,6 +50,7 @@
   import {
     CAMPAIGN_LIST_ROOT,
     DATA_ROOT,
+    FLEET_DEVICE_MODELS,
     KNOWN_STATUSES,
     STATUS_LABEL,
     adminStatePatch,
@@ -54,6 +60,7 @@
     joinState,
     mayTryAgain,
     modeLabel,
+    parseFleetDeviceModels,
     tryAgainPatch,
     type CampaignPlan,
     type DeviceStatusRow,
@@ -178,10 +185,34 @@
     new Map<string, DeviceStatusRow>((campaign?.deviceStatus ?? []).map((r) => [r.device, r]))
   );
   let held = $derived(heldCounts(campaign?.deviceStatus ?? []));
+  // A member the campaign has freed has no model in its row; the fleet
+  // still has it. Read only when such a member is there.
+  let fleetModels = $state.raw(new Map<string, string>());
+  let needFleetModels = $derived(campaign?.devices.some((n) => !rowsByName.get(n)?.model) ?? false);
+  $effect(() => {
+    if (!needFleetModels) return;
+    let live = true;
+    restconfGetCachedOrNull<unknown>(FLEET_DEVICE_MODELS, fetch).then(
+      (json) => {
+        if (live) fleetModels = parseFleetDeviceModels(json);
+      },
+      () => {}
+    );
+    return () => {
+      live = false;
+    };
+  });
   // The image pills: the members by hardware model and the release they
   // upgrade to; each pill's tip names the image.
   let upgrades = $derived(
-    campaign ? upgradeCounts(campaign.devices, campaign.images, (n) => rowsByName.get(n)?.model ?? '', catalog) : []
+    campaign
+      ? upgradeCounts(
+          campaign.devices,
+          campaign.images,
+          (n) => rowsByName.get(n)?.model || fleetModels.get(n) || '',
+          catalog
+        )
+      : []
   );
 
   // Members that ran the target already take no cell in the timeline: they

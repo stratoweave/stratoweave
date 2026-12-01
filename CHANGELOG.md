@@ -1130,6 +1130,9 @@
   one that a complete campaign freed.
 - The campaign page says when the campaign was complete, and has no Pause
   then. An image's page names the campaigns that use the image.
+- A device's page lists only the campaigns that have not completed, and a
+  member's page says a complete campaign is complete, not running. The
+  image pills take a freed member's model from the fleet.
 - The devices and device pages show whether each device can be reached.
   [#816]
 - The redundancy group pages set a group's `failure-policy` next to its

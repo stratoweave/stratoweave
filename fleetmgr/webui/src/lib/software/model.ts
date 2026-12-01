@@ -30,6 +30,8 @@ export const DEVICE_FIELDS =
 export const FLEET_LIST = `${FLEET_ROOT}?fields=device(${DEVICE_FIELDS})`;
 /** The models the fleet's devices report, for the image forms. */
 export const FLEET_MODELS = `${FLEET_ROOT}?fields=device(state/platform/model)`;
+/** The model each device reports, for members whose status row has none. */
+export const FLEET_DEVICE_MODELS = `${FLEET_ROOT}?fields=device(name;state/platform/model)`;
 /** The devices bound to a schedule, with the binding. Config only: the
  * state of 100k devices doubles the time of the read. */
 export const FLEET_SCHEDULES = `${FLEET_ROOT}?content=config&fields=device/schedule`;
@@ -390,8 +392,9 @@ export const STATUS_LABEL: Record<KnownStatus, string> = {
 };
 
 /** How a campaign's admin-state reads: plan before it first ran is
- * planned, plan after it is paused. */
-export function modeLabel(state: AdminState, runSince: number | null): string {
+ * planned, plan after it is paused. A campaign that completed is complete. */
+export function modeLabel(state: AdminState, runSince: number | null, completed: number | null = null): string {
+  if (completed !== null) return 'complete';
   if (state === 'run') return 'running';
   return runSince === null ? 'planned' : 'paused';
 }
@@ -702,6 +705,8 @@ export interface DeviceCampaign {
   adminState: AdminState;
   /** When the campaign first ran, which tells paused from planned. */
   runSince: number | null;
+  /** When the campaign completed; null while it has members to upgrade. */
+  completed: number | null;
   defaultSchedule: string;
   /** The image the device installs; '' for none. */
   image: string;
@@ -728,6 +733,7 @@ export type CampaignConfig = Omit<Campaign, keyof CampaignState>;
 export interface StateParts {
   counters: CampaignCounters | null;
   runSince: number | null;
+  completed: number | null;
   windows: PlanWindow[];
   prepareConcurrency: number | null;
   prepareBetween: boolean | null;
@@ -868,6 +874,7 @@ function parseStateParts(state: CampaignStateJson): StateParts {
   return {
     counters: parseCounters(state),
     runSince: state['run-since'] == null ? null : num(state['run-since']),
+    completed: state.completed == null ? null : num(state.completed),
     windows,
     prepareConcurrency: state.plan?.['prepare-concurrency'] == null ? null : num(state.plan['prepare-concurrency']),
     prepareBetween: state.plan?.['prepare-between-windows'] ?? null,
@@ -960,6 +967,17 @@ export function parseFleetModels(json: unknown): [string, number][] {
     if (m) counts.set(m, (counts.get(m) ?? 0) + 1);
   }
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+/** The model each device reports in a GET of FLEET_DEVICE_MODELS, by
+ * device name. A device that has not connected reports none. */
+export function parseFleetDeviceModels(json: unknown): Map<string, string> {
+  const models = new Map<string, string>();
+  for (const d of (json as DataTreeJson)?.['fleetmgr:fleet']?.device ?? []) {
+    const m = d.state?.platform?.model;
+    if (m) models.set(d.name, m);
+  }
+  return models;
 }
 
 /** Parse a GET of data/software:software. */

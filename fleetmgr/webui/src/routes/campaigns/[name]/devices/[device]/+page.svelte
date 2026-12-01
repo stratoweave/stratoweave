@@ -245,7 +245,7 @@
       </span>
       <span class="fact">
         <span class="fact-label">Mode</span>
-        <span>{modeLabel(campaign.adminState, campaign.runSince)}</span>
+        <span>{modeLabel(campaign.adminState, campaign.runSince, campaign.completed)}</span>
       </span>
       <span class="fact">
         <span class="fact-label">Image</span>

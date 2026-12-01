@@ -154,7 +154,7 @@
           {#each campaigns as campaign, i (campaign.name)}
             {#if i > 0}{i === campaigns.length - 1 ? ' and' : ','}{/if}
             <a class="mono campaign-link" href={campaignDeviceHref(campaign.name, device.name)}>{campaign.name}</a>
-            ({STATUS_LABEL[campaign.row.status]} · {modeLabel(campaign.adminState, campaign.runSince)})
+            ({STATUS_LABEL[campaign.row.status]} · {modeLabel(campaign.adminState, campaign.runSince, campaign.completed)})
           {/each}
         {/if}
       </div>
