@@ -1073,6 +1073,8 @@
 - The web UI shows an image transfer as a progress bar with its percent,
   without the bytes. A transfer of unknown size says how much in MB. The
   campaign's device table fits a 1280 px screen without scrolling.
+- The demo images have sizes, and the IOS XE mock copies a file of the
+  image's size, so a demo transfer shows its percent.
 - The web UI works on narrow screens and has better contrast and
   accessibility. The campaign page leads with live progress and failures.
   [#679]
