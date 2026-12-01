@@ -1,5 +1,6 @@
 import type { ValidationResult } from '#lib/core/validation/types.ts';
 import type { CatalogImage, Checksum } from '#lib/software/images.ts';
+import { sizeText } from '#lib/software/image-tree.ts';
 
 // RESTCONF paths. Writes always PATCH the datastore root: the backend
 // rejects a PATCH whose target resource does not exist yet (RFC 8040),
@@ -792,13 +793,22 @@ const JOB_STATES: readonly string[] = ['running', 'done', 'retrying', 'failed'];
 
 function parseJob(json: JobJson | undefined): Job {
   const state = JOB_STATES.includes(json?.state ?? '') ? (json?.state as JobState) : null;
+  const progress = json?.progress == null ? null : num(json.progress);
   return {
     state,
     release: json?.release ?? '',
     prepareAttempt: num(json?.['prepare-attempt'] ?? 0),
-    message: json?.message ?? '',
-    progress: json?.progress == null ? null : num(json.progress)
+    message: jobMessage(json?.message ?? '', progress),
+    progress
   };
+}
+
+/** A job's message, less the bytes of a transfer: with a percent the UI
+ * draws a bar instead, without one it says how much in MB. */
+function jobMessage(message: string, progress: number | null): string {
+  const transfer = /^transferred (\d+)(?: of \d+)? bytes$/.exec(message);
+  if (!transfer) return message;
+  return progress !== null ? '' : `transferred ${sizeText(Number(transfer[1]))}`;
 }
 
 function parseStage(raw: string | undefined): Stage | null {

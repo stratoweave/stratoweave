@@ -105,7 +105,8 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   responses; each `device-status` row also carries `version`, `model`,
   `stage`, `reason`, the `precheck` and `postcheck` verdicts, the `attempt`
   its status is for and, while the campaign holds the member, `held` and
-  `held-by`. The progress bar comes from the counters `total`,
+  `held-by`. While a `prepare` job transfers the image, its `progress`
+  draws a bar and the UI drops the bytes from its `message`. The progress bar comes from the counters `total`,
   `in-progress`, `succeeded`, `up-to-date`, `failed` and `held`, read with
   `fields` between state reads of a large campaign, and splits `held` into
   not answered and the rest by the last rows read. The redundancy groups card and the timeline's colours take

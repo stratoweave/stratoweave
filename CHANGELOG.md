@@ -1070,6 +1070,9 @@
 - The web UI's image forms suggest the models that the devices report,
   with how many devices report each, and then the models other images
   list.
+- The web UI shows an image transfer as a progress bar with its percent,
+  without the bytes. A transfer of unknown size says how much in MB. The
+  campaign's device table fits a 1280 px screen without scrolling.
 - The web UI works on narrow screens and has better contrast and
   accessibility. The campaign page leads with live progress and failures.
   [#679]

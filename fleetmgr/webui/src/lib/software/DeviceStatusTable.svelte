@@ -171,15 +171,16 @@
     color: var(--sw-accent);
   }
 
-  /* Takes the spare width, but never so little that a long check result
-     turns into a column of single words when the table scrolls. */
   .held {
     color: var(--sw-warning);
   }
 
+  /* Takes the spare width, but never so little that a long check result
+     turns into a column of single words when the table scrolls. At 12rem
+     the table fits a 1280 px screen without scrolling. */
   .detail {
     width: 100%;
-    min-width: 18rem;
+    min-width: 12rem;
     color: var(--sw-text-secondary);
     white-space: normal;
   }
