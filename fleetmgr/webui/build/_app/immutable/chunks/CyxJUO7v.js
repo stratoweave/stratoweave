@@ -1,0 +1,7 @@
+var e=[`,`,`;`,`	`];function t(t){let n=t.indexOf(`
+`),r=n<0?t:t.slice(0,n),i=`,`,a=0;for(let t of e){let e=r.split(t).length-1;e>a&&(i=t,a=e)}return i}function n(e){e.startsWith(`﻿`)&&(e=e.slice(1));let n=t(e),r=e.length,i=[],a=[],o=0;for(;o<r;){let t=o;for(;t<r&&e[t]===` `;)t++;if(e[t]===`"`){let o=``;for(t++;;){if(t>=r)throw Error(`row ${i.length+1}: a quote is not closed`);let n=e.indexOf(`"`,t);if(n<0)throw Error(`row ${i.length+1}: a quote is not closed`);if(o+=e.slice(t,n),e[n+1]===`"`)o+=`"`,t=n+2;else{t=n+1;break}}for(;t<r&&e[t]===` `;)t++;if(t<r&&e[t]!==n&&e[t]!==`
+`&&e[t]!==`\r`)throw Error(`row ${i.length+1}: text after a closing quote`);a.push(o)}else{for(t=o;t<r&&e[t]!==n&&e[t]!==`
+`&&e[t]!==`\r`;)t++;a.push(e.slice(o,t).trim())}if(t>=r){o=r;break}e[t]===n?(o=t+1,o>=r&&a.push(``)):(e[t]===`\r`&&e[t+1]===`
+`&&t++,i.push(a),a=[],o=t+1)}for(a.length>0&&i.push(a);i.length>0&&i[i.length-1].every(e=>e===``);)i.pop();return i}function r(e){return/[",\r\n]/.test(e)||e!==e.trim()?`"${e.replaceAll(`"`,`""`)}"`:e}function i(e){return e.map(e=>e.map(r).join(`,`)).join(`
+`)+(e.length>0?`
+`:``)}function a(e,t){let n=URL.createObjectURL(new Blob([t],{type:`text/csv`})),r=document.createElement(`a`);r.href=n,r.download=e,r.click(),URL.revokeObjectURL(n)}export{i as n,n as r,a as t};
