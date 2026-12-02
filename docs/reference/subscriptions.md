@@ -300,7 +300,7 @@ The delivery contract:
 
 Both TTT and device providers decide on-change from `period` alone. The
 legacy `on_change` field on `SubscriptionSpec` does not select the mode.
-The `NetconfDriver` accepts on-change only against a device that pushes
+The `NetconfAdapter` accepts on-change only against a device that pushes
 natively; a device without YANG-Push, or with the `telemetry` device setting
 `poll`, reports an error instead of polling.
 

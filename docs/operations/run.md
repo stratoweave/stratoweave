@@ -74,7 +74,7 @@ message, and its data as `key=value` pairs. Line breaks and other control
 characters are escaped, so a message is always one line.
 
 ```text
-2026-09-22T14:03:07.123456789+02:00 ERROR  rtr1: stratoweave.adapters.netconf.NetconfDriver[-439]: Device._on_connect: error connecting to device error="Connection refused"
+2026-09-22T14:03:07.123456789+02:00 ERROR  rtr1: stratoweave.adapters.netconf.NetconfAdapter[-439]: Device._on_connect: error connecting to device error="Connection refused"
 ```
 
 The `json` format writes one JSON object for each line, with the keys `time`,
