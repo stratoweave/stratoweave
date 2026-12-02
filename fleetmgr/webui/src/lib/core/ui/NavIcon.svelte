@@ -14,7 +14,8 @@
     | 'pace'
     | 'shield'
     | 'bell'
-    | 'play';
+    | 'play'
+    | 'logout';
 </script>
 
 <script lang="ts">
@@ -56,6 +57,8 @@
     <path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h5" />
   {:else if name === 'apply'}
     <path d="M14 3H5v18h14V8zM14 3v5h5m-11 6 3 3 5-6" />
+  {:else if name === 'logout'}
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
   {:else if name === 'refresh'}
     <path d="M20 4v5h-5M4 20v-5h5M20 9a8 8 0 0 0-14-3M4 15a8 8 0 0 0 14 3" />
   {:else if name === 'copy'}

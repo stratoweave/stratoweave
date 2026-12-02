@@ -185,10 +185,15 @@
   `netconf.password`, and no keys. See the users and logins reference.
   [#882]
 - The HTTP server needs the HTTP Basic credentials of a user on every
-  request, the web UI included, and checks them as NETCONF does. It refuses
+  request, and checks them as NETCONF does. It refuses
   requests that change state when a browser sends them from a page of
   another origin, and it tells browsers not to show its pages in frames.
   [#882]
+- The files of an embedded web UI need no login, so the web UI can ask for
+  it in its own form. A refused request with
+  `X-Requested-With: XMLHttpRequest` gets a `401` without the
+  `WWW-Authenticate` challenge, so the browser shows no login dialog of its
+  own.
 - `POST /device/<name>/resync` replaces the GET, so no GET request changes
   state. [#882]
 - The login lines and the `HTTP response` lines of `http.log` have the
@@ -1291,6 +1296,10 @@
   when it forwards a request for a device log. The `just` recipes start the
   top with the same bootstrap user, so the web UI and the API calls of `just
   demo` log in as `admin`/`admin`. [#882]
+- The web UI asks for the login in its own form, not in the browser's login
+  dialog. Each tab logs in on its own. The browser keeps the login with the
+  tab, on disk too, so a reopened or restored tab is still logged in until
+  Log out, which the header has next to the user name.
 
 ### Dependencies
 
