@@ -413,41 +413,7 @@ def _mock_capabilities_from_dmc(new_dmc: DeviceMetaConfig) -> list[str]:
     return caps
 
 
-class _MockPushBackend(YangPushBackend):
-    """Fronts a NetconfMockServer's operational datastore for YANG-push: snapshot and
-    sample return the current oper data, change returns a yang-patch of what changed
-    since the last push. The two procs are the server's own methods, so the data is
-    read live in the server actor (the class-in-front-of-an-actor pattern)."""
-    @property
-    _prep: proc(?list[xml.Node]) -> ?ygdata.FNode
-    @property
-    _snap: proc(?ygdata.FNode) -> list[xml.Node]
-    @property
-    _chg: proc(?ygdata.FNode) -> ?xml.Node
-
-    def __init__(self, prep: proc(?list[xml.Node]) -> ?ygdata.FNode,
-                 snap: proc(?ygdata.FNode) -> list[xml.Node],
-                 chg: proc(?ygdata.FNode) -> ?xml.Node):
-        self._prep = prep
-        self._snap = snap
-        self._chg = chg
-
-    def prepare_filter(self, subtree_filter: ?list[xml.Node]) -> ?ygdata.FNode:
-        return self._prep(subtree_filter)
-
-    def snapshot(self, filter: ?ygdata.FNode) -> list[xml.Node]:
-        return self._snap(filter)
-
-    def sample(self, filter: ?ygdata.FNode) -> list[xml.Node]:
-        # The mock's oper data changes only via set_oper_ds, so a periodic sample is
-        # the current snapshot (no synthetic advance).
-        return self._snap(filter)
-
-    def change(self, filter: ?ygdata.FNode) -> ?xml.Node:
-        return self._chg(filter)
-
-
-actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[str], bundled_schema: DeviceSchema, event_hub: ?ypevents.EventStreamHub=None):
+actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[str], bundled_schema: DeviceSchema, event_hub: ?ypevents.EventStreamHub=None) < YangPushBackend:
     # `capabilities` carries true NETCONF protocol capabilities only.
     # The config root of bundled_schema parses <get-config> filters. The oper
     # root, which holds the config nodes too, parses <get> filters and lists
@@ -572,13 +538,16 @@ actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[s
         wrapper = xml.Node("data", children=data_children)
         return yxml.from_xml(conf_schema, wrapper, loose=True)
 
-    def _yp_prepare_filter(subtree_filter: ?list[xml.Node]) -> ?ygdata.FNode:
+    # The YANG-push backend: snapshot, sample and change read the
+    # operational datastore.
+
+    def prepare_filter(subtree_filter: ?list[xml.Node]) -> ?ygdata.FNode:
         if subtree_filter is not None:
             wrapper = xml.Node("filter", attributes=[("type", "subtree")], children=subtree_filter)
             return yxml.from_filter_xml(oper_schema, wrapper)
         return None
 
-    def _yp_snapshot(filter: ?ygdata.FNode) -> list[xml.Node]:
+    def snapshot(filter: ?ygdata.FNode) -> list[xml.Node]:
         if filter is not None:
             filtered = ygdata.filter(oper_ds, filter)
             if filtered is not None:
@@ -586,7 +555,12 @@ actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[s
             return []
         return oper_ds.to_xml(deterministic=True)
 
-    def _yp_change(filter: ?ygdata.FNode) -> ?xml.Node:
+    def sample(filter: ?ygdata.FNode) -> list[xml.Node]:
+        # The mock's oper data changes only via set_oper_ds, so a periodic sample is
+        # the current snapshot (no synthetic advance).
+        return snapshot(filter)
+
+    def change(filter: ?ygdata.FNode) -> ?xml.Node:
         # Every subscriber receives the same source change, narrowed by its
         # filter. Reading the delta must not consume it for the next subscriber.
         prev: ?ygdata.Node = _yp_previous
@@ -736,7 +710,7 @@ actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[s
     var server: netconf.Server = netconf.Server(pipe=pipe, on_connect=on_connect, on_rpc=on_rpc, log_handler=log_handler, capabilities=all_capabilities)
 
     def __startup__():
-        yp_service = nyp.NetconfSubscriptionService(server, _MockPushBackend(_yp_prepare_filter, _yp_snapshot, _yp_change), log_handler)
+        yp_service = nyp.NetconfSubscriptionService(server, self, log_handler)
         notif_service = ncevents.NetconfEventService(server, hub, log_handler)
 
 
