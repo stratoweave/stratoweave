@@ -538,7 +538,13 @@ The progress bar splits the members into upgraded, already up to date,
 in progress, failed, held, not answered and waiting, and names what holds
 the held ones. The same page changes the campaign's default schedule and
 its pace, set by a deadline or by how many devices upgrade at once, plus
-the most at once, its notification period and its failure budget. The new
+the most at once, its notification period and its failure budget. The
+plan's Export CSV downloads the maintenance window each device is
+upgraded in, in plan and in run: one row per device in upgrade order,
+with its model, image, status, schedule, the window's start and end, and
+the real start and finish once released; members already done come next
+as `already done`, and devices that fit no window last as `not placed`.
+Times are on the browser's clock, its zone in the header. The new
 campaign page counts, for each model, the devices that already run the
 picked image or a newer release, and leaves out the ones that run it. The
 devices pages show whether each device can be reached. The top serves the

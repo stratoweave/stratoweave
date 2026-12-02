@@ -22,6 +22,7 @@
     restconfPatchJson
   } from '#lib/core/restconf/client.ts';
   import { createPoller } from '#lib/core/polling/poller.ts';
+  import { downloadCsv } from '#lib/core/csv.ts';
   import { Announcer, CampaignLive, FAST_MS, type LiveFacts, type LiveView } from '#lib/software/campaign-live.ts';
   import {
     paceText,
@@ -45,6 +46,7 @@
   import type { CatalogImage } from '#lib/software/images.ts';
   import { HELD_KINDS, HELD_KIND_LABEL, heldCounts, heldKind, type HeldKind } from '#lib/software/device-state.ts';
   import { campaignDeviceHref } from '#lib/software/links.ts';
+  import { planToCsv } from '#lib/software/plan-csv.ts';
   import { nameMatcher } from '#lib/software/selection.ts';
   import { alreadyOnTarget } from '#lib/software/stages.ts';
   import {
@@ -566,6 +568,11 @@
     };
   }
 
+  /** Download when each device is upgraded, as the plan shows it now. */
+  function exportPlan(): void {
+    if (campaign) downloadCsv(`${campaign.name}-plan.csv`, planToCsv(campaign));
+  }
+
   async function handleConfirm(): Promise<void> {
     const action = confirmAction;
     confirmAction = null;
@@ -767,7 +774,17 @@
     <section class="card">
       <div class="grids-head">
         <h2 class="panel-title">Plan</h2>
-        <span class="hint">Local time</span>
+        <span class="head-end">
+          <span class="hint">Local time</span>
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            title="When each device is upgraded"
+            onclick={exportPlan}
+          >
+            Export CSV
+          </button>
+        </span>
       </div>
       {#if alarms.length > 0}
         <ul class="alarms">
@@ -1278,6 +1295,12 @@
 
   .grids-head .panel-title {
     margin: 0;
+  }
+
+  .head-end {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
   }
 
   .hint {
