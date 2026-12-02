@@ -2,6 +2,159 @@
 
 ## Unreleased
 
+## [26.11] - 2026-11-30
+
+### Release summary
+
+Hello again, world! This release is tailored for speed. A campaign plan for
+100,000 devices is cut from minutes to seconds. Fleet Manager campaigns also
+plan around maintenance windows, upgrade redundancy groups one member at a
+time, and stop when too many devices fail. Give it a spin.
+
+#### Fleet Manager
+
+On the images page, operators upload images by drag and drop and
+organize files in folders. Operators can record vendor checksums so
+devices can verify staged images. [#709] [#778] [#806] [#823]
+
+![The images page browsing a folder of IOS XE images](docs/images/releases/26.11/images-page.png)
+
+On the New campaign page, operators filter the fleet or paste a list of
+device names, then pick an image for each model. Before they create the
+campaign, the page shows how many devices already run the selected
+release and warns if any would be downgraded. [#743] [#816]
+
+![The New campaign page with an image picked for each model and a warning that two devices would be downgraded](docs/images/releases/26.11/campaign-wizard.png)
+
+A campaign's plan shows what its run will do. Before, a plan without alarms
+could raise alarms as soon as the campaign ran. Campaigns limit how many
+devices upgrade at once, stagger starts, and share slots across overlapping
+maintenance windows. Devices already on the target release count as done
+without taking a slot. At 100,000 devices, the first plan takes seconds
+instead of minutes, and a new plan after a device report takes 85 ms
+instead of 521 ms. [#723] [#730] [#748] [#770] [#787] [#830]
+
+![Five minutes of a running campaign: devices upgrade in their maintenance windows while two wait behind a failed redundancy group member](docs/images/releases/26.11/campaign-run.gif)
+
+Devices in a redundancy group upgrade one at a time, with configurable
+spacing, and the web UI has pages to create groups and order their members.
+A campaign holds devices that are down, or that have a veto from another
+holder such as a health check, until they can upgrade. Once its failure
+budget is spent, a campaign can stop starting upgrades while those already
+under way finish. When an operator pauses a campaign, it keeps its
+progress and the windows assigned to waiting devices. [#740] [#789]
+[#791] [#794] [#811] [#855]
+
+![A redundancy group page with members in upgrade order and the group's separation and failure policy](docs/images/releases/26.11/redundancy-group.png)
+
+Campaigns can copy images before the first maintenance window, between
+windows, or during a window. The planner uses image sizes and estimated
+transfer times to spread copies within a configurable bandwidth cap.
+[#784] [#856]
+
+If a connection drops during a transfer, the campaign retries the prepare.
+When a retry can no longer fit in the current maintenance window, the
+campaign defers the device to its next window. [#869] [#870]
+
+The campaign page shows image preparation and retries alongside upgrade
+progress, and why devices are held. For each device in the campaign,
+there is a page that shows its transfer progress, pre- and post-upgrade
+checks, failure reasons, and a live view of its log. [#700] [#803] [#816]
+[#850] [#851] [#853] [#869]
+
+![A running campaign: progress by outcome, devices held behind a failed redundancy group member, and the plan timeline](docs/images/releases/26.11/campaign-page.png)
+
+![A campaign member that failed its interfaces post-check and rolled back, with the rollback in its device log](docs/images/releases/26.11/campaign-member.png)
+
+Besides BGP, the upgrade checks compare interfaces and OSPF neighbors
+before and after an upgrade. [#821]
+
+The IOS XE upgrade adapter chooses NETCONF or the SSH CLI for each step
+based on what the connected adapters support. Older IOS XE devices that
+only offer the CLI can now be upgraded, including from bundle mode to
+install mode. A resumed upgrade can reuse a staged image that passes
+verification and pick up from the steps already completed. [#781] [#799]
+
+With Search (⌘K), operators go to a device, campaign, image, group, or
+schedule. Pages work on narrower screens and show data as it arrives.
+Each page reads only the fields it shows. [#679] [#737] [#754] [#805]
+[#807]
+
+The Config page shows the running configuration and the state published
+by transforms, and operators can download them. It renders large
+configurations in chunks to keep the page responsive. On the Apply config
+page, operators apply JSON or XML configuration. [#736] [#848]
+
+#### Performance improvements
+
+Reads of large lists are faster. In a 10,000-device Fleet Manager
+benchmark, a full datastore read takes 88 ms instead of 103 ms. [#812]
+[#815]
+
+Configuration replacements skip transactions and transform runs for nodes
+reused from the previous output. Tools that only monitor a device can also
+connect without fetching its full running configuration. [#731] [#840]
+
+RESTCONF clients can request specific fields, and JSON and XML responses
+use compact encoding. The HTTP server compresses text responses when
+clients accept gzip or deflate. Compression brought the 100,000-device
+fleet list down from 14 MB to about 1.3 MB. [#684] [#805] [#832]
+
+Large YANG module sets compile faster, as modules are parsed concurrently.
+[acton-yang#550] [acton-yang#567]
+
+Improvements to Acton's garbage collector and runtime system significantly
+improve the Fleet Manager performance. [#764]
+
+Due to improvements to internal data structures memory consumption for
+processing device data is reduced. This in turn results in fewer GC pauses and
+improves the overall performance for Fleet Manager operations. [#790]
+[acton-yang#557] [acton-yang#558]
+
+#### Device and API tooling
+
+`ncurl cli` opens an interactive shell for a device, with command
+completion and help built from its YANG schema. Operators can inspect
+running configuration, edit a candidate configuration, invoke RPCs and
+actions, or watch YANG-push data update in panes above the prompt.
+[#843] [#862] [#866] [#871]
+
+![ncurl cli against an IOS XE device: show configuration, ? help, configure with Tab completion, show | compare, and a pane that streams the statistics of GigabitEthernet1](docs/images/releases/26.11/ncurl-cli.gif)
+
+StratoWeave can generate SNMP adapters from MIBs and use multiple adapters
+on a device, such as NETCONF alongside an SSH CLI adapter. [#701] [#756]
+
+Platform probes for IOS XE, IOS XR, Junos, SR Linux, SR OS and ArcOS read
+each device's OS family, release, model, serial number and last boot, and
+the device publishes them under `state/platform`. The New campaign page
+groups devices by this model, and operators pick an image for each.
+[#712] [#717] [#743] [#841] [#865]
+
+Northbound NETCONF clients can discover YANG modules through the YANG
+library and retrieve their schemas with `<get-schema>`. An `<edit-config>`
+completes once the datastore commit is persisted, without waiting for the
+devices to apply their configuration. An offline device no longer holds up
+the edit, or in Fleet Manager, later edits to its flotilla. When a device
+rejects its configuration, the edit no longer returns an `rpc-error`; the
+Compatibility Notes say where to look instead. [#716] [#792] [#820]
+
+#### Before you upgrade
+
+Read the Compatibility Notes below.
+
+- NETCONF and RESTCONF require authentication. Provide the first user in a
+  startup configuration file or with `auth.bootstrap_user` and
+  `auth.bootstrap_password`.
+- An application no longer needs a separate `spec` project to generate the
+  modules of its system specification. A `derived_modules` entry in its
+  `Build.act` lists the input (YANG) files and the function used to derive
+  the adata modules. Previously these were committed to `src/layers` for the
+  TTT layers and `src/devices` for the device models.
+- Fleet Manager does not start when two campaigns name the same device.
+- Campaigns take an `image` for each device, and `target-concurrency` and
+  `max-concurrency` instead of rates.
+- StratoWeave requires Acton 0.32.0.
+
 ### Core
 - Transform actors can write their output to the layer below at any time
   with `write_output`, each write in its own transaction. Enable it with
@@ -64,7 +217,7 @@
   `derived_modules` entry. The function of the entry makes a layer or a
   device type from it, as in `Layer(yang_files(inputs, "spec/yang/cfs"))`.
   `stratoweave.build` imports `std.build.derive`, so the library needs an
-  Acton with derived modules.
+  Acton with derived modules. [#889]
 - The thirteen modules that the library makes from its YANG text, such as
   `device_oper` and `server_yang`, are derived modules. `Build.act` names
   them in `derived_modules` with the function `gen_adata.derive_modules`,
@@ -72,6 +225,7 @@
   from changes. The modules have no file under `src/` and are not
   committed: a build writes their source below `out/derived/src/`. `make`
   runs no generator program, and `make gen` and `make gen-ldep` are removed.
+  [#889]
 - The modules of the system specification of mini, such as `mini.sysspec`
   and `mini.devices.ietf_snmp`, are derived modules. The entry in
   `derived_modules` of `minisys/Build.act` names them, with the function
@@ -80,13 +234,25 @@
   its input files. The 23 modules have no file under `src/` and are not
   committed. The generator program of minisys, `minisys/Justfile`, and
   the Makefile targets `gen-mini`, `gen-mini-ldep` and
-  `check-mini-is-up-to-date` are removed.
+  `check-mini-is-up-to-date` are removed. [#889]
+- TTT restore decodes the gdata it reads back from the database with
+  acton-yang's `gdata.Node.from_json_str()` instead of its own copy of that
+  decoder. A record that fails to decode is reported with its TTT path.
+  [#877]
+- Callbacks follow Acton's new effect hierarchy, which puts `pure` below
+  `action` and keeps `proc` and `mut` callbacks out of actor interfaces
+  [acton#3471]. Transform actors get their `update_oper` and
+  `update_dynstate` callbacks as actions. [#875]
 - `SysSpec.compile` adds the stratoweave-users module, `swyang.users`, to the
   top layer of every application, so every application can hold the users
-  that log in. A layer definition need not list it.
+  that log in. A layer definition need not list it. [#882]
 - The NETCONF and HTTP servers open when TTT has committed the startup
   configuration files, not before them, so the users from those files can log
-  in from the first connection.
+  in from the first connection. [#882]
+- Fixed the dynstate of a transform whose configuration is deleted staying in
+  the database. Under a list element, the next start failed with "Persisted
+  data for unknown list element". Elsewhere, the transform function got the
+  old dynstate when configuration came back at the same path. [#898]
 
 ### Northbound APIs
 - Fixed NETCONF `<get-config>` returning the operational state published by
@@ -148,7 +314,7 @@
   `json` log format, from either format. An application gives
   `stratoweave.main()` a `remote_device_http` function that gives, for a
   device that another StratoWeave system manages, the address, HTTP port and
-  login of that system, and the request goes on to it. [#853]
+  login of that system, and the request goes on to it. [#853] [#882]
 - NETCONF checks logins against the users in `/users`, from the new
   stratoweave-users module. A user logs in with a password, which the entry
   holds as a crypt(3) hash (yescrypt, or bcrypt with cost 10 to 12), or with
@@ -157,12 +323,14 @@
   `auth.bootstrap_password`, which add it to the startup configuration with a
   bcrypt hash of the password. Before, NETCONF took only `netconf.user` and
   `netconf.password`, and no keys. See the users and logins reference.
+  [#882]
 - The HTTP server needs the HTTP Basic credentials of a user on every
   request, the web UI included, and checks them as NETCONF does. It refuses
   requests that change state when a browser sends them from a page of
   another origin, and it tells browsers not to show its pages in frames.
+  [#882]
 - `POST /device/<name>/resync` replaces the GET, so no GET request changes
-  state.
+  state. [#882]
 
 ### Devices & Adapters
 - SNMP device adapters are generated from MIBs. `stratoweave.build`
@@ -173,7 +341,7 @@
   reference. [#701]
 - `DeviceType.from_mib_texts` in `stratoweave.build` makes an SNMP device
   type from the text of MIB files. It looks up the modules and what they
-  import among the texts.
+  import among the texts. [#889]
 - Device and software adapters get the `Env` instead of a `TCPConnectCap`, so
   they can use other transports, like UDP for SNMP, or start subprocesses.
   [#702]
@@ -380,13 +548,21 @@
   file. It logs in to the SSH server of the device's CLI, port 22 by
   default, on a connection of its own for each transfer. IOS XE, IOS XR and
   Junos take no SCP on the NETCONF port, 830. A device that refuses the
-  file gives a `PermanentError`, a lost connection a `TransientError`.
-  `DeviceRegistry` and `DeviceMgr` take `images`, an
-  `image_dir.ImageReader` of the image folder; StratoWeave gives them one
-  when `software.image_dir` is set.
+  file gives a `PermanentError`, a lost connection a `TransientError`. The
+  adapter reads the image folder set with `--software.image-dir`. [#881]
 - The `transfer` list of the SCP adapter has each `put` that sends its file
   now, with the file's `size` and the bytes `sent` so far. The adapter
-  answers a read of it without a command to the device.
+  answers a read of it without a command to the device. [#888]
+- The device log says what each NETCONF RPC does: `NETCONF get` and
+  `NETCONF get-config` name the paths that their filter selects,
+  `Sending RPC` has the RPC's XML, and a debug line `Received rpc-reply`
+  gives the RPC that a reply answers, how long it took and its size. The
+  software status line has the campaign, the target, the status and stage,
+  the jobs with their step and progress, the check verdicts and the reason,
+  and is logged only when it changes. Both log formats remove the user and
+  password from URLs, such as an scp image URL. A connect error that
+  repeats, as while a device reloads, is logged as an error once, then at
+  debug. [#874]
 
 ### Software Images & Upgrades
 - Software images can be uploaded over HTTP into an image folder, set with
@@ -482,7 +658,7 @@
 - Before a transfer the IOS XE adapter looks for room for 2.2 times the
   image size, and before an add for 1.2 times. When short, it removes the
   software that the device does not run, once. The manager calls `cleanup`
-  after the commit. A transfer that failed for lack of room says so. [#799]
+  after the commit. [#799]
 - The IOS XE adapter removes another added release before it stages the
   target, and aborts another release pending commit before an install. It
   refuses to install while a change that someone made to the running
@@ -549,26 +725,28 @@
   of `image-url`, as the image list has them: the image's path in the image
   folder, and where the device fetches images from. The device fetches
   `url-base` followed by `image-path`, and the file on the device is the
-  last part of the path, without its folders. The IOS XE adapter sends
-  `image-path` with the SCP adapter when the device has one, and needs no
-  `url-base` then; while it sends,
-  it reports the bytes sent from the transfer list of the SCP adapter, or
-  the size of the file on bootflash when the adapter does not answer. A
-  device that answers
-  `Administratively disabled.` needs `ip scp server enable`, and the
-  prepare fails with that.
-- A failed IOS XE xcopy fails prepare at once, with the reason of the
-  device, as `download failed: derr-http-returned-error: Curl error - 22`.
-  Before it sends the xcopy, the adapter subscribes to `xcopy-status` of
-  `Cisco-IOS-XE-xcopy-events`, now in `adapters.software_iosxe_yang.models`:
-  apps regenerate their IOS XE device type. The status also ends a
-  transfer that succeeded: IOS XE 17.9.5a records no xcopy, so without an
-  image size its transfer did not end until the timeout.
+  last part of the path, without its folders. When the device has the SCP
+  adapter, the IOS XE adapter sends the file at `image-path` with it and
+  needs no `url-base`. While it sends, it reports the bytes sent from the
+  transfer list of the SCP adapter, or the size of the file on bootflash
+  when the SCP adapter does not answer. A device that answers
+  `Administratively disabled.` needs `ip scp server enable`. [#881] [#888]
+  [#895]
+- A failed IOS XE xcopy fails prepare at once, with the reason that the
+  device gives, such as `download failed: derr-http-returned-error: Curl
+  error - 22`. Before it sends the xcopy, the adapter subscribes to
+  `xcopy-status` of `Cisco-IOS-XE-xcopy-events`, now in
+  `adapters.software_iosxe_yang.models`. The status or the install records
+  end the transfer. Before, a transfer on IOS XE 17.9.5a, which records no
+  xcopy, did not end until the timeout. A device that does not send the
+  status, or whose subscription to it fails or is not in place after 30
+  seconds, fetches its image with copy instead: over the IOS XE CLI adapter,
+  else with the `copy` RPC. [#887] [#891] [#894]
 - The IOS XE adapter gives an xcopy a timeout of 29 minutes, from IOS XE
   17.8, a minute less than it waits for the transfer. A transfer from a
   server that stops sending then ends on the device, with
   `derr-oper-tout`. Before, it did not end, and the xcopys and installs
-  after it waited, also those of the next attempt.
+  after it waited, also those of the next attempt. [#887]
 - A device can have a transfer VRF, `file-transfer/vrf`. An IOS XE device
   that fetches its image then fetches it with copy, not xcopy, which does
   not use a VRF: over the IOS XE CLI adapter when the device has one,
@@ -578,26 +756,18 @@
   configuration sets for the scheme of the URL, such as `ip http client
   source-interface`. A copy RPC that leaves an empty file, as over scp
   when it cannot connect, fails prepare. fleetmgr carries the leaf to its
-  devices.
+  devices. [#887]
 - While an xcopy runs on an IOS XE device whose NETCONF does not list the
   files of bootflash, the adapter reads the size of the image file with
-  `dir bootflash:` over the IOS XE CLI adapter, for the progress.
+  `dir bootflash:` over the IOS XE CLI adapter, for the progress. [#888]
 - The device manager remembers which adapters have had a connection with
   their present connection settings, and `DeviceMgr.get_expected_adapters()`
   gives them. The IOS XE adapter waits up to 10 minutes for such an adapter
-  after a reload, and before staging, a commit, a rollback or a cleanup;
-  for an adapter that has never connected it still waits 2 minutes. Before,
-  only staging waited, so NETCONF, which an IOS XE device starts minutes
-  after the CLI, missed the steps after the reload, and the upgrade went on
-  over the CLI.
-- The IOS XE adapter fetches an image with xcopy only from a device that
-  sends the status of an xcopy, with `Cisco-IOS-XE-xcopy-events`, and the
-  status or the records end the transfer. Before, a file on bootflash at
-  the image size ended it too, but IOS XE 17.18.2 lists the file at its
-  full size before all of it is written, so the check of the image that
-  followed could fail. Without the status, and when the subscription to it
-  fails or is not in place after 30 seconds, the device fetches the image
-  with copy: over the IOS XE CLI adapter, else with the copy RPC.
+  after a reload, and before staging, a commit, a rollback or a cleanup.
+  It waits 2 minutes for an adapter that has never connected. Before, only
+  staging waited, so NETCONF, which an IOS XE device starts minutes after
+  the CLI, missed the steps after the reload, and the upgrade went on over
+  the CLI. [#890]
 
 ### Fleet Manager
 - Campaigns show each device's pre-check and post-check verdicts, upgrade
@@ -727,13 +897,13 @@
   its campaign, or delete the campaign, in an earlier edit. A device that is
   not in the fleet gets nothing from a campaign, so two campaigns can name
   it. The edit that adds it to the fleet then fails with the same error
-  while two campaigns that have not freed it name it. [#783]
+  while two campaigns that have not freed it name it. [#783] [#878]
 - A campaign's `device-status` shows a member's status only when the status
   is for the campaign's intent, its name and the member's target release,
   its result once the campaign has freed it, and `pending` otherwise. The
   counters count only those statuses and results. Before, a `succeeded` left
   from an earlier campaign made a member done at its release, with no
-  upgrade. [#783]
+  upgrade. [#783] [#878]
 - Setting a running campaign back to `plan` pauses it: members in flight
   stop before their install, and are released again when the campaign runs
   again. A member that still reports `in-progress` for the campaign when it
@@ -966,18 +1136,20 @@
   run reports `unknown`, waits the same way: past the last start that fits
   its window, the campaign puts its veto back. Before, its device could
   start the run when it connected after the window. [#870]
-- A campaign in `run` whose members are all done, also when some failed, is
-  complete and frees its members: it keeps each member's result and writes
-  nothing more to their devices, so another campaign can acquire them, also
-  in the edit that removes them from the first. Before, a device stayed in
-  its campaign until an operator removed it or deleted the campaign.
-  `state/completed` says when, and a freed member's `device-status` shows
-  its result with `freed` and `finished`; the counters count the results,
-  and a restart of fleetmgr keeps them. A member that waits, is held, is not
-  in the fleet or has no window keeps the campaign incomplete. A new
-  `attempt` for a freed member whose attempt failed, or a new member,
-  acquires the device again, and the campaign frees it again once it is
-  done.
+- A campaign in `run` is complete once every member is done, also when some
+  failed, and then frees its members. It keeps each member's result and
+  writes nothing more to their devices, so another campaign can acquire
+  them, also in the edit that removes them from the first campaign. Before,
+  a device stayed in its campaign until an operator removed it or deleted
+  the campaign. `state/completed` gives the time the campaign was complete.
+  A freed member's `device-status` shows its result, with the times in
+  `freed` and `finished`. Fleet Manager keeps the results across restarts,
+  and the counters and the failure budget count them. A member that cannot
+  start, such as one held by the failure budget, one that is not in the
+  fleet or one with no window, keeps the campaign incomplete until an
+  operator removes it or lifts what holds it. A new `attempt` for a freed
+  member that failed, or a new member, acquires the device again, and the
+  campaign frees it again once it is done. [#878]
 - Each `/fleet/device` has the platform that its flotilla reads from the
   device under `state/platform`, absent until the device has connected. A
   campaign's `device-status` has each member's `version` and `model` instead
@@ -1108,7 +1280,7 @@
   acquired, so a device that a complete campaign freed can join a new
   campaign. The campaigns list shows when a campaign was complete, and a
   device's page shows, for a campaign that freed it, when the device was
-  done and when it was freed, in place of its planned start.
+  done and when it was freed, in place of its planned start. [#878]
 - The devices and device pages show whether each device can be reached.
   [#816]
 - The redundancy group pages set a group's `failure-policy` next to its
@@ -1190,13 +1362,14 @@
   budget counts it, and an edit that gives one to any other member fails the
   same way. Before, a new version made a member that was done upgrade again,
   and a new attempt made a member that succeeded read its release again.
+  [#876]
 - A fleet device with an `extra-adapter` of type `scp` gets its image sent
   from the image folder over SCP. Campaigns write the image's `file` and the
   list's `url-base` into the software intent of each member, as
   `image-path` and `url-base`, and alarm on a missing `url-base` only for
-  the members that fetch their image. The top gives its flotillas the image folder of
-  its command line. The lab CEs take SCP, and `just SCP=1 add-devices`
-  onboards them with the SCP adapter.
+  the members that fetch their image. The top gives its flotillas the image
+  folder of its command line. The lab CEs take SCP, and
+  `just SCP=1 add-devices` onboards them with the SCP adapter. [#881] [#895]
 - The modules of the system specifications of fleetmgr and flotilla, such as
   `fleetmgr.sysspec` and `flotilla.layers.y_0`, are derived modules. The
   entry in `derived_modules` of `fleetmgr/Build.act` names them, with the
@@ -1205,22 +1378,46 @@
   a YANG file is changed, added or removed. The 33 modules have no file under
   `src/` and are not committed. The generator program of `fleetmgr/spec`,
   `just gen` and the CI steps that ran it and compared its output are removed.
+  [#889]
 - The web UI build is committed as files in `fleetmgr/webui/build`, and the
   fleetmgr build embeds them with Acton's `embed`, through a derived module
   in `fleetmgr/Build.act`. The generated `webui_assets.act` and
   `gen-embedded-assets.mjs` are gone, and `just gen-webui` only builds the
-  UI.
+  UI. [#884]
+- A maintenance schedule's `window` list is keyed by a numeric `id` and has
+  an optional `description`, so two windows can open at the same time, such
+  as a short one on weekdays and a long one on weekends. On a day when two
+  windows open at the same time, the longer one counts. A window with a
+  `date` opens on that local date only. [#883]
+- Freeze dates leave out every window that is open for any part of a frozen
+  local day. A schedule has its own `freeze` list, and
+  `/maintenance:schedules/freeze` freezes all schedules, each in its own
+  `utc-offset`. A campaign without a schedule does not freeze. A freeze with
+  a date that does not exist, such as 2026-02-30, freezes every day. [#883]
+- The web UI's schedule editor sets a window like a calendar event: its
+  start, its end up to six days later, and whether and how it repeats. Freeze
+  dates are edited in the schedule editor and, for all schedules, on a new
+  Freeze dates page. [#883]
+- Fleet Manager stops its flotillas when it exits. Before, they kept running.
+  [#880]
+- The supervisor starts each flotilla with `admin`/`admin` as its bootstrap
+  user, and the top logs in to the flotillas as that user, over NETCONF and
+  when it forwards a request for a device log. The `just` recipes start the
+  top with the same bootstrap user, so the web UI and the API calls of `just
+  demo` log in as `admin`/`admin`. [#882]
 
 ### Dependencies
 
 #### Acton
-- Requires Acton newer than 0.31.0, for explicit parameter defaults
-  [acton#3211], the `Env` services [acton#2768], the write barriers of the
-  generational garbage collector [acton#3390], HTTP server bodies as bytes
-  [acton#3403], compressed HTTP responses [acton#3404], the raw terminal
-  mode of stdin [acton#3419], the `on_listen` callback of HTTP listeners
-  [acton#3418] and declarative actor construction with automatic startup
-  [acton#3442].
+- Requires Acton 0.32.0, for explicit parameter defaults [acton#3211], the
+  `Env` services [acton#2768], the write barriers of the generational
+  garbage collector [acton#3390], HTTP server bodies as bytes [acton#3403],
+  compressed HTTP responses [acton#3404], the raw terminal mode of stdin
+  [acton#3419], the `on_listen` callback of HTTP listeners [acton#3418],
+  declarative actor construction with automatic startup [acton#3442], the
+  effect hierarchy with `pure` below `action` [acton#3471], `embed`
+  [acton#3463], derived modules [acton#3467] [acton#3468] and
+  `terminate_on_exit` of `env.process` [acton#3450].
 
 #### acton-yang
 - gdata is encoded as compact XML and JSON by default, as in the Acton
@@ -1317,6 +1514,9 @@
   Parsing the 1115 modules of Cisco XRd 25.3.1 takes 26% less time and
   allocates 76% less. Their full compile is only about 4% faster, because
   many modules are parsed concurrently. [acton-yang#567] [#847] [#860]
+- Builds with Acton's new effect hierarchy [acton#3471].
+  `yang.adata.ToGdataPrevWrapper` is an actor, so the `update` callback that
+  it gives a transform actor is an action. [acton-yang#571] [#875]
 
 #### acton-ssh
 - Fixed SSH events being delivered out of the order libssh raises them.
@@ -1353,31 +1553,37 @@
   an exec channel and hold the whole file in memory. [acton-ssh#22] [#818]
 - `ssh.ScpPut` reports the bytes of the file sent so far to `on_progress`,
   and `ssh.Channel` the bytes of all its writes to `on_write_progress`.
-  [acton-ssh#30]
+  [acton-ssh#30] [#888]
 - Fixed a busy loop while a channel has writes queued and the peer's window
   is shut. [acton-ssh#22] [#818]
 - A failed connect or a dropped connection reports the socket's error, such
   as "connection refused" or "no route to host", instead of "bad file
   descriptor". [acton-ssh#22] [#818]
-- Builds with Acton's declarative actor construction and automatic startup.
-  [acton-ssh#26] [acton-ssh#27] [#847]
+- Builds with Acton's declarative actor construction and automatic startup
+  and its new effect hierarchy [acton#3471]. [acton-ssh#26] [acton-ssh#27]
+  [#847] [#875]
+- `ssh.AuthRequest` has the client's `remote_address` and `remote_port`, and
+  the `auth_check` of `SshPipeListener` gets them before its `respond`
+  callback. NETCONF logs the client address of each login. [acton-ssh#31]
+  [#897]
 - Copies the strings and buffers of libssh messages before its callbacks get
   them, as Acton's C string and bytes constructors borrow the buffer instead
   of copying it [acton#3448]. [#849]
 
 #### acton-lmdb
 - Builds with Zig 0.17. [acton-lmdb#6] [#670]
-- Builds with Acton's declarative actor construction and automatic startup.
-  [acton-lmdb#7] [#847]
+- Builds with Acton's declarative actor construction and automatic startup
+  and its new effect hierarchy [acton#3471]. [acton-lmdb#7] [#847] [#875]
 - Copies the values of lookups and cursors before the transaction or cursor
   moves on, as Acton's C bytes constructors borrow the buffer instead of
   copying it [acton#3448]. [#849]
 
 #### actmf
 - Updated for explicit defaults, for Acton library modules imported from
-  `std`, and for the changes to the `yang.data.YangData` protocol and
-  `yang.schema.DNode.gname` in acton-yang. [actmf#76] [actmf#77] [actmf#78]
-  [actmf#79] [actmf#80] [#741] [#762] [#790] [#833]
+  `std`, for Acton's new effect hierarchy [acton#3471], and for the changes
+  to the `yang.data.YangData` protocol and `yang.schema.DNode.gname` in
+  acton-yang. [actmf#76] [actmf#77] [actmf#78] [actmf#79] [actmf#80]
+  [actmf#81] [#741] [#762] [#790] [#833] [#875]
 
 #### actsnmp
 - New dependency: an SNMP implementation in Acton, with SNMPv1, v2c and v3
@@ -1391,6 +1597,8 @@
 - Imports Acton library modules from `std`. [#833]
 - The `respond` callback of handlers and middleware takes the body as
   `bytes` instead of `str`, as `http.Server` in Acton does. [acton#3403]
+- `Router.use()` takes a middleware as a pure function of the next handler
+  instead of a `proc`. [#875]
 
 #### pipe
 - `create_actor_pipe_pair()` creates the two ends of an actor pipe in an
@@ -1399,7 +1607,7 @@
 
 #### actxcrypt
 - New dependency: libxcrypt for Acton, which computes crypt(3) password
-  hashes. Logins use it to check the hashes in `/users`.
+  hashes. Logins use it to check the hashes in `/users`. [#882]
 
 ### Documentation
 - The software upgrade reference is rewritten to match the code, and is part
@@ -1410,10 +1618,12 @@
   specification: the function of a `derived_modules` entry and the entry in
   `Build.act`, with minisys and fleetmgr as the examples, where it described
   a generator program and `make gen`. It says how a new application gets its
-  `device_types.act`, from `device_types_source()`.
+  `device_types.act`, from `device_types_source()`. [#889] [#896]
 - The software upgrade reference has tables of the IOS XE image transfers:
   when each one runs, where its progress comes from, how it ends and how it
-  fails.
+  fails. [#888]
+- The guide has a Users and logins page, on the users in `/users`, the first
+  user and how NETCONF and HTTP check logins. [#882]
 
 ### Testing & CI
 - A live test with the tag `iosxe-transfer` stages a file on a real IOS XE
@@ -1422,7 +1632,11 @@
   progress that prepare showed and the file on bootflash. The `scp` live
   test reads the transfer list of the SCP adapter while it sends. `just
   transfer-test` runs both on a CE of the fleetmgr lab, and the testing
-  guide lists the tags of the tests against real devices.
+  guide lists the tags of the tests against real devices. [#891] [#894]
+- The fleetmgr lab runs containerlab from its container image,
+  `ghcr.io/srl-labs/clab`, where containerlab is not installed. `NODES`
+  limits a deploy to some of the nodes, as in
+  `just NODES=ce1,image-server start` for `just transfer-test`. [#894]
 - Removed the actor pipe restart stress test, which was too slow for CI.
   [#696]
 - Fixed the build of the multi-arch `ghcr.io/stratoweave/ncurl:latest` image
@@ -1442,29 +1656,32 @@
   shows as a changed drawing. [#826]
 
 ### Compatibility Notes
-- Requires Acton newer than 0.31.0. [#704] [#714] [#764]
-- Requires an Acton with derived modules. The first build of a project that
-  depends on the library makes the derived modules of the library.
+- Requires Acton 0.32.0. The first build of a project that depends on the
+  library makes the derived modules of the library. [#704] [#714] [#764]
+  [#889]
 - `stratoweave.build` has no `SysSpec.gen_app`, `CompiledSysSpec.gen_app`,
-  `Layer.from_dir`, `DeviceType.from_dir`, `DeviceType.from_mibs` and
-  `apply_schema_transforms_to_dir`, and `stratoweave.snmp_build` has no
-  `from_dirs`. An application that made the modules of its system
-  specification with a generator program derives them: the function of a
-  `derived_modules` entry in its `Build.act` makes a layer or a device type
-  from `yang_files(inputs, dir)`, makes an SNMP device type with
-  `DeviceType.from_mib_texts`, and returns `compile().modules()`.
-  `minisys/src/spec.act` is an example. `from_mib_texts` takes the text
-  of each MIB file that the modules need, where `from_mibs` took a search
-  path. Remove the generator program, `make gen` and the modules that the
-  program wrote below `src/`, and keep `device_types.act`. Where the program
-  called `apply_schema_transforms_to_dir`, the function applies each
+  `Layer.from_dir`, `DeviceType.from_dir` and
+  `apply_schema_transforms_to_dir`. An application that made the modules of
+  its system specification with a generator program derives them: the
+  function of a `derived_modules` entry in its `Build.act` makes a layer or
+  a device type from `yang_files(inputs, dir)` and returns
+  `compile().modules()`. `minisys/src/spec.act` is an example. Remove the
+  generator program, `make gen` and the modules that the program wrote below
+  `src/`, and keep `device_types.act`. Where the program called
+  `apply_schema_transforms_to_dir`, the function applies each
   `SchemaTransformChain` to the text of an input file with `matches` and
-  `apply`.
+  `apply`. [#889] [#896]
 - An actor body can no longer call a `proc` or wait for another actor's
   reply [acton#3442]. Move such calls into `proc def __startup__()`, like
   `stratoweave.main()` in an application's `main` actor. A transform actor
   that took `dev.tree_provider()` in its body can build
   `swdev.DeviceTreeProvider(dev)` there instead. [#846]
+- Transform actors take `update_oper` and `update_dynstate` as
+  `action(...)` instead of `proc(...)`. The generated transform code passes
+  actions, and Acton no longer accepts `proc` callbacks in an actor's
+  parameters [acton#3471]. For the same reason, a handler that gives its
+  http-router `respond` callback to another actor must give it an action of
+  its own actor that calls `respond`. [#875]
 - `adapter_type` and `software_adapter_type` in a `DeviceType` take `?Env`
   instead of `?net.TCPConnectCap`. Adapters in other repositories, like
   sw-adapter-cisco-ios-cli, need the same change. [#702]
@@ -1517,22 +1734,29 @@
   "Embedded static assets" in the HTTP API docs. http-router handlers and
   middleware call `respond` with a `bytes` body: call `.encode()` on a `str`
   body.
+- NETCONF and HTTP always ask for a login, and there is no default user.
+  Before, NETCONF took `admin`/`admin` unless `netconf.user` and
+  `netconf.password` said otherwise, and HTTP asked for no login. Without a
+  user in the startup configuration or the database, nobody can log in.
+  [#882]
 - The settings `netconf.user` and `netconf.password` are gone. Only the users
   in `/users` log in, to NETCONF and to HTTP. Give the first user in a
   startup configuration file or with `auth.bootstrap_user` and
   `auth.bootstrap_password`; see the users and logins reference. A settings
   file or command line with an old name fails at startup, and an old
   environment variable such as `STRATOWEAVE_NETCONF__PASSWORD` has no effect.
+  [#882]
 - The `netconf.log` lines `NETCONF user authenticated` and `NETCONF
   authentication failed` are now `Login accepted` and `Login refused`, as in
-  `http.log`, with the address and port of the client.
-- Regenerate the generated code of an application that commits it, so its
-  top layer gets `/users`. Until then no user can log in.
+  `http.log`, with the address and port of the client. [#882] [#897]
 - Every HTTP client must log in as a user in `/users`, for example with
   `curl -u`. A proxy that serves StratoWeave over plain HTTP must pass the
   `Host` header through, or writes from browsers get 403. Call resync with
   `POST /device/<name>/resync`. The TMF service catalog answers 405 with
-  `Allow: GET` to POST, PUT, PATCH and DELETE, instead of 401.
+  `Allow: GET` to POST, PUT, PATCH and DELETE, instead of 401. [#882]
+- Each `window` of a Fleet Manager maintenance schedule needs an `id`, its
+  key instead of `at`. Add one to each window in configuration files and in
+  requests that write schedules. [#883]
 
 ## [26.10] - 2026-10-23
 
@@ -1544,6 +1768,7 @@ together quickly, and we think it’s ready for people to pick up and try. This
 release is an invitation to explore, experiment, and help shape what comes
 next. Give it a spin. We’d love to hear what you think.
 
+[26.11]: https://github.com/stratoweave/stratoweave/releases/tag/v26.11
 [26.10]: https://github.com/stratoweave/stratoweave/releases/tag/v26.10
 [#667]: https://github.com/stratoweave/stratoweave/pull/667
 [#669]: https://github.com/stratoweave/stratoweave/pull/669
@@ -1694,13 +1919,33 @@ next. Give it a spin. We’d love to hear what you think.
 [#870]: https://github.com/stratoweave/stratoweave/pull/870
 [#871]: https://github.com/stratoweave/stratoweave/pull/871
 [#872]: https://github.com/stratoweave/stratoweave/pull/872
+[#874]: https://github.com/stratoweave/stratoweave/pull/874
+[#875]: https://github.com/stratoweave/stratoweave/pull/875
+[#876]: https://github.com/stratoweave/stratoweave/pull/876
+[#877]: https://github.com/stratoweave/stratoweave/pull/877
+[#878]: https://github.com/stratoweave/stratoweave/pull/878
+[#880]: https://github.com/stratoweave/stratoweave/pull/880
+[#881]: https://github.com/stratoweave/stratoweave/pull/881
+[#882]: https://github.com/stratoweave/stratoweave/pull/882
+[#883]: https://github.com/stratoweave/stratoweave/pull/883
+[#884]: https://github.com/stratoweave/stratoweave/pull/884
+[#887]: https://github.com/stratoweave/stratoweave/pull/887
+[#888]: https://github.com/stratoweave/stratoweave/pull/888
+[#889]: https://github.com/stratoweave/stratoweave/pull/889
+[#890]: https://github.com/stratoweave/stratoweave/pull/890
+[#891]: https://github.com/stratoweave/stratoweave/pull/891
 [#893]: https://github.com/stratoweave/stratoweave/pull/893
+[#894]: https://github.com/stratoweave/stratoweave/pull/894
 [#895]: https://github.com/stratoweave/stratoweave/pull/895
+[#896]: https://github.com/stratoweave/stratoweave/pull/896
+[#897]: https://github.com/stratoweave/stratoweave/pull/897
+[#898]: https://github.com/stratoweave/stratoweave/pull/898
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
 [actmf#79]: https://github.com/stratoweave/actmf/pull/79
 [actmf#80]: https://github.com/stratoweave/actmf/pull/80
+[actmf#81]: https://github.com/stratoweave/actmf/pull/81
 [acton#2768]: https://github.com/actonlang/acton/pull/2768
 [acton#3211]: https://github.com/actonlang/acton/pull/3211
 [acton#3390]: https://github.com/actonlang/acton/pull/3390
@@ -1711,6 +1956,11 @@ next. Give it a spin. We’d love to hear what you think.
 [acton#3419]: https://github.com/actonlang/acton/pull/3419
 [acton#3442]: https://github.com/actonlang/acton/pull/3442
 [acton#3448]: https://github.com/actonlang/acton/pull/3448
+[acton#3450]: https://github.com/actonlang/acton/pull/3450
+[acton#3463]: https://github.com/actonlang/acton/pull/3463
+[acton#3467]: https://github.com/actonlang/acton/pull/3467
+[acton#3468]: https://github.com/actonlang/acton/pull/3468
+[acton#3471]: https://github.com/actonlang/acton/pull/3471
 [acton-lmdb#6]: https://github.com/stratoweave/acton-lmdb/pull/6
 [acton-lmdb#7]: https://github.com/stratoweave/acton-lmdb/pull/7
 [acton-ssh#6]: https://github.com/actonlang/acton-ssh/pull/6
@@ -1726,6 +1976,7 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-ssh#26]: https://github.com/actonlang/acton-ssh/pull/26
 [acton-ssh#27]: https://github.com/actonlang/acton-ssh/pull/27
 [acton-ssh#30]: https://github.com/actonlang/acton-ssh/pull/30
+[acton-ssh#31]: https://github.com/actonlang/acton-ssh/pull/31
 [acton-yang#541]: https://github.com/stratoweave/acton-yang/pull/541
 [acton-yang#544]: https://github.com/stratoweave/acton-yang/pull/544
 [acton-yang#545]: https://github.com/stratoweave/acton-yang/pull/545
@@ -1748,4 +1999,5 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-yang#565]: https://github.com/stratoweave/acton-yang/pull/565
 [acton-yang#566]: https://github.com/stratoweave/acton-yang/pull/566
 [acton-yang#567]: https://github.com/stratoweave/acton-yang/pull/567
+[acton-yang#571]: https://github.com/stratoweave/acton-yang/pull/571
 [pipe#2]: https://github.com/actonlang/pipe/pull/2
