@@ -6,8 +6,10 @@
   import { onMount, type Snippet } from 'svelte';
 
   import CommandPalette from '#lib/core/command-palette/CommandPalette.svelte';
+  import { login, logOut } from '#lib/core/login.svelte.ts';
   import { pageLabel } from '#lib/core/page-label.svelte.ts';
   import { reload } from '#lib/core/reload.ts';
+  import LoginForm from '#lib/core/ui/LoginForm.svelte';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
   import { campaignHref } from '#lib/software/links.ts';
   import logoUrl from '#lib/assets/stratoweave-logo.svg';
@@ -21,13 +23,19 @@
 
   onMount(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (login.user && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         paletteOpen = !paletteOpen;
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
+  });
+
+  // The search closes when the login ends, so it does not open over the
+  // login form, or by itself after the next login.
+  $effect(() => {
+    if (!login.user) paletteOpen = false;
   });
 
   function refresh(): void {
@@ -94,7 +102,7 @@
     return null;
   });
   let currentLabel = $derived(pageLabel.text || (detail?.name ?? PAGE_LABELS[currentPathname] ?? 'Campaigns'));
-  let pageTitle = $derived(`${currentLabel} · fleetmgr`);
+  let pageTitle = $derived(`${login.user ? currentLabel : 'Log in'} · fleetmgr`);
 
   // The width of the faded ends of the navigation strip, as app.css draws
   // them.
@@ -132,8 +140,9 @@
   });
 
   // And when the strip changes size, as on turning a phone, and once the
-  // web font, which sets the items' widths, has loaded.
-  onMount(() => {
+  // web font, which sets the items' widths, has loaded. The strip comes and
+  // goes with the login.
+  $effect(() => {
     if (!nav) return;
     const observer = new ResizeObserver(updateStrip);
     observer.observe(nav);
@@ -146,129 +155,141 @@
   <title>{pageTitle}</title>
 </svelte:head>
 
-<a class="btn btn-primary skip-link" href="#main">Skip to content</a>
+<!-- When the server refuses the login in use, the page stays open under the
+     login form, so its unsaved work and uploads are still there after the
+     next login. Log out closes it. -->
+{#if login.user || login.refused}
+  <a class="btn btn-primary skip-link" href="#main">Skip to content</a>
 
-<div class="app-shell">
-  <!-- Sidebar -->
-  <aside class="sidebar">
-    <div class="sidebar-logo">
-      <a class="logo-link" href="/campaigns" aria-label="fleetmgr, go to campaigns">
-        <img
-          class="logo-img"
-          src={logoUrl}
-          alt="StratoWeave fleetmgr"
-          width="1732"
-          height="397"
-        />
-      </a>
-    </div>
-    <nav
-      bind:this={nav}
-      class="sidebar-nav"
-      class:more-before={moreBefore}
-      class:more-after={moreAfter}
-      aria-label="Primary navigation"
-      onscroll={measureStrip}
-    >
-      <div class="nav-section">
-        <div class="nav-section-label">Software</div>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/campaigns')}
-          href="/campaigns"
-        >
-          <span class="nav-icon"><NavIcon name="campaigns" /></span>
-          Campaigns
-        </a>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/images')}
-          href="/images"
-        >
-          <span class="nav-icon"><NavIcon name="images" /></span>
-          Images
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-logo">
+        <a class="logo-link" href="/campaigns" aria-label="fleetmgr, go to campaigns">
+          <img
+            class="logo-img"
+            src={logoUrl}
+            alt="StratoWeave fleetmgr"
+            width="1732"
+            height="397"
+          />
         </a>
       </div>
-      <div class="nav-section">
-        <div class="nav-section-label">Inventory</div>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/devices')}
-          href="/devices"
-        >
-          <span class="nav-icon"><NavIcon name="devices" /></span>
-          Devices
-        </a>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/groups')}
-          href="/groups"
-        >
-          <span class="nav-icon"><NavIcon name="groups" /></span>
-          Redundancy groups
-        </a>
-      </div>
-      <div class="nav-section">
-        <div class="nav-section-label">Maintenance</div>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/schedules')}
-          href="/schedules"
-        >
-          <span class="nav-icon"><NavIcon name="schedules" /></span>
-          Schedules
-        </a>
-      </div>
-      <div class="nav-section">
-        <div class="nav-section-label">Configuration</div>
-        <a class="nav-item" class:active={activePathname === '/config'} href="/config">
-          <span class="nav-icon"><NavIcon name="config" /></span>
-          Config
-        </a>
-        <a class="nav-item" class:active={activePathname === '/apply'} href="/apply">
-          <span class="nav-icon"><NavIcon name="apply" /></span>
-          Apply config
-        </a>
-      </div>
-    </nav>
-  </aside>
-
-  <!-- Main area -->
-  <div class="app-main-wrap">
-    <header class="app-header">
-      <nav class="yang-path" aria-label="Breadcrumb">
-        {#each detail?.trail ?? [] as crumb (crumb.href)}
-          <a class="segment" class:name={crumb.name} href={crumb.href}>{crumb.label}</a>
-          <span class="separator">›</span>
-        {/each}
-        <span class="segment current" aria-current="page">{currentLabel}</span>
-      </nav>
-
-      <div class="header-actions">
-        <button class="btn btn-ghost btn-sm cmdk-trigger" type="button" onclick={() => (paletteOpen = true)} aria-label="Search">
-          Search <kbd>⌘K</kbd>
-        </button>
-        <button class="btn btn-ghost btn-sm" type="button" onclick={refresh}>
-          <NavIcon name="refresh" size={16} /> Refresh
-        </button>
-      </div>
-    </header>
-
-    {#if navigating.to}
-      <div class="nav-progress" role="progressbar" aria-label="Loading the page"></div>
-    {/if}
-
-    <main id="main" class="app-content" class:leaving tabindex="-1">
-      {#key currentPathname}
-        <div class="page-enter">
-          {@render children?.()}
+      <nav
+        bind:this={nav}
+        class="sidebar-nav"
+        class:more-before={moreBefore}
+        class:more-after={moreAfter}
+        aria-label="Primary navigation"
+        onscroll={measureStrip}
+      >
+        <div class="nav-section">
+          <div class="nav-section-label">Software</div>
+          <a
+            class="nav-item"
+            class:active={activePathname.startsWith('/campaigns')}
+            href="/campaigns"
+          >
+            <span class="nav-icon"><NavIcon name="campaigns" /></span>
+            Campaigns
+          </a>
+          <a
+            class="nav-item"
+            class:active={activePathname.startsWith('/images')}
+            href="/images"
+          >
+            <span class="nav-icon"><NavIcon name="images" /></span>
+            Images
+          </a>
         </div>
-      {/key}
-    </main>
-  </div>
-</div>
+        <div class="nav-section">
+          <div class="nav-section-label">Inventory</div>
+          <a
+            class="nav-item"
+            class:active={activePathname.startsWith('/devices')}
+            href="/devices"
+          >
+            <span class="nav-icon"><NavIcon name="devices" /></span>
+            Devices
+          </a>
+          <a
+            class="nav-item"
+            class:active={activePathname.startsWith('/groups')}
+            href="/groups"
+          >
+            <span class="nav-icon"><NavIcon name="groups" /></span>
+            Redundancy groups
+          </a>
+        </div>
+        <div class="nav-section">
+          <div class="nav-section-label">Maintenance</div>
+          <a
+            class="nav-item"
+            class:active={activePathname.startsWith('/schedules')}
+            href="/schedules"
+          >
+            <span class="nav-icon"><NavIcon name="schedules" /></span>
+            Schedules
+          </a>
+        </div>
+        <div class="nav-section">
+          <div class="nav-section-label">Configuration</div>
+          <a class="nav-item" class:active={activePathname === '/config'} href="/config">
+            <span class="nav-icon"><NavIcon name="config" /></span>
+            Config
+          </a>
+          <a class="nav-item" class:active={activePathname === '/apply'} href="/apply">
+            <span class="nav-icon"><NavIcon name="apply" /></span>
+            Apply config
+          </a>
+        </div>
+      </nav>
+    </aside>
 
-<CommandPalette bind:open={paletteOpen} />
+    <!-- Main area -->
+    <div class="app-main-wrap">
+      <header class="app-header">
+        <nav class="yang-path" aria-label="Breadcrumb">
+          {#each detail?.trail ?? [] as crumb (crumb.href)}
+            <a class="segment" class:name={crumb.name} href={crumb.href}>{crumb.label}</a>
+            <span class="separator">›</span>
+          {/each}
+          <span class="segment current" aria-current="page">{currentLabel}</span>
+        </nav>
+
+        <div class="header-actions">
+          <button class="btn btn-ghost btn-sm cmdk-trigger" type="button" onclick={() => (paletteOpen = true)} aria-label="Search">
+            Search <kbd>⌘K</kbd>
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick={refresh} aria-label="Refresh">
+            <NavIcon name="refresh" size={16} /><span class="action-label">Refresh</span>
+          </button>
+          <span class="header-user">{login.user}</span>
+          <button class="btn btn-ghost btn-sm" type="button" onclick={logOut} aria-label="Log out">
+            <NavIcon name="logout" size={16} /><span class="action-label">Log out</span>
+          </button>
+        </div>
+      </header>
+
+      {#if navigating.to}
+        <div class="nav-progress" role="progressbar" aria-label="Loading the page"></div>
+      {/if}
+
+      <main id="main" class="app-content" class:leaving tabindex="-1">
+        {#key currentPathname}
+          <div class="page-enter">
+            {@render children?.()}
+          </div>
+        {/key}
+      </main>
+    </div>
+  </div>
+
+  <CommandPalette bind:open={paletteOpen} />
+{/if}
+{#if !login.user}
+  <LoginForm />
+{/if}
 
 <style>
   /* The keyboard's first stop, past the navigation to the page. It shows
@@ -372,6 +393,25 @@
   /* No keyboard to press it on. */
   @media (hover: none) {
     .cmdk-trigger kbd {
+      display: none;
+    }
+  }
+
+  .header-user {
+    max-width: 16ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-left: var(--sw-space-2);
+    border-left: 1px solid var(--sw-border-subtle);
+    font-size: var(--sw-text-xs);
+    color: var(--sw-text-muted);
+  }
+
+  /* The breadcrumb needs the room more: the buttons keep their icons. */
+  @media (max-width: 720px) {
+    .header-user,
+    .action-label {
       display: none;
     }
   }

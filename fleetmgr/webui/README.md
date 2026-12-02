@@ -29,6 +29,16 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
 
 ## How it reads and writes
 
+- Every request logs in with HTTP Basic (`login.svelte.ts`). The top
+  serves the UI's files without a login, and the UI asks for one in its own
+  form, which checks it with a small read. The tab keeps the user name and
+  password in sessionStorage: a reload keeps the login, a new tab asks
+  again. The browser saves sessionStorage on disk with the tab, so a
+  reopened or restored tab is still logged in until Log out. Requests send
+  `X-Requested-With: XMLHttpRequest`, so a refused login gets a `401`
+  without the Basic challenge and the browser shows no login dialog of its
+  own. The UI shows its form over the page instead, and the page stays open
+  under it until the next login.
 - Creates and updates PATCH `/restconf/data` with module-qualified
   wrappers: `"fleetmgr:fleet"` for inventory (devices),
   `"software:software"` for campaigns. The backend rejects a PATCH whose

@@ -1296,6 +1296,10 @@
   when it forwards a request for a device log. The `just` recipes start the
   top with the same bootstrap user, so the web UI and the API calls of `just
   demo` log in as `admin`/`admin`. [#882]
+- The web UI asks for the login in its own form, not in the browser's login
+  dialog. Each tab logs in on its own. The browser keeps the login with the
+  tab, on disk too, so a reopened or restored tab is still logged in until
+  Log out, which the header has next to the user name.
 
 ### Dependencies
 

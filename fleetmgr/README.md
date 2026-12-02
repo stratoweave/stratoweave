@@ -512,9 +512,9 @@ picked image or a newer release, and leaves out the ones that run it. The
 devices pages show whether each device can be reached. The top serves the
 UI itself: the static build in `webui/build` is committed and embedded
 in the `fleetmgr` binary (`derived_modules` in `Build.act`), so with
-`just demo` running the UI is at http://127.0.0.1:18200/. The browser asks
-for a login: `admin`/`admin`, the bootstrap user that `just demo` starts the
-top with; see [Users and logins](../docs/operations/users.md). After a UI
+`just demo` running the UI is at http://127.0.0.1:18200/. The UI asks for a
+login: `admin`/`admin`, the bootstrap user that `just demo` starts the top
+with; see [Users and logins](../docs/operations/users.md). After a UI
 change, `just gen-webui` rebuilds `webui/build` (needs Node), then
 `just build` picks it up. For UI work,
 
