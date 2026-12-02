@@ -1125,6 +1125,159 @@ actor transform_exception_before_linkage(t: testing.AsyncT):
         layer.edit_config(created_config, complete=created)
 
 
+actor create_of_existing_leaf_fails_the_edit(t: testing.AsyncT):
+    """gdata.patch rejects a create of leaf x in transform a, where x
+    exists. The edit fails with data-exists, the layer keeps its config,
+    and a later edit of transform a succeeds."""
+    layer = ttt.Layer("top", ttt.Container({q("a"): ttt.Transform(ttt.PassThrough)}), None)
+
+    def later_done(r: value) -> None:
+        try:
+            if isinstance(r, Exception):
+                raise r
+            testing.assertEqual(layer.get().get_cnt(q("a")).get_int(q("z")), 7)
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def rejected(r: value) -> None:
+        try:
+            if isinstance(r, Exception):
+                testing.assertIn("data-exists", r.error_message)
+            else:
+                raise AssertionError("the edit succeeded")
+            testing.assertEqual(layer.get().prsrc(deterministic=True), gdata.Container({q("a"): gdata.Container({q("x"): gdata.Leaf(1)})}).prsrc(deterministic=True))
+        except Exception as e:
+            t.failure(e)
+            return
+        layer.edit_config(gdata.Container({q("a"): gdata.Container({q("z"): gdata.Leaf(7)})}), later_done)
+
+    def seeded(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        layer.edit_config(gdata.Container({q("a"): gdata.Container({q("x"): gdata.CreateLeaf(9)})}), rejected)
+
+    def __startup__():
+        layer.edit_config(gdata.Container({q("a"): gdata.Container({q("x"): gdata.Leaf(1)})}), seeded)
+
+
+proc def _test_create_rejected_at_lock_fails_the_lock(t: testing.AsyncT):
+    """Transactions 1 and 2 both create leaf x, and both configure before
+    either locks. 1 commits, then 2 locks and fails with data-exists."""
+    layer = ttt.Layer("top", ttt.Transform(ttt.PassThrough), None)
+    _RejectedAtLock(t, layer, layer.root.newtrans(), False)
+
+
+proc def _test_create_rejected_at_resumed_lock_fails_the_lock_not_the_commit(t: testing.AsyncT):
+    """As above, but 2 asks for the lock while 1 holds it, so the commit of
+    1 resumes the lock of 2. The commit of 1 succeeds."""
+    layer = ttt.Layer("top", ttt.Transform(ttt.PassThrough), None)
+    _RejectedAtLock(t, layer, layer.root.newtrans(), True)
+
+
+actor _RejectedAtLock(t: testing.AsyncT, layer: ttt.Layer, tr: ttt.Transaction, waiting: bool):
+    """The lock of 2 fails with data-exists. After 2 aborts, the transform
+    holds the config of 1, and a later edit through layer succeeds."""
+
+    def later_done(r: value) -> None:
+        try:
+            if isinstance(r, Exception):
+                raise r
+            expected = gdata.Container({q("x"): gdata.Leaf(1), q("y"): gdata.Leaf(3)})
+            testing.assertEqual(layer.get().prsrc(deterministic=True), expected.prsrc(deterministic=True))
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def locked2(res: ttt.CfgResult) -> None:
+        try:
+            testing.assertEqual(len(res.errors), 1)
+            testing.assertIn("data-exists", res.errors[0].error_message)
+        except Exception as e:
+            t.failure(e)
+            return
+        tr.commit("2", False)
+        try:
+            expected = gdata.Container({q("x"): gdata.Leaf(1)})
+            testing.assertEqual(tr.get().prsrc(deterministic=True), expected.prsrc(deterministic=True))
+        except Exception as e:
+            t.failure(e)
+            return
+        layer.edit_config(gdata.Container({q("y"): gdata.Leaf(3)}), later_done)
+
+    def locked1(res: ttt.CfgResult) -> None:
+        if res.errors:
+            t.failure(res.errors[0])
+            return
+        if waiting:
+            tr.lock("2", None, locked2)
+            try:
+                await async tr.commit("1", True)
+            except Exception as e:
+                t.failure(e)
+        else:
+            tr.commit("1", True)
+            tr.lock("2", None, locked2)
+
+    def __startup__():
+        res1 = tr.configure("1", {"_": gdata.Container({q("x"): gdata.CreateLeaf(1)})}, None, None, True)
+        res2 = tr.configure("2", {"_": gdata.Container({q("x"): gdata.CreateLeaf(2)})}, None, None, True)
+        if res1.errors or res2.errors:
+            t.failure(AssertionError("a configure failed"))
+            return
+        tr.lock("1", None, locked1)
+
+
+actor concurrent_creates_of_one_leaf_fail_one_edit(t: testing.AsyncT):
+    """Two sessions create leaf x in transform a at once. One succeeds, the
+    other fails with data-exists, and the layer holds the value of the one
+    that succeeded. A later edit of transform a succeeds."""
+    layer = ttt.Layer("top", ttt.Container({q("a"): ttt.Transform(ttt.PassThrough)}), None)
+    var answers: dict[int, value] = {}
+
+    def later_done(r: value) -> None:
+        try:
+            if isinstance(r, Exception):
+                raise r
+            testing.assertEqual(layer.get().get_cnt(q("a")).get_int(q("z")), 7)
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def check() -> None:
+        try:
+            oks = [v for v, r in answers.items() if not isinstance(r, Exception)]
+            errors = [r.error_message for r in answers.values() if isinstance(r, Exception)]
+            testing.assertEqual(len(oks), 1, "successful edits")
+            testing.assertEqual(len(errors), 1, "failed edits")
+            testing.assertIn("data-exists", errors[0])
+            testing.assertEqual(layer.get().get_cnt(q("a")).get_int(q("x")), oks[0])
+        except Exception as e:
+            t.failure(e)
+            return
+        layer.edit_config(gdata.Container({q("a"): gdata.Container({q("z"): gdata.Leaf(7)})}), later_done)
+
+    def answered1(r: value) -> None:
+        answers[1] = r
+        if len(answers) == 2:
+            check()
+
+    def answered2(r: value) -> None:
+        answers[2] = r
+        if len(answers) == 2:
+            check()
+
+    def __startup__():
+        s1 = layer.newsession()
+        s2 = layer.newsession()
+        s1.edit_config(gdata.Container({q("a"): gdata.Container({q("x"): gdata.CreateLeaf(1)})}), answered1)
+        s2.edit_config(gdata.Container({q("a"): gdata.Container({q("x"): gdata.CreateLeaf(2)})}), answered2)
+
+
 ########################
 
 class GDataWrapper(adata.MNode):
