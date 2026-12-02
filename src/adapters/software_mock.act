@@ -12,13 +12,33 @@ from adapters.adapter import NotConnectedError, TransientError
 from device import SoftwareAdapter
 
 
-actor MockSoftwareDriver(log_handler: logging.Handler, current: ?str, fail_job: ?str,
-                         install_delay: ?(float, float), commit_window: ?int,
-                         auto_abort: bool, fail_times: int, transient: bool):
-    """State behind MockSoftwareAdapter."""
+actor MockSoftwareAdapter(log_handler: logging.Handler, current: ?str=None,
+                          fail_job: ?str=None, install_delay: ?(float, float)=None,
+                          revert_after: ?int=None, auto_abort: bool=False, fail_times: int=-1,
+                          transient: bool=False) < SoftwareAdapter:
+    """Software adapter that loops back in memory instead of touching a device.
+
+    Installing sets the release the mock reports as running, so a manager
+    driving it sees the same before-and-after a real adapter would produce,
+    without a device, a NETCONF session or a schema. Any single job can be made
+    to fail, so the error paths are reachable.
+
+    Installs complete instantly by default, which is what tests want. Pass
+    install_delay=(lo, hi) seconds to make each install take a uniform random
+    time in that range, for demos and UIs where progress should be visible.
+    revert_after mimics a platform abort timer: commit_window reports it.
+    auto_abort makes commit a no-op that leaves the device on the old
+    release. fail_times limits how often fail_job fails, every time by
+    default, and transient makes it fail with a TransientError.
+    set_connected(False) makes the check and the prepare fail as on a
+    device that is not connected.
+    hold_prepares(True) makes each prepare wait until end_prepare() ends
+    it, so that a test can act while a prepare runs.
+    """
+
     var cur: ?str = current
     var prev: ?str = current
-    var calls: list[str] = []
+    var jobs: list[str] = []
     # How many more times fail_job fails; below 0 it always fails.
     var fails_left: int = fail_times
     var connected: bool = True
@@ -29,7 +49,7 @@ actor MockSoftwareDriver(log_handler: logging.Handler, current: ?str, fail_job: 
 
     def _record(job: str) -> ?Exception:
         """Note the job, and fail it if this mock was told to."""
-        calls.append(job)
+        jobs.append(job)
         if fail_job == job and fails_left != 0:
             if fails_left > 0:
                 fails_left -= 1
@@ -40,7 +60,7 @@ actor MockSoftwareDriver(log_handler: logging.Handler, current: ?str, fail_job: 
 
     def check(done: action(?str, ?Exception) -> None) -> None:
         if not connected:
-            calls.append("check")
+            jobs.append("check")
             done(None, NotConnectedError())
             return
         err = _record("check")
@@ -50,11 +70,12 @@ actor MockSoftwareDriver(log_handler: logging.Handler, current: ?str, fail_job: 
             done(None, err)
 
     def set_connected(c: bool) -> None:
+        """Whether the device answers the check or is not connected."""
         connected = c
 
     def prepare(done: action(?Exception) -> None, release: str) -> None:
         if not connected:
-            calls.append("prepare")
+            jobs.append("prepare")
             done(NotConnectedError())
             return
         err = _record("prepare")
@@ -65,9 +86,12 @@ actor MockSoftwareDriver(log_handler: logging.Handler, current: ?str, fail_job: 
         done(err)
 
     def hold_prepares(h: bool) -> None:
+        """Whether a prepare waits for end_prepare() to end it."""
         hold = h
 
     def end_prepare() -> None:
+        """End the prepare that has waited longest, as it would have
+        ended."""
         if len(held) > 0:
             done = held[0]
             err = held_errors[0]
@@ -105,87 +129,16 @@ actor MockSoftwareDriver(log_handler: logging.Handler, current: ?str, fail_job: 
             cur = prev
         done(_record("commit"))
 
-    def get_commit_window(done: action(?int) -> None) -> None:
-        done(commit_window)
+    def commit_window(done: action(?int) -> None) -> None:
+        done(revert_after)
 
     def cleanup(done: action(?Exception) -> None) -> None:
         done(_record("cleanup"))
 
-    def get_calls() -> list[str]:
-        return calls
-
-    def get_running() -> ?str:
-        return cur
-
-
-class MockSoftwareAdapter(SoftwareAdapter):
-    """Software adapter that loops back in memory instead of touching a device.
-
-    Installing sets the release the mock reports as running, so a manager
-    driving it sees the same before-and-after a real adapter would produce,
-    without a device, a NETCONF session or a schema. Any single job can be made
-    to fail, so the error paths are reachable.
-
-    Installs complete instantly by default, which is what tests want. Pass
-    install_delay=(lo, hi) seconds to make each install take a uniform random
-    time in that range, for demos and UIs where progress should be visible.
-    commit_window mimics a platform abort timer. auto_abort makes commit a
-    no-op that leaves the device on the old release. fail_times limits how
-    often fail_job fails, every time by default, and transient makes it
-    fail with a TransientError. set_connected(False) makes the check and
-    the prepare fail as on a device that is not connected.
-    hold_prepares(True) makes each prepare wait until end_prepare() ends
-    it, so that a test can act while a prepare runs.
-    """
-
-    def __init__(self, log_handler: logging.Handler, current: ?str=None,
-                 fail_job: ?str=None, install_delay: ?(float, float)=None,
-                 commit_window: ?int=None, auto_abort: bool=False, fail_times: int=-1,
-                 transient: bool=False):
-        self._log_handler = log_handler
-        self._driver = MockSoftwareDriver(log_handler, current, fail_job, install_delay,
-                                          commit_window, auto_abort, fail_times, transient)
-
-    def check(self, done: action(?str, ?Exception) -> None) -> None:
-        self._driver.check(done)
-
-    def prepare(self, done: action(?Exception) -> None, release: str) -> None:
-        self._driver.prepare(done, release)
-
-    def install(self, done: action(?Exception) -> None, release: str) -> None:
-        self._driver.install(done, release)
-
-    def rollback(self, done: action(?Exception) -> None, previous: ?str) -> None:
-        self._driver.rollback(done, previous)
-
-    def commit(self, done: action(?Exception) -> None) -> None:
-        self._driver.commit(done)
-
-    def commit_window(self, done: action(?int) -> None) -> None:
-        self._driver.get_commit_window(done)
-
-    def cleanup(self, done: action(?Exception) -> None) -> None:
-        self._driver.cleanup(done)
-
-    # proc, not plain def: a pure-inferred method returning an actor call's
-    # value crashes the compiler's CPS pass.
-    proc def calls(self) -> list[str]:
+    def calls() -> list[str]:
         """Jobs run so far, in order."""
-        return self._driver.get_calls()
+        return jobs
 
-    proc def running(self) -> ?str:
+    def running() -> ?str:
         """Release the mock currently reports."""
-        return self._driver.get_running()
-
-    def set_connected(self, connected: bool) -> None:
-        """Whether the device answers the check or is not connected."""
-        self._driver.set_connected(connected)
-
-    def hold_prepares(self, hold: bool) -> None:
-        """Whether a prepare waits for end_prepare() to end it."""
-        self._driver.hold_prepares(hold)
-
-    def end_prepare(self) -> None:
-        """End the prepare that has waited longest, as it would have
-        ended."""
-        self._driver.end_prepare()
+        return cur

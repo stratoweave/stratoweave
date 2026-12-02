@@ -175,7 +175,7 @@ XE adapter copies the image every time, and fills the same job entry.
 
 ## Adapter API
 
-A platform adapter is a subclass of `SoftwareAdapter` in `src/device.act`.
+A platform adapter is an actor that inherits `SoftwareAdapter` in `src/device.act`.
 
 | Method | Does |
 | --- | --- |
@@ -260,7 +260,7 @@ than until a minute before the device goes back on its own.
   unless the image passed the same check and `dir bootflash:` shows the
   index, size and date that it had then, as stat would: a file written
   again, also deleted and copied anew, gets another index. A check of a
-  735 MB image takes about a minute on a C1111. The driver keeps the
+  735 MB image takes about a minute on a C1111. The adapter keeps the
   checks in memory: after a restart it checks again.
 - While the install runs, the adapter reports its step: over NETCONF the
   `txn-cmd` of the last transaction that the operation began, without
