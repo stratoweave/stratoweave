@@ -16,7 +16,10 @@ curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/running?format=xm
 
 !!! note "Login"
     Every request needs the name and password of a user, which `curl -u`
-    sends. The examples log in as `admin` with the password `admin`; see
+    sends. Only the files of an embedded web UI load without them, and with
+    one a `GET` that nothing serves gets `404` without them too; see
+    [Embedded static assets](#embedded-static-assets-web-ui). The examples
+    log in as `admin` with the password `admin`; see
     [Users and logins](users.md) for how to give a user.
 
 A few conventions matter when you call these endpoints directly:
@@ -415,7 +418,7 @@ Behavior:
 
 - Every asset is served on `GET <path>` on the same listener and port as the
   APIs. `GET /` serves `/index.html` when present. Assets are served by a
-  catch-all `GET /*path` route that the router ranks below every static or
+  catch-all `GET` wildcard route that the router ranks below every static or
   parameterized route, so registered API routes always take precedence and can
   never be shadowed by an asset. Installing fails if the application already
   registered its own root-level `GET` wildcard.
@@ -431,6 +434,11 @@ Behavior:
   client-side routed pages survive a browser refresh. Requests without such an
   `Accept` header — API clients, curl — keep receiving a plain `404`, and
   registered API routes always win over the fallback.
+- The catch-all needs no login, so a web UI loads without one and can ask
+  for it in its own form. Its `404` needs none either, so a browser that
+  asks for a file the server lacks, as a page of an older build of the web
+  UI does, shows no login dialog. Every request of another route needs a
+  user's credentials; see [Users and logins](users.md#http).
 - The flip side of route precedence: an asset whose path an existing GET
   route already matches — including parameterized and wildcard routes such as
   `/device/{name}/info` or `/restconf/data/*` — is unreachable. Keep asset

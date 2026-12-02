@@ -119,15 +119,22 @@ new hash for a user.
 
 ## HTTP
 Every HTTP request needs the name and password of a user, sent with HTTP
-Basic: RESTCONF, the TMF API, the inspection API, image files and the web UI.
-With curl, give them with `-u`:
+Basic: RESTCONF, the TMF API, the inspection API and image files. Only the
+files of an embedded web UI load without them; see
+[Embedded static assets](http-api.md#embedded-static-assets-web-ui). With
+curl, give them with `-u`:
 
 ```sh
 curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device"
 ```
 
-Without valid credentials the answer is `401`. A browser then shows its own
-login dialog, and sends the credentials with every request until it closes.
+Without valid credentials the answer is `401`, with a challenge for which a
+browser shows its own login dialog. It then sends the credentials with every
+request until it closes. A request with the header
+`X-Requested-With: XMLHttpRequest` gets the `401` without the challenge. The
+Fleet Manager web UI sends it, and asks for the login in its own form. It
+keeps the login in the browser tab, and the browser saves it on disk with the
+tab, so a reopened or restored tab is still logged in until Log out.
 
 A browser also sends the credentials with requests that pages of other sites
 make. So the server answers `403` to a request other than GET, HEAD and

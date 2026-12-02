@@ -262,8 +262,11 @@ pure def _raising_schema(i: int) -> yschema.DRoot:
 proc def _test_http_login(t: testing.EnvT):
     """The HTTP server answers a request only with credentials that its
     checker accepts, and gives the checker the address and port of the
-    client. It refuses writes that a browser sends from a page of another
-    origin. A handler that raises answers 500."""
+    client. The web UI's files and pages need no credentials, and neither
+    does a GET that nothing serves: a browser that asks for a file the
+    server lacks must not show a login dialog. A refused request of the web
+    UI gets no Basic challenge. The server refuses writes that a browser sends from a page of
+    another origin. A handler that raises answers 500."""
     schema = yang.compile([swyang.stratoweave, swyang.users])
     layer = users_layer()
     listen_cap = net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap)))
@@ -273,11 +276,16 @@ proc def _test_http_login(t: testing.EnvT):
 actor _HttpLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.TCPListenCap):
     checker = swauth.LocalAuth(layer, t.log_handler)
     # body is the expected body, or None to not check it. For an unknown
-    # device the device routes answer "Not found", and the router answers ""
-    # for a request that no route takes.
+    # device the device routes answer "Not found", and the asset route and
+    # the router answer "" for a request that no other route takes.
     cases: list[(name: str, method: str, path: str, headers: dict[str, str], status: int, body: ?str)] = [
         (name="no credentials", method="GET", path="/device", headers={}, status=401, body=None),
+        (name="no credentials, from the web UI", method="GET", path="/device", headers={"x-requested-with": "XMLHttpRequest"}, status=401, body=None),
+        (name="API page in a browser, no credentials", method="GET", path="/device", headers={"accept": "text/html"}, status=401, body=None),
+        (name="web UI file, no credentials", method="GET", path="/_app/a.js", headers={}, status=200, body="ui code"),
+        (name="web UI page, no credentials", method="GET", path="/campaigns/x", headers={"accept": "text/html"}, status=200, body="<title>ui</title>"),
         (name="wrong password", method="GET", path="/device", headers={"authorization": ALICE_WRONG}, status=401, body=None),
+        (name="wrong password, from the web UI", method="GET", path="/device", headers={"authorization": ALICE_WRONG, "x-requested-with": "XMLHttpRequest"}, status=401, body=None),
         (name="admin, not a user", method="GET", path="/device", headers={"authorization": ADMIN_BASIC}, status=401, body=None),
         (name="logged in", method="GET", path="/device", headers={"authorization": ALICE_BASIC}, status=200, body=None),
         (name="handler raises", method="GET", path="/layer/0", headers={"authorization": ALICE_BASIC}, status=500, body=None),
@@ -285,8 +293,10 @@ actor _HttpLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net
         (name="POST from another origin", method="POST", path="/device/x/resync", headers={"authorization": ALICE_BASIC, "origin": "http://evil.example", "host": "h"}, status=403, body=None),
         (name="resync with POST from the same origin", method="POST", path="/device/x/resync", headers={"authorization": ALICE_BASIC, "origin": "http://h", "host": "h"}, status=404, body="Not found"),
         (name="resync with GET", method="GET", path="/device/x/resync", headers={"authorization": ALICE_BASIC}, status=404, body=""),
-        (name="unknown path, no credentials", method="GET", path="/nothing", headers={}, status=401, body=None),
+        (name="unknown path, no credentials", method="GET", path="/nothing", headers={}, status=404, body=""),
+        (name="web UI file the server lacks, no credentials", method="GET", path="/_app/old.js", headers={}, status=404, body=""),
         (name="unknown path", method="GET", path="/nothing", headers={"authorization": ALICE_BASIC}, status=404, body=""),
+        (name="unknown path for a POST, no credentials", method="POST", path="/nothing", headers={}, status=401, body=None),
     ]
     var answers = 0
     var failed = False
@@ -303,7 +313,8 @@ actor _HttpLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net
 
     server = swhttp.HttpServer(listen_cap, t.log_handler, schema, schema, layer,
                                swdev.DeviceRegistry(log_handler=t.log_handler), check,
-                               _raising_schema, lambda i: schema, address="127.0.0.1", port=0)
+                               _raising_schema, lambda i: schema, address="127.0.0.1", port=0,
+                               static_assets={"/index.html": b"<title>ui</title>", "/_app/a.js": b"ui code"})
 
     def send(c: (name: str, method: str, path: str, headers: dict[str, str], status: int, body: ?str)):
         def answered(status: int, headers: dict[str, str], body: bytes):
@@ -314,8 +325,10 @@ actor _HttpLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net
                 fail(ValueError("{c.name}: body {body}, expected '{expected_body}'"))
             elif headers.get("X-Frame-Options") != "DENY":
                 fail(ValueError("{c.name}: no X-Frame-Options DENY in {headers}"))
-            elif status == 401 and headers.get("WWW-Authenticate") != swauth.CHALLENGE:
+            elif status == 401 and "x-requested-with" not in c.headers and headers.get("WWW-Authenticate") != swauth.CHALLENGE:
                 fail(ValueError("{c.name}: no Basic challenge in {headers}"))
+            elif status == 401 and "x-requested-with" in c.headers and "WWW-Authenticate" in headers:
+                fail(ValueError("{c.name}: a challenge for the web UI in {headers}"))
             answers += 1
             if answers == len(cases) and not failed:
                 t.success()
