@@ -24,6 +24,11 @@
   takes. `software_types.SOFTWARE_TYPES` has IOS XE. `DeviceType` has no
   `software_type`. The software manager does nothing until the platform
   probe answers, and keeps its adapter when the platform goes. [#913]
+- IOS XR, Junos, SR Linux, SR OS and ArcOS have a shell software adapter to
+  build on, in `adapters.software_<os>`. Its check gives the release that
+  the platform probe read. Its other jobs fail as not implemented. Its
+  estimates are those of IOS XE. `software_types.SOFTWARE_TYPES` does not
+  have them, so an app adds one to use it. [#939]
 
 ### Northbound APIs
 - The login lines and the `HTTP response` lines of `http.log` have the
