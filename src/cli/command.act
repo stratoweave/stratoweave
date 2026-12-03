@@ -4,10 +4,12 @@ In operational mode the commands are `configure`, `show configuration [path]
 [| display set|xml|json]`, `show <path> [| display xml|json]`, `request <rpc
 or path to an action> [input] [| display xml]`, `monitor notifications
 [name ...]`, `monitor <path> [period N | on-change] [pane N]`, `monitor stop
-[name ... | pane N]`, `monitor list`, `exit` and `quit`. `show <path>` reads
-configuration and state from the device, `request` makes the device run an
-RPC or action, and `monitor` shows event notifications as they arrive, or the
-data at a path in a pane above the CLI. In configuration mode they are `set`,
+[name ... | pane N]`, `monitor list`, `set cli format indent|curly`, `exit`
+and `quit`. `show <path>` reads configuration and state from the device,
+`request` makes the device run an RPC or action, `monitor` shows event
+notifications as they arrive, or the data at a path in a pane above the CLI,
+and `set cli format` sets the text format of the output. In configuration
+mode they are `set`,
 `delete`, `edit`, `up [N]`, `top [command]`, `show [path] [| compare |
 display set|xml|json]`, `rollback [0]`, `run <command>` and `exit
 [configuration-mode]`. Keywords take a unique prefix, so `sh conf` is `show
@@ -37,6 +39,7 @@ _OP = [
     ("monitor", "Show event notifications as they arrive"),
     ("quit", "Exit the CLI"),
     ("request", "Make the device run an RPC or action"),
+    ("set", "Set a CLI setting"),
     ("show", "Show information"),
 ]
 
@@ -70,6 +73,20 @@ _MONITOR_OPTIONS = [
 ]
 
 PANE_WORD = cpath.Completion("pane", " ", "Close this pane", keyword=True)
+
+_SET_OP = [
+    ("cli", "Set a CLI setting"),
+]
+
+_CLI = [
+    ("format", "Set the text format of the output"),
+]
+
+# The text formats of show and request output.
+FORMATS = [
+    ("curly", "Show nesting with curly braces"),
+    ("indent", "Show nesting by indentation"),
+]
 
 _EXIT = [
     ("configuration-mode", "Leave configuration mode"),
@@ -165,15 +182,15 @@ class Command(object):
     name is the command: "configure", "exit", "exit configuration-mode",
     "show configuration", "show data", "request", "monitor notifications",
     "monitor data", "monitor stop", "monitor stop pane", "monitor list",
-    "show", "set", "delete", "edit", "up",
-    "top", "rollback", "run", or "" for an empty line. path is
-    relative to the edit level edit, and view is the view it was resolved in;
-    the paths of show data and request start at the schema root. display is
-    the format a `| display` pipe asks for, and compare is True for `|
-    compare`. count is the number of levels for up. sub is the command that
-    top or run runs. args holds the input paths of a request, each from the
-    input of the RPC or action, and the notifications of monitor, each a path
-    of one step. For monitor data, period is the seconds between updates,
+    "set cli format", "show", "set", "delete", "edit", "up", "top", "rollback",
+    "run", or "" for an empty line. path is relative to the edit level edit,
+    and view is the view it was resolved in; the paths of show data and request
+    start at the schema root. display is the format a `| display` pipe asks
+    for, and compare is True for `| compare`. fmt is the text format that set
+    cli format sets. count is the number of levels for up. sub is the command
+    that top or run runs. args holds the input paths of a request, each from
+    the input of the RPC or action, and the notifications of monitor, each a
+    path of one step. For monitor data, period is the seconds between updates,
     on_change is True for an update at each change, and pane is the pane
     number, 0 for the first free one. monitor stop pane takes pane too.
     """
@@ -183,6 +200,7 @@ class Command(object):
     view: str
     display: str
     compare: bool
+    fmt: str
     count: int
     sub: ?Command
     args: list[list[cpath.Step]]
@@ -197,6 +215,7 @@ class Command(object):
         self.view = view
         self.display = ""
         self.compare = False
+        self.fmt = ""
         self.count = count
         self.sub = sub
         self.args = args
@@ -405,7 +424,7 @@ def _monitor_path(ctx: Context, toks: list[cpath.Token], i: int) -> _Walk:
     if res.error is not None:
         return _fail(res.error, i + res.error_at, res.matches, r.items)
     if res.used < end - i:
-        # A pipe: panes show the curly-brace format only.
+        # A pipe: panes show the text format only.
         return _fail("syntax error.", i + res.used)
     cmd = Command("monitor data", res, view="data")
     used = set()
@@ -500,11 +519,11 @@ def notification_name(root: yschema.DRoot, name: ygdata.Id) -> str:
     return "{name.name} ({name.q})"
 
 
-def event_text(root: yschema.DRoot, name: ygdata.Id, event_time: str, payload: ?ygdata.Node, raw: xml.Node) -> str:
+def event_text(root: yschema.DRoot, name: ygdata.Id, event_time: str, payload: ?ygdata.Node, raw: xml.Node, fmt: str) -> str:
     """Return how the CLI shows an event notification.
 
     The first line has the event time and the notification name. The data
-    follows, indented, in curly-brace format. Elements that the schema does
+    follows, indented, in the text format fmt. Elements that the schema does
     not describe as data, such as anyxml or a module the CLI does not have,
     follow as XML.
     """
@@ -513,7 +532,7 @@ def event_text(root: yschema.DRoot, name: ygdata.Id, event_time: str, payload: ?
     n = notification(root, name)
     if n is not None:
         if payload is not None:
-            parts.append(render.curly(cpath.Position("inner", n, payload), "data"))
+            parts.append(render.text(cpath.Position("inner", n, payload), fmt, "data"))
         known = set([c.name for c in cpath.candidates(n, "data")])
         extra = [c for c in raw.children if c.tag not in known]
     if len(extra) > 0:
@@ -555,6 +574,26 @@ def _word_or_path(ctx: Context, words: list[(str, str)], t: cpath.Token) -> _Wor
     if len(names) == 0 and bw is not None:
         return b
     return _Word(None, "'{t.text}' is ambiguous.", sorted(builtin + names))
+
+def _set_op(toks: list[cpath.Token], i: int) -> _Walk:
+    """Parse operational mode set from word i: `cli format indent|curly`."""
+    j = i
+    for words in [_SET_OP, _CLI]:
+        if j >= len(toks):
+            return _fail("missing argument.", j, items=_words(words))
+        w = _match_word(words, toks[j])
+        if w.word is None:
+            return _fail(w.error, j, w.matches)
+        j += 1
+    if j >= len(toks):
+        return _fail("missing argument.", j, items=_words(FORMATS))
+    f = _match_word(FORMATS, toks[j])
+    fw = f.word
+    if fw is not None:
+        cmd = Command("set cli format")
+        cmd.fmt = fw
+        return _done(cmd, toks, j + 1)
+    return _fail(f.error, j, f.matches)
 
 
 def _show_op(ctx: Context, toks: list[cpath.Token], i: int) -> _Walk:
@@ -749,6 +788,8 @@ def _walk(ctx: Context, toks: list[cpath.Token], i: int, exclude: set[str]=set()
             return _request(ctx, toks, i + 1)
         if word == "monitor":
             return _monitor(ctx, toks, i + 1)
+        if word == "set":
+            return _set_op(toks, i + 1)
         return _show_op(ctx, toks, i + 1)
     if word == "set":
         return _path(ctx, toks, i + 1, "set", ctx.here, ctx.here_data, ctx.edit, [], values=True, need_path=True)
@@ -896,8 +937,8 @@ def help_text(items: list[cpath.Completion], width: int) -> str:
     return "\n".join(lines)
 
 
-def output(ctx: Context, cmd: Command) -> str:
-    """Return the output of a show configuration, show data or show command.
+def output(ctx: Context, cmd: Command, fmt: str) -> str:
+    """Return the output of a show configuration, show data or show command, with text in the format fmt.
 
     In operational mode it shows ctx.data: the running configuration, or for
     show data the data the device sent. In configuration mode it shows the
@@ -913,9 +954,9 @@ def output(ctx: Context, cmd: Command) -> str:
                 if sub is not None:
                     return sub.to_xmlstr(pretty=True) if cmd.display == "xml" else sub.to_yang_jsonstr(pretty=True)
                 return ""
-            return render.curly(pres.pos, "data")
+            return render.text(pres.pos, fmt, "data")
         if cmd.compare:
-            return "\n".join(_compare(ctx, steps, pres.pos))
+            return "\n".join(_compare(ctx, steps, pres.pos, fmt))
         if cmd.display == "set":
             return render.set_lines(ctx.start, steps, pres.pos)
         if cmd.display == "xml" or cmd.display == "json":
@@ -923,7 +964,7 @@ def output(ctx: Context, cmd: Command) -> str:
             if sub is not None:
                 return sub.to_xmlstr(pretty=True) if cmd.display == "xml" else sub.to_yang_jsonstr(pretty=True)
             return ""
-        return render.curly(pres.pos)
+        return render.text(pres.pos, fmt)
     return ""
 
 
@@ -946,17 +987,17 @@ class Applied(object):
         self.leave = leave
 
 
-def apply(ctx: Context, cand: candidate.Candidate, cmd: Command) -> Applied:
+def apply(ctx: Context, cand: candidate.Candidate, cmd: Command, fmt: str) -> Applied:
     """Run a configuration mode command on the candidate at the context's edit level.
 
-    run, configure and show configuration need the device, so the caller runs
-    them.
+    show shows text in the format fmt. run, configure and show configuration
+    need the device, so the caller runs them.
     """
     n = cmd.name
     edit = ctx.edit
     back = ctx.back
     if n == "show":
-        return Applied(edit, back, output(ctx, cmd))
+        return Applied(edit, back, output(ctx, cmd, fmt))
     if n == "edit":
         return Applied(cmd.steps(), back + [edit])
     if n == "up":
@@ -964,7 +1005,7 @@ def apply(ctx: Context, cand: candidate.Candidate, cmd: Command) -> Applied:
     if n == "top":
         sub = cmd.sub
         if sub is not None:
-            r = apply(ctx.at_top(), cand, sub)
+            r = apply(ctx.at_top(), cand, sub, fmt)
             # A command run at the top keeps the edit level, unless it moves.
             if sub.name in {"edit", "up", "exit", "exit configuration-mode"}:
                 return r
@@ -1090,11 +1131,11 @@ def request_xml(root: yschema.DRoot, cmd: Command) -> xml.Node:
     raise ValueError("no RPC or action")
 
 
-def reply_text(root: yschema.DRoot, cmd: Command, reply: xml.Node) -> str:
+def reply_text(root: yschema.DRoot, cmd: Command, reply: xml.Node, fmt: str) -> str:
     """Return what a request command shows for the device's reply.
 
     With `| display xml` it is the XML inside the reply. Otherwise it is the
-    output in curly-brace format, and nothing for an ok reply. Output that the
+    output in the text format fmt, and nothing for an ok reply. Output that the
     output schema does not describe, such as anyxml, shows as the XML inside
     the reply. Raise an exception when the output does not fit the schema.
     """
@@ -1106,17 +1147,17 @@ def reply_text(root: yschema.DRoot, cmd: Command, reply: xml.Node) -> str:
         if o is not None:
             path = ["{s.node.module}:{s.node.name}" for s in res.steps] + ["output"]
             d = yxml.from_xml(root, reply, loose=True, root_path=path)
-            text = render.curly(cpath.Position("inner", o, d), "data")
+            text = render.text(cpath.Position("inner", o, d), fmt, "data")
             if text != "":
                 return text
     return xml.encode_nodes(reply.children, True)
 
 
-def _compare(ctx: Context, steps: list[cpath.Step], pos: cpath.Position) -> list[str]:
+def _compare(ctx: Context, steps: list[cpath.Step], pos: cpath.Position, fmt: str) -> list[str]:
     base_start = cpath.descend(ctx.root, ctx.base, [cpath.Step(n) for n in ctx.root_path]).data
     old = cpath.descend(ctx.start, base_start, steps).data
     if pos.kind == "inner" and (len(steps) == 0 or (old is not None and pos.data is not None)):
-        return candidate.compare(ctx.start, steps, pos.node, old, pos.data)
+        return candidate.compare(ctx.start, steps, pos.node, old, pos.data, fmt)
     # At a list, a leaf, or a node that only one side has, compare that one
     # child of its parent, so an added or removed node shows as a whole.
     last = steps[-1]
@@ -1124,4 +1165,4 @@ def _compare(ctx: Context, steps: list[cpath.Step], pos: cpath.Position) -> list
     old_parent = cpath.descend(ctx.start, base_start, parent_steps)
     new_parent = cpath.descend(ctx.start, ctx.start_data, parent_steps)
     entry: ?list[value] = last.keys if pos.kind == "inner" and len(last.keys) > 0 else None
-    return candidate.compare(ctx.start, parent_steps, old_parent.node, old_parent.data, new_parent.data, last.node, entry)
+    return candidate.compare(ctx.start, parent_steps, old_parent.node, old_parent.data, new_parent.data, fmt, last.node, entry)

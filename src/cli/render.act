@@ -1,10 +1,13 @@
 """Show data in the CLI formats.
 
-The curly-brace format and the set format follow the Junos CLI. Both walk the
-schema and the data together, so children show in schema order and the CLI
-hints apply. Each node shows with the keyword and value quoting that the path
-resolver reads back. The curly-brace format takes a view, as the path resolver
-does, so it shows state data and RPC output too.
+The text format and the set format follow the Junos CLI. The text format
+shows nesting in one of two layouts: "indent" shows it by indentation, with a
+colon at the end of a line that starts a block, and "curly" shows it with
+curly braces and ends each statement with a semicolon, as Junos does. Both formats walk the schema and the data together,
+so children show in schema order and the CLI hints apply. Each node shows with
+the keyword and value quoting that the path resolver reads back. The text
+format takes a view, as the path resolver does, so it shows state data and
+RPC output too.
 """
 
 import yang.schema as yschema
@@ -90,74 +93,92 @@ def _is_simple(s: yschema.DNode, d: ygdata.Node, view: str) -> bool:
     return True
 
 
-def _block(s: yschema.DNode, header: list[str], d: ygdata.Node, indent: int, out: list[str], view: str):
+def _statement(words: list[str], fmt: str) -> str:
+    """Return the line of a statement that has no block below it."""
+    line = " ".join(words)
+    return line + ";" if fmt == "curly" else line
+
+
+def _opening(words: list[str], fmt: str) -> str:
+    """Return the line that starts a block."""
+    line = " ".join(words)
+    return line + " {{" if fmt == "curly" else line + ":"
+
+
+def _closing(pad: str, out: list[str], fmt: str):
+    """Add the line that ends a block, if the format has one."""
+    if fmt == "curly":
+        out.append(pad + "}}")
+
+
+def _block(s: yschema.DNode, header: list[str], d: ygdata.Node, indent: int, out: list[str], view: str, fmt: str):
     pad = INDENT * indent
     if not _has_data(s, d, view):
         if isinstance(s, yschema.DContainer) and not s.presence:
             return
-        out.append(pad + " ".join(header) + ";")
+        out.append(pad + _statement(header, fmt))
         return
     h = hints.hints(s)
     if h.oneliner or (h.oneliner_plus and _is_simple(s, d, view)):
-        out.append(pad + " ".join(header + _inline(s, d, view)) + ";")
+        out.append(pad + _statement(header + _inline(s, d, view), fmt))
         return
-    out.append(pad + " ".join(header) + " {{")
-    _curly_children(s, d, indent + 1, out, view)
-    out.append(pad + "}}")
+    out.append(pad + _opening(header, fmt))
+    _children(s, d, indent + 1, out, view, fmt)
+    _closing(pad, out, fmt)
 
 
-def _curly_node(parent: yschema.DNode, c: yschema.DNode, cd: ygdata.Node, indent: int, out: list[str], prefix: list[str], view: str):
+def _node(parent: yschema.DNode, c: yschema.DNode, cd: ygdata.Node, indent: int, out: list[str], prefix: list[str], view: str, fmt: str):
     """Show one child node. prefix holds the keywords of homogeneous containers above it."""
     pad = INDENT * indent
     if isinstance(c, yschema.DLeaf) and isinstance(cd, ygdata.Leaf):
-        out.append(pad + " ".join(prefix + _leaf_tokens(parent, c, cd, view)) + ";")
+        out.append(pad + _statement(prefix + _leaf_tokens(parent, c, cd, view), fmt))
     elif isinstance(c, yschema.DLeafList) and isinstance(cd, ygdata.LeafList):
         if len(cd.entries) > 0:
-            out.append(pad + " ".join(prefix + _leaflist_tokens(parent, c, cd, view)) + ";")
+            out.append(pad + _statement(prefix + _leaflist_tokens(parent, c, cd, view), fmt))
     elif isinstance(c, yschema.DContainer):
         if hints.hints(c).homogeneous and _has_data(c, cd, view):
             # Each child shows with the container keyword in front, as in
-            # `family inet {`.
+            # `family inet`.
             for c2 in cpath.candidates(c, view):
                 cd2 = cpath.child_data(cd, c2)
                 if cd2 is not None:
-                    _curly_node(c, c2, cd2, indent, out, prefix + [keyword(parent, c, view)], view)
+                    _node(c, c2, cd2, indent, out, prefix + [keyword(parent, c, view)], view, fmt)
         else:
-            _block(c, prefix + [keyword(parent, c, view)], cd, indent, out, view)
+            _block(c, prefix + [keyword(parent, c, view)], cd, indent, out, view, fmt)
     elif isinstance(c, yschema.DList):
         h = hints.hints(c)
         if h.homogeneous and not h.nokeyword:
-            out.append(pad + " ".join(prefix + [keyword(parent, c, view)]) + " {{")
+            out.append(pad + _opening(prefix + [keyword(parent, c, view)], fmt))
             for e in cpath.list_entries(cd):
-                _block(c, _entry_header(None, c, e, False, view), e, indent + 1, out, view)
-            out.append(pad + "}}")
+                _block(c, _entry_header(None, c, e, False, view), e, indent + 1, out, view, fmt)
+            _closing(pad, out, fmt)
         else:
             for e in cpath.list_entries(cd):
-                _block(c, prefix + _entry_header(parent, c, e, not h.nokeyword, view), e, indent, out, view)
+                _block(c, prefix + _entry_header(parent, c, e, not h.nokeyword, view), e, indent, out, view, fmt)
 
 
-def _curly_children(s: yschema.DNode, d: ygdata.Node, indent: int, out: list[str], view: str):
+def _children(s: yschema.DNode, d: ygdata.Node, indent: int, out: list[str], view: str, fmt: str):
     for c in cpath.candidates(s, view):
         cd = cpath.child_data(d, c)
         if cd is not None:
-            _curly_node(s, c, cd, indent, out, [], view)
+            _node(s, c, cd, indent, out, [], view, fmt)
 
 
-def node_lines(parent: yschema.DNode, c: yschema.DNode, d: ygdata.Node, prefix: list[str]=[]) -> list[str]:
-    """Return the curly-brace lines of one child node of parent.
+def node_lines(parent: yschema.DNode, c: yschema.DNode, d: ygdata.Node, fmt: str, prefix: list[str]=[]) -> list[str]:
+    """Return the lines of one child node of parent in the text format fmt.
 
     prefix holds the keywords of homogeneous containers that the lines start
     with.
     """
     out = []
-    _curly_node(parent, c, d, 0, out, prefix, "config")
+    _node(parent, c, d, 0, out, prefix, "config", fmt)
     return out
 
 
-def entry_lines(parent: yschema.DNode, c: yschema.DList, e: ygdata.Node, prefix: list[str]=[]) -> list[str]:
-    """Return the curly-brace lines of one entry of list c, a child of parent."""
+def entry_lines(parent: yschema.DNode, c: yschema.DList, e: ygdata.Node, fmt: str, prefix: list[str]=[]) -> list[str]:
+    """Return the lines of one entry of list c, a child of parent, in the text format fmt."""
     out = []
-    _block(c, prefix + _entry_header(parent, c, e, hints.has_keyword(c), "config"), e, 0, out, "config")
+    _block(c, prefix + _entry_header(parent, c, e, hints.has_keyword(c), "config"), e, 0, out, "config", fmt)
     return out
 
 
@@ -167,8 +188,8 @@ def one_line(s: yschema.DNode, d: ygdata.Node) -> bool:
     return _has_data(s, d, "config") and (h.oneliner or (h.oneliner_plus and _is_simple(s, d, "config")))
 
 
-def curly(pos: cpath.Position, view: str="config") -> str:
-    """Show the data at a path position in curly-brace format, in a view.
+def text(pos: cpath.Position, fmt: str, view: str="config") -> str:
+    """Show the data at a path position in the text format fmt, "indent" or "curly", in a view.
 
     At a container or list entry, show its children. At a list, show all
     entries. At a leaf, show the leaf statement.
@@ -178,9 +199,9 @@ def curly(pos: cpath.Position, view: str="config") -> str:
     out = []
     if d is not None:
         if pos.kind == "inner":
-            _curly_children(pos.node, d, 0, out, view)
+            _children(pos.node, d, 0, out, view, fmt)
         elif p is not None:
-            _curly_node(p, pos.node, d, 0, out, [], view)
+            _node(p, pos.node, d, 0, out, [], view, fmt)
     return "\n".join(out)
 
 
