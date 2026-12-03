@@ -2,6 +2,9 @@
 // runs with --software.image-dir; without them every request gets a 404.
 // Images can be kept in folders inside it: a path names a file or folder
 // there, its folders and its own name joined by '/'.
+
+import { toLoginPage, withLogin } from '#lib/core/login.ts';
+
 const IMAGE_FILE_BASE = '/image-file';
 const IMAGE_FOLDER_BASE = '/image-folder';
 const IMAGE_MOVE = '/image-move';
@@ -101,7 +104,7 @@ export interface ImageFolderListing {
 /** The files and folders in the image folder; null when the server has
  * none. */
 export async function listImageFiles(fetchFn: Fetch = fetch): Promise<ImageFolderListing | null> {
-  const response = await fetchFn(IMAGE_FILE_BASE);
+  const response = await withLogin(fetchFn)(IMAGE_FILE_BASE);
   if (response.status === 404) return null;
   if (!response.ok) throw new ImageFileError(response.status, await response.text());
   const reply = (await response.json()) as {
@@ -124,7 +127,7 @@ export async function listImageFiles(fetchFn: Fetch = fetch): Promise<ImageFolde
 
 /** Whether the server has an image folder to upload into. */
 export async function imageFilesOn(fetchFn: Fetch = fetch): Promise<boolean> {
-  const response = await fetchFn(IMAGE_FILE_BASE);
+  const response = await withLogin(fetchFn)(IMAGE_FILE_BASE);
   if (response.status === 404) return false;
   if (!response.ok) throw new ImageFileError(response.status, await response.text());
   return true;
@@ -136,13 +139,13 @@ async function check(response: Response): Promise<void> {
 
 /** Make the folder path, and the folders on its way. */
 export async function makeImageFolder(path: string, fetchFn: Fetch = fetch): Promise<void> {
-  await check(await fetchFn(pathUrl(IMAGE_FOLDER_BASE, path), { method: 'PUT' }));
+  await check(await withLogin(fetchFn)(pathUrl(IMAGE_FOLDER_BASE, path), { method: 'PUT' }));
 }
 
 /** Remove the folder path with everything in it; a folder that is not
  * there counts as removed. */
 export async function deleteImageFolder(path: string, fetchFn: Fetch = fetch): Promise<void> {
-  const response = await fetchFn(pathUrl(IMAGE_FOLDER_BASE, path), { method: 'DELETE' });
+  const response = await withLogin(fetchFn)(pathUrl(IMAGE_FOLDER_BASE, path), { method: 'DELETE' });
   if (response.status !== 404) await check(response);
 }
 
@@ -150,7 +153,7 @@ export async function deleteImageFolder(path: string, fetchFn: Fetch = fetch): P
  * folders on the way and replaces nothing: something at `to` is a 409. */
 export async function moveImagePath(from: string, to: string, fetchFn: Fetch = fetch): Promise<void> {
   await check(
-    await fetchFn(IMAGE_MOVE, {
+    await withLogin(fetchFn)(IMAGE_MOVE, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ from, to })
@@ -176,6 +179,7 @@ export function uploadImageFile(
     request.open('PUT', fileUrl(name));
     request.upload.onprogress = (event) => onSent(event.loaded);
     request.onload = () => {
+      if (request.status === 401) toLoginPage();
       if (request.status >= 200 && request.status < 300) resolve();
       else reject(new ImageFileError(request.status, request.responseText));
     };
@@ -188,7 +192,7 @@ export function uploadImageFile(
 
 /** Remove the image file name; a file that is not there counts as removed. */
 export async function deleteImageFile(name: string, fetchFn: Fetch = fetch): Promise<void> {
-  const response = await fetchFn(fileUrl(name), { method: 'DELETE' });
+  const response = await withLogin(fetchFn)(fileUrl(name), { method: 'DELETE' });
   if (!response.ok && response.status !== 404) {
     throw new ImageFileError(response.status, await response.text());
   }

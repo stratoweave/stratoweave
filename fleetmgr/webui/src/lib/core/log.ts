@@ -3,6 +3,8 @@
 // log file is. A page holds the newest entries, or the ones before a start
 // cursor; asking with the end cursor gives the entries written since.
 
+import { withLogin } from '#lib/core/login.ts';
+
 type Fetch = typeof fetch;
 
 /** One line of a log file, as the json log format writes it. A line of
@@ -66,7 +68,7 @@ export async function fetchDeviceLog(name: string, query: LogQuery, fetchFn: Fet
   for (const [key, value] of Object.entries(rest)) {
     if (value !== undefined && value !== '') params.set(key, String(value));
   }
-  const response = await fetchFn(`/device/${encodeURIComponent(name)}/log-entries?${params}`, {
+  const response = await withLogin(fetchFn)(`/device/${encodeURIComponent(name)}/log-entries?${params}`, {
     headers: { accept: 'application/json' }
   });
   const body: unknown = await response.json().catch(() => null);

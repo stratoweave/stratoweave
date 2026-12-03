@@ -3,6 +3,7 @@
 // and the content parameter picks config, operational state or both.
 
 import { RestconfError } from '#lib/core/restconf/client.ts';
+import { withLogin } from '#lib/core/login.ts';
 
 type Fetch = typeof fetch;
 
@@ -53,7 +54,7 @@ export async function fetchLayer(
   format: LayerFormat,
   fetchFn: Fetch = fetch
 ): Promise<string> {
-  const response = await fetchFn(`/layer/${index}?content=${content}`, {
+  const response = await withLogin(fetchFn)(`/layer/${index}?content=${content}`, {
     headers: { accept: ACCEPT[format] }
   });
   // Its failures read as the RESTCONF reads' do, in an operator's words.
