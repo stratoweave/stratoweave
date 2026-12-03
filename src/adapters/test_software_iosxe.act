@@ -29,6 +29,8 @@ import yang.xml as yxml
 import device as swdev
 import device_oper as swdevoper
 import image_dir as swimg
+import adapters.platform_iosxe as swxeplat
+import adapters.platform_iosxe_cli as swxecliplat
 import adapters.iosxe_cli as xecli
 import adapters.iosxe_cli_data as xecli_data
 import adapters.test_iosxe_cli as clitest
@@ -525,10 +527,31 @@ proc def _fast_adapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
 
     Production polls every 10 s and 20 s because a transfer and a reload take
     minutes. A test that waited for those would take a minute per assertion, so
-    the device type here names a factory instead of the class.
+    the software type here names a factory instead of the actor.
     """
     return swxe.IosXeSoftwareAdapter(dev, dmc, log_handler, env,
                                      0.02, 0.02, 0.3)
+
+
+def _xe_device_mgr(t: testing.EnvT, dev_types: dict[str, swdev.DeviceType], name: str,
+                   on_reconf: action(str) -> None,
+                   factory: proc(swdev.DeviceMgr, DeviceMetaConfig, logging.Handler, ?Env) -> swdev.SoftwareAdapter,
+                   images: ?swimg.ImageReader=None) -> swdev.DeviceMgr:
+    """A DeviceMgr with the IOS XE probe over NETCONF, where IOS XE has the
+    software type with factory. A failed platform read is tried again soon:
+    a mock gets its data after the device connects. The probe over the CLI
+    would add show version to the commands that the tests expect."""
+    dev = swdev.DeviceMgr(dev_types, t.env, name, t.log_handler, on_reconf, swdev.SchemaRegistry(),
+                          platform_probes=[swxeplat.PROBE], images=images,
+                          software_types=_xe_software(factory))
+    dev.set_platform_retry(0.01)
+    return dev
+
+
+def _xe_software(factory: proc(swdev.DeviceMgr, DeviceMetaConfig, logging.Handler, ?Env) -> swdev.SoftwareAdapter) \
+        -> dict[str, swdev.SoftwareType]:
+    """The software types of a test device: IOS XE with factory."""
+    return {swxeplat.OS: swxe.software_type(factory)}
 
 
 def new_iosxe_mock_device_mgr(t: testing.EnvT, name: str,
@@ -539,11 +562,9 @@ def new_iosxe_mock_device_mgr(t: testing.EnvT, name: str,
             name="iosxe",
             adapter_type=swna.NetconfAdapter,
             src_dnode=schema,
-            oper_src_dnode=schema,
-            software_type=swxe.software_type(_fast_adapter))
+            oper_src_dnode=schema)
     }
-    dev = swdev.DeviceMgr(dev_types, t.env,
-                          name, t.log_handler, on_reconf, swdev.SchemaRegistry())
+    dev = _xe_device_mgr(t, dev_types, name, on_reconf, _fast_adapter)
     dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe")
     dmc.mock.enabled = True
     dev.set_dmc(dmc)
@@ -621,11 +642,13 @@ actor _test_iosxe_staging_waits_for_adaptersActor(t: testing.EnvT, schema: ysche
 
     dev_types = {
         "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
-                                  oper_src_dnode=schema, software_type=swxe.software_type(_fast_adapter)),
+                                  oper_src_dnode=schema),
         "never": swdev.DeviceType(name="never", adapter_type=_never_connects, src_dnode=schema),
     }
-    d = swdev.DeviceMgr(dev_types, t.env, "d-waits", t.log_handler, on_reconf, swdev.SchemaRegistry())
+    d = swdev.DeviceMgr(dev_types, t.env, "d-waits", t.log_handler, on_reconf, swdev.SchemaRegistry(),
+                        platform_probes=[swxeplat.PROBE], software_types=_xe_software(_fast_adapter))
     def __startup__():
+        d.set_platform_retry(0.01)
         dmc = DeviceMetaConfig("d-waits", Credentials("admin", "admin"), type="iosxe")
         dmc.mock.enabled = True
         dmc.extra_adapter.create("never")
@@ -732,12 +755,14 @@ actor _ExpectedAdapterActor(t: testing.EnvT, schema: yschema.DRoot):
 
     dev_types = {
         "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
-                                  oper_src_dnode=schema, software_type=swxe.software_type(_expecting_adapter)),
+                                  oper_src_dnode=schema),
         "late": swdev.DeviceType(name="late", adapter_type=_never_connects, src_dnode=schema),
     }
-    d = swdev.DeviceMgr(dev_types, t.env, "d-expected", t.log_handler, on_reconf, swdev.SchemaRegistry())
+    d = swdev.DeviceMgr(dev_types, t.env, "d-expected", t.log_handler, on_reconf, swdev.SchemaRegistry(),
+                        platform_probes=[swxeplat.PROBE], software_types=_xe_software(_expecting_adapter))
 
     def __startup__():
+        d.set_platform_retry(0.01)
         dmc = DeviceMetaConfig("d-expected", Credentials("admin", "admin"), type="iosxe")
         dmc.mock.enabled = True
         dmc.extra_adapter.create("late")
@@ -2141,7 +2166,7 @@ def new_iosxe_cli_mock_device_mgr(t: testing.EnvT, name: str,
     cli_schema = yang.compile(xecli_yang.models)
     dev_types = {
         "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
-                                  oper_src_dnode=schema, software_type=swxe.software_type(_fast_adapter)),
+                                  oper_src_dnode=schema),
         "iosxe-cli": swdev.DeviceType(name="iosxe-cli", adapter_type=clitest.live_adapter,
                                       src_dnode=cli_schema, oper_src_dnode=cli_schema),
     }
@@ -2149,7 +2174,7 @@ def new_iosxe_cli_mock_device_mgr(t: testing.EnvT, name: str,
         scp_schema = yang.compile(scp_yang.models)
         dev_types["scp"] = swdev.DeviceType(name="scp", adapter_type=_fake_scp(scp_recorder),
                                             src_dnode=scp_schema, oper_src_dnode=scp_schema)
-    dev = swdev.DeviceMgr(dev_types, t.env, name, t.log_handler, on_reconf, swdev.SchemaRegistry())
+    dev = _xe_device_mgr(t, dev_types, name, on_reconf, _fast_adapter)
     dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe")
     dmc.mock.enabled = True
     dmc.extra_adapter.create("iosxe-cli")
@@ -2904,11 +2929,11 @@ actor TestLiveSoftwareUpgradeActor(t: testing.EnvT, log, release, url_base, imag
             cli_schema = yang.compile(xecli_yang.models)
             types = {
                 "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
-                                          oper_src_dnode=schema, software_type=swxe.software_type(_live_adapter)),
+                                          oper_src_dnode=schema),
                 "iosxe-cli": swdev.DeviceType(name="iosxe-cli", adapter_type=clitest.live_adapter,
                                               src_dnode=cli_schema, oper_src_dnode=cli_schema),
             }
-            d = swdev.DeviceMgr(types, t.env, "xe", t.log_handler, lambda name: None, swdev.SchemaRegistry())
+            d = _xe_device_mgr(t, types, "xe", lambda name: None, _live_adapter)
             software = Software("live", release, image_path=image_path, url_base=url_base, allow_staging=True)
             software.veto.create("live-test", reason="stage first")
             if sha512 != "":
@@ -3232,14 +3257,14 @@ actor LiveTransfers(t: testing.EnvT, path: str, url_base: str,
         scp_schema = yang.compile(scp_yang.models)
         types = {
             "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
-                                      oper_src_dnode=schema, software_type=swxe.software_type(_live_transfer_adapter)),
+                                      oper_src_dnode=schema),
             "iosxe-cli": swdev.DeviceType(name="iosxe-cli", adapter_type=clitest.live_adapter,
                                           src_dnode=cli_schema, oper_src_dnode=cli_schema),
             "scp": swdev.DeviceType(name="scp", adapter_type=scp.ScpAdapter, src_dnode=scp_schema,
                                     oper_src_dnode=scp_schema),
         }
-        dev = swdev.DeviceMgr(types, t.env, "xe", t.log_handler, lambda name: None, swdev.SchemaRegistry(),
-                              images=swimg.ImageReader(fc, folder))
+        dev = _xe_device_mgr(t, types, "xe", lambda name: None, _live_transfer_adapter,
+                             images=swimg.ImageReader(fc, folder))
         log.info("live transfer: file", {"path": path, "size": size, "md5": digest})
         _start_case()
 
@@ -3434,6 +3459,10 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         dmc.mock.enabled = True
         dmc.extra_adapter.create("iosxe-cli")
         d.set_dmc(dmc)
+        # The intent builds the silent NETCONF adapter again, which drops
+        # the platform read that waits to try again. Read it over the CLI,
+        # which now answers show version.
+        d.read_platform()
         after 0.02: poll()
 
     def report_timeout() -> None:
@@ -3449,12 +3478,14 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
 
     dev_types = {
         "iosxe": swdev.DeviceType(name="iosxe", adapter_type=_never_connects, src_dnode=schema,
-                                  oper_src_dnode=schema, software_type=swxe.software_type(_fast_adapter)),
+                                  oper_src_dnode=schema),
         "iosxe-cli": swdev.DeviceType(name="iosxe-cli", adapter_type=clitest.live_adapter,
                                       src_dnode=cli_schema, oper_src_dnode=cli_schema),
     }
-    dev = swdev.DeviceMgr(dev_types, t.env, name, t.log_handler, on_reconf, swdev.SchemaRegistry())
+    dev = swdev.DeviceMgr(dev_types, t.env, name, t.log_handler, on_reconf, swdev.SchemaRegistry(),
+                          platform_probes=[swxecliplat.PROBE], software_types=_xe_software(_fast_adapter))
     def __startup__():
+        dev.set_platform_retry(0.01)
         dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe")
         dmc.mock.enabled = True
         dmc.extra_adapter.create("iosxe-cli")

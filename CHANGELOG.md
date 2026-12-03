@@ -16,12 +16,26 @@
   the transform the configuration that its transform function rejected. The
   edit now fails, unless a later link update in the same edit gives the
   transform function input that it accepts. [#901]
+- The `os` of a device's platform picks its software type, and so its
+  software adapter, instead of its device type. A device of a generic type,
+  such as one for any NETCONF device, gets the IOS XE adapter when its
+  platform probe reads IOS XE. The app gives its software types by `os` in
+  `software_types` in its `device_types.act`, which `SysSpec.software_types`
+  takes. `software_types.SOFTWARE_TYPES` has IOS XE. `DeviceType` has no
+  `software_type`. The software manager does nothing until the platform
+  probe answers, and keeps its adapter when the platform goes. [#913]
 
 ### Northbound APIs
 - The login lines and the `HTTP response` lines of `http.log` have the
   `address` and `port` of the client. [#903]
 
 ### Fleet Manager
+- A campaign estimates a member's upgrade from the software type of the
+  `os` that its device reports, as its flotilla picks the software adapter.
+  A member whose device has not reported an `os` is in no window, held as
+  `no-platform`, with an alarm. The campaign keeps the last `os` that each
+  device reported. `no-software-type` holds a member whose `os` has no
+  software type. [#913]
 - The web UI's add and import device forms have IOS XE CLI and SCP boxes
   under Over SSH, on port 22 or the port typed. SCP is on by default and
   gives a device with an address the `scp` extra adapter, which sends it
@@ -81,6 +95,10 @@
 
 ### Compatibility Notes
 - Requires Acton newer than 0.32.0. [#899]
+- An app's `device_types.act` must define `software_types`, as
+  `stratoweave.build.device_types_source()` shows. An app that gave a
+  device type a `software_type` gives that software type for the `os` of
+  its devices instead. [#913]
 
 ## [26.11] - 2026-11-30
 

@@ -9,6 +9,7 @@ from yang.type import Decimal
 
 import stratoweave
 import stratoweave.adapters.adapter as swadapt
+import stratoweave.adapters.platform_iosxe as platform_iosxe
 import stratoweave.adapters.netconf as netconf
 import stratoweave.db.lmdb as swlmdb
 import stratoweave.device as swdev
@@ -49,16 +50,29 @@ from fleetmgr.layers.y_1_loose import \
     stratoweave_rfs__rfs__device_entry as OutputDevice
 
 
+# The os of an IOS XE platform, which has a software type in the flotilla.
+XE = platform_iosxe.OS
+
+
 def _attempt_state(status: str, campaign: ?str, target: ?str, attempt: u64, stage: ?str,
                    reason: ?str) -> (y1_oper.stratoweave_rfs__rfs__device__state,
                                      y1_oper.stratoweave_rfs__rfs__device__state__attempt_entry):
     """A device state as its flotilla relays it, for campaign and the target
     release target, with one attempt that has status, stage and reason; and
-    that attempt."""
+    that attempt. The device is IOS XE."""
     s = y1_oper.stratoweave_rfs__rfs__device__state(upgrade_campaign=campaign,
                                                      target_release=target)
+    s.platform.os = XE
     a = s.attempt.create(attempt, status=status, stage=stage, reason=reason)
     return (s, a)
+
+
+def _platform() -> y1_oper.stratoweave_rfs__rfs__device__state:
+    """The state of an IOS XE device that has connected and has not
+    answered a campaign: only the os of its platform."""
+    s = y1_oper.stratoweave_rfs__rfs__device__state()
+    s.platform.os = XE
+    return s
 
 
 def _test_device_ssh_propagation():
@@ -931,13 +945,19 @@ def _with_nightly(linked: y_0.root) -> y_0.root:
     return linked
 
 
+def _members(campaign: InputCampaign, linked: y_0.root) -> cfs.CampaignMembers:
+    """The members of the campaign, when every device in the fleet has
+    reported the os of IOS XE."""
+    return cfs.campaign_members(campaign, linked, {d.name: XE for d in linked.fleet.device})
+
+
 def _plan(campaign: InputCampaign, linked: y_0.root,
           now: int) -> (list[(str, int, int, list[(str, int, int)])], list[str], int):
     """The campaign's plan at time now, before a run, with every member
     answered that it needs the upgrade: the layout, the alarms and the
     concurrency."""
     ctl = fctl.Controller()
-    cfs.configure_campaign(ctl, campaign, linked, now)
+    cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
     sim.answer_all(ctl, now)
     p = ctl.plan(now)
     return (ctl.layout(p), p.alarms, p.c)
@@ -948,12 +968,12 @@ def _replanned(campaign: InputCampaign, linked: y_0.root, now: int) -> fctl.Cont
     night's window and reported done at 14, planned again at time now.
     Every member answered at 0 that it needs the upgrade."""
     ctl = fctl.Controller()
-    cfs.configure_campaign(ctl, campaign, linked, 0)
+    cfs.configure_campaign(ctl, campaign, linked, 0, _members(campaign, linked))
     sim.answer_all(ctl, 0)
     ctl.start()
     ctl.resume("cpe-1", 10, ("nightly", 0, 600))
     ctl.report("cpe-1", "succeeded", 14)
-    cfs.configure_campaign(ctl, campaign, linked, now)
+    cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
     return ctl
 
 
@@ -1833,6 +1853,7 @@ actor _test_campaign_platform_change_publishes_nothing(t: testing.AsyncT):
 
     def state(serial: str) -> y1_oper.stratoweave_rfs__rfs__device__state:
         s = y1_oper.stratoweave_rfs__rfs__device__state()
+        s.platform.os = XE
         s.platform.version = "17.18.2"
         s.platform.model = "C8000V"
         s.platform.serial_number = serial
@@ -1894,6 +1915,7 @@ actor _test_campaign_device_status_platform(t: testing.AsyncT):
 
     def report(name: str, version: str, model: str) -> None:
         s = y1_oper.stratoweave_rfs__rfs__device__state()
+        s.platform.os = XE
         s.platform.version = version
         s.platform.model = model
         campaign.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name), s, None)
@@ -2084,79 +2106,124 @@ actor _test_campaign_estimate_from_the_software_type(t: testing.AsyncT):
 
 def _test_device_prepare_estimate():
     """A device's prepare estimate is the part of its upgrade estimate that
-    the copy takes in the estimates of its software type. The upgrade
-    estimate does not change. A device whose type has no software type,
-    also a mocked one, a device of an unknown type, and a member that is
-    not in the fleet have no estimates."""
+    the copy takes in the estimates of its software type, which the os of
+    its platform gives. The upgrade estimate does not change. A device
+    whose os has no software type, also a mocked one, a device with no os,
+    and a member that is not in the fleet have no estimates. The device
+    type does not count."""
     linked = y_0.root()
-    # (name, type, mocked, upgrade-duration, prepare estimate, upgrade estimate)
-    cases: list[(str, str, bool, ?int, ?int, ?int)] = [
-        ("mock-395", "iosxe", True, 395, 130, 395),
-        ("mock-8", "iosxe", True, 8, 2, 8),
-        ("mock-3", "iosxe", True, 3, 1, 3),
-        ("mock-no-duration", "iosxe", True, None, 1, 4),
-        ("real", "iosxe", False, None, 130, 395),
-        ("no-software", "scp", False, None, None, None),
-        ("no-software-mock", "scp", True, 8, None, None),
-        ("unknown-type", "nonesuch", False, None, None, None),
+    # (name, device type, os, mocked, upgrade-duration, prepare estimate,
+    # upgrade estimate)
+    cases: list[(str, str, ?str, bool, ?int, ?int, ?int)] = [
+        ("mock-395", "iosxe", XE, True, 395, 130, 395),
+        ("mock-8", "iosxe", XE, True, 8, 2, 8),
+        ("mock-3", "iosxe", XE, True, 3, 1, 3),
+        ("mock-no-duration", "iosxe", XE, True, None, 1, 4),
+        ("real", "iosxe", XE, False, None, 130, 395),
+        ("other-type", "netconf", XE, False, None, 130, 395),
+        ("no-software", "iosxe", "ios-xr", False, None, None, None),
+        ("no-software-mock", "iosxe", "ios-xr", True, 8, None, None),
+        ("no-platform", "iosxe", None, False, None, None, None),
+        ("no-platform-mock", "iosxe", None, True, 8, None, None),
     ]
     for c in cases:
         dev = linked.fleet.device.create(
             c.0, type=c.1, credentials=InputCredentials(username="admin"))
-        if c.2:
+        if c.3:
             dev.mock.enabled = True
-            dur = c.3
+            dur = c.4
             if dur is not None:
                 dev.mock.software.upgrade_duration = u64(dur)
-        testing.assertEqual(cfs.device_prepare_estimate(dev), c.4,
+        testing.assertEqual(cfs.device_prepare_estimate(dev, c.2), c.5,
                             c.0 + ": prepare estimate")
-        testing.assertEqual(cfs.device_estimate(dev), c.5,
+        testing.assertEqual(cfs.device_estimate(dev, c.2), c.6,
                             c.0 + ": upgrade estimate")
-    testing.assertEqual(cfs.device_prepare_estimate(None), None,
+    testing.assertEqual(cfs.device_prepare_estimate(None, XE), None,
                         "not in the fleet: prepare estimate")
-    testing.assertEqual(cfs.device_estimate(None), None,
+    testing.assertEqual(cfs.device_estimate(None, XE), None,
                         "not in the fleet: upgrade estimate")
 
 
 def _test_campaign_members_leave_out_members_without_an_estimate():
-    """A member that is not in the fleet, or whose device type has no
-    software type, has no estimate. It is in unplanned with why the plan
-    holds it, in no schedule, and not in devices or prepare_est. The
-    campaign's estimate is the average of the others, here 395 s and 5 s.
-    A member in the fleet stays in its redundancy groups."""
+    """A member that is not in the fleet, whose device has reported no os,
+    or whose os has no software type, has no estimate. It is in unplanned
+    with why the plan holds it, in no schedule, and not in devices or
+    prepare_est. The campaign's estimate is the average of the others,
+    here 395 s and 5 s. A member in the fleet stays in its redundancy
+    groups. An os of a device that is not in the fleet does not count."""
     linked = _with_images(y_0.root())
     linked.schedules.schedule.create("night").window.create(u64(1), at=u64(0), duration=u64(600))
     campaign = InputCampaign(name="mixed", admin_state="plan")
-    # (name, device type, None when not in the fleet, mocked, and why the
-    # plan holds it, None when it plans it)
-    cases: list[(str, ?str, bool, ?str)] = [
-        ("real", "iosxe", False, None),
-        ("mock", "iosxe", True, None),
-        ("scp", "scp", False, "no-software-type"),
-        ("scp-mock", "scp", True, "no-software-type"),
-        ("unknown", "nonesuch", False, "no-software-type"),
-        ("gone", None, False, "not-in-fleet"),
+    # (name, in the fleet, mocked, the os it reported, and why the plan
+    # holds it, None when it plans it)
+    cases: list[(str, bool, bool, ?str, ?str)] = [
+        ("real", True, False, XE, None),
+        ("mock", True, True, XE, None),
+        ("xr", True, False, "ios-xr", "no-software-type"),
+        ("xr-mock", True, True, "ios-xr", "no-software-type"),
+        ("silent", True, False, None, "no-platform"),
+        ("silent-mock", True, True, None, "no-platform"),
+        ("gone", False, False, XE, "not-in-fleet"),
     ]
+    os_of: dict[str, str] = {}
     for c in cases:
         campaign.device.create(c.0, image=IMAGE)
-        dtype = c.1
-        if dtype is not None:
+        if c.1:
             dev = linked.fleet.device.create(
-                c.0, type=dtype, credentials=InputCredentials(username="admin"))
+                c.0, type="iosxe", credentials=InputCredentials(username="admin"))
             dev.redundancy_group = ["core"]
             dev.mock.enabled = c.2
             dev.mock.software.upgrade_duration = u64(5)
             # Only a member that plans brings its schedule in.
-            if c.3 is not None:
+            if c.4 is not None:
                 dev.schedule = "night"
-    m = cfs.campaign_members(campaign, linked)
+        os = c.3
+        if os is not None:
+            os_of[c.0] = os
+    m = cfs.campaign_members(campaign, linked, os_of)
     for c in cases:
-        testing.assertEqual(m.unplanned.get(c.0), c.3, c.0)
+        testing.assertEqual(m.unplanned.get(c.0), c.4, c.0)
     testing.assertEqual(m.devices, [("mock", 5, "default"), ("real", 395, "default")])
     testing.assertEqual(sorted(list(m.prepare_est.keys())), ["mock", "real"])
     testing.assertEqual(m.referenced, [])
     testing.assertEqual(m.estimate, 200)
-    testing.assertEqual(m.groups.get("core"), ["mock", "real", "scp", "scp-mock", "unknown"])
+    testing.assertEqual(m.groups.get("core"), ["mock", "real", "silent", "silent-mock", "xr", "xr-mock"])
+
+
+def _test_campaign_members_keep_a_freed_member():
+    """A member that the campaign has freed is done, so it needs no
+    estimate of its own: without one, it stays in the plan with the
+    campaign's estimate, the average of the members that have one. A freed
+    member that is not in the fleet has none."""
+    linked = _with_images(y_0.root())
+    campaign = InputCampaign(name="freed", admin_state="run")
+    # (name, in the fleet, the os it reported, freed, and why the plan
+    # holds it, None when it plans it)
+    cases: list[(str, bool, ?str, bool, ?str)] = [
+        ("xe", True, XE, False, None),
+        ("freed-silent", True, None, True, None),
+        ("freed-xr", True, "ios-xr", True, None),
+        ("silent", True, None, False, "no-platform"),
+        ("freed-gone", False, XE, True, "not-in-fleet"),
+    ]
+    os_of: dict[str, str] = {}
+    freed: set[str] = set()
+    for c in cases:
+        campaign.device.create(c.0, image=IMAGE)
+        if c.1:
+            linked.fleet.device.create(c.0, type="iosxe",
+                                       credentials=InputCredentials(username="admin"))
+        os = c.2
+        if os is not None:
+            os_of[c.0] = os
+        if c.3:
+            freed.add(c.0)
+    m = cfs.campaign_members(campaign, linked, os_of, freed)
+    for c in cases:
+        testing.assertEqual(m.unplanned.get(c.0), c.4, c.0)
+    testing.assertEqual(m.devices, [("freed-silent", 395, "default"), ("freed-xr", 395, "default"),
+                                    ("xe", 395, "default")])
+    testing.assertEqual(sorted(list(m.prepare_est.keys())), ["xe"])
 
 
 def _test_unplanned_alarms():
@@ -2166,12 +2233,14 @@ def _test_unplanned_alarms():
     cases: list[(dict[str, str], set[str], list[str])] = [
         ({}, set(), []),
         ({"gone": "not-in-fleet"}, set(), ["1 device(s) are not in the fleet: gone"]),
-        ({"scp-2": "no-software-type", "gone": "not-in-fleet", "scp-1": "no-software-type"},
+        ({"xr-2": "no-software-type", "gone": "not-in-fleet", "xr-1": "no-software-type",
+          "silent": "no-platform"},
          set(),
          ["1 device(s) are not in the fleet: gone",
-          "2 device(s) have no software type for their device type: scp-1, scp-2"]),
-        ({"gone": "not-in-fleet", "scp-1": "no-software-type"}, {"gone"},
-         ["1 device(s) have no software type for their device type: scp-1"]),
+          "1 device(s) have no platform yet: silent",
+          "2 device(s) have no software type for their platform: xr-1, xr-2"]),
+        ({"gone": "not-in-fleet", "xr-1": "no-software-type"}, {"gone"},
+         ["1 device(s) have no software type for their platform: xr-1"]),
     ]
     for c in cases:
         testing.assertEqual(cfs.unplanned_alarms(c.0, c.1), c.2, str(c.0))
@@ -2286,7 +2355,7 @@ def _test_campaign_skips_the_days_of_a_freeze_of_all_schedules():
     campaign = InputCampaign(name="frozen", admin_state="plan", default_schedule="nightly")
     campaign.device.create("d0", image=IMAGE)
     ctl = fctl.Controller()
-    cfs.configure_campaign(ctl, campaign, linked, now)
+    cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
     # Day 12 is 1970-01-13; the window of day 10 closed at 00:10 local.
     testing.assertEqual([w.1 for w in ctl.current],
                         [d * 86400 - 3600 for d in [11, 14, 15, 16, 17, 18]])
@@ -2431,7 +2500,7 @@ def _test_campaign_prepare_reaches_the_controller():
         fleet_cap = case.6
         linked.images.prepare_max_bandwidth = u64(fleet_cap) if fleet_cap is not None \
             else u64(1000000000)
-        cfs.configure_campaign(ctl, campaign, linked, 0)
+        cfs.configure_campaign(ctl, campaign, linked, 0, _members(campaign, linked))
         testing.assertEqual((ctl.prepare, ctl.prepare_first, str(ctl.prepare_between),
                              ctl.prepare_during, ctl.prepare_cap),
                             (case.7, case.8, str(case.9), case.10, case.11), label)
@@ -2446,7 +2515,7 @@ def _test_campaign_prepare_reaches_the_controller():
         campaign.allow_staging = True
         campaign.prepare_max_bandwidth = largest if own else None
         linked.images.prepare_max_bandwidth = u64(1000000000) if own else largest
-        cfs.configure_campaign(ctl, campaign, linked, 0)
+        cfs.configure_campaign(ctl, campaign, linked, 0, _members(campaign, linked))
         testing.assertEqual(ctl.prepare_cap, cfs.INT_MAX, "the largest cap, own: {own}")
 
 
@@ -2529,7 +2598,8 @@ def _test_campaign_failure_budget_reaches_the_controller():
         p = case.0
         if p is not None:
             campaign.failure_budget = Decimal.parse(p)
-        cfs.configure_campaign(ctl, campaign, _with_nightly(_flat_inventory(names)), 0)
+        inventory = _with_nightly(_flat_inventory(names))
+        cfs.configure_campaign(ctl, campaign, inventory, 0, _members(campaign, inventory))
         testing.assertEqual(ctl.failure_budget, case.2, "{str(p)} percent of {case.1}")
 
 
@@ -2552,11 +2622,11 @@ def _test_campaign_replan_keeps_the_ramp():
     campaign, linked = _daily_campaign("deadline", 100, 86400 + 3600, 10, 50)
     campaign.admin_state = "run"
     ctl = fctl.Controller()
-    cfs.configure_campaign(ctl, campaign, linked, 0)
+    cfs.configure_campaign(ctl, campaign, linked, 0, _members(campaign, linked))
     sim.answer_all(ctl, 0)
     ctl.start()
     sim.drive(ctl, 0, {}, 50000)
-    cfs.configure_campaign(ctl, campaign, linked, 50000)
+    cfs.configure_campaign(ctl, campaign, linked, 50000, _members(campaign, linked))
     p = ctl.plan(50000)
     testing.assertEqual(_window_sizes(ctl.layout(p)), [41, 59])
     testing.assertEqual(p.alarms, [])
@@ -2652,7 +2722,7 @@ def _notice_windows(period: int, run_since: ?int, now: int) -> list[(str, int, i
                              notification_period=u64(period))
     campaign.device.create("d0", image=IMAGE)
     ctl = fctl.Controller()
-    cfs.configure_campaign(ctl, campaign, linked, now, None, run_since)
+    cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked), run_since)
     return ctl.current
 
 
@@ -2712,7 +2782,8 @@ def _test_campaign_without_a_schedule_opens_at_the_notice_cut():
             campaign.deadline = u64(dl)
         campaign.device.create("d0", image=IMAGE)
         ctl = fctl.Controller()
-        cfs.configure_campaign(ctl, campaign, _flat_inventory(["d0"]), now, None, case.2)
+        inventory = _flat_inventory(["d0"])
+        cfs.configure_campaign(ctl, campaign, inventory, now, _members(campaign, inventory), case.2)
         testing.assertEqual(ctl.current, case.4, case.0)
 
 
@@ -2740,7 +2811,7 @@ def _test_campaign_deadline_and_the_notice_cut():
         layout, alarms, conc = _plan(campaign, linked, now)
         testing.assertEqual(alarms, case.4, case.0)
         ctl = fctl.Controller()
-        cfs.configure_campaign(ctl, campaign, linked, now)
+        cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
         testing.assertEqual(ctl.must_place, case.3, case.0)
 
 
@@ -2753,14 +2824,14 @@ def _test_campaign_notice_raised_in_a_run():
     campaign, linked = _daily_campaign("raise", 20, None, 10, 10)
     campaign.admin_state = "run"
     ctl = fctl.Controller()
-    cfs.configure_campaign(ctl, campaign, linked, 0, None, 0)
+    cfs.configure_campaign(ctl, campaign, linked, 0, _members(campaign, linked), 0)
     sim.answer_all(ctl, 0)
     ctl.start()
     s = ctl.decide(0)
     testing.assertEqual(s.started, ["d0"])
     testing.assertEqual([win.1 for win in ctl.layout(s.plan)], [0])
     campaign.notification_period = u64(2)
-    cfs.configure_campaign(ctl, campaign, linked, 10, None, 0)
+    cfs.configure_campaign(ctl, campaign, linked, 10, _members(campaign, linked), 0)
     p = ctl.plan(10)
     layout = ctl.layout(p)
     testing.assertEqual([(win.1, len(win.3)) for win in layout], [(0, 1), (2 * 86400, 19)])
@@ -2787,7 +2858,7 @@ def _test_campaign_prepares_spread_over_the_notice():
         campaign.allow_staging = True
         campaign.notification_period = u64(case.1)
         ctl = fctl.Controller()
-        cfs.configure_campaign(ctl, campaign, linked, now)
+        cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
         sim.answer_all(ctl, now)
         ctl.start()
         ctl.plan(now)
@@ -2955,9 +3026,9 @@ def _test_mixed_fleet_runs_its_plan_without_alarm():
     layout, alarms, conc = _plan(campaign, linked, 0)
     testing.assertEqual(alarms, [])
     testing.assertEqual(conc, 10)
-    testing.assertEqual(cfs.estimated_duration(campaign, linked), 191)
+    testing.assertEqual(_members(campaign, linked).estimate, 191)
     ctl = fctl.Controller()
-    cfs.configure_campaign(ctl, campaign, linked, 0)
+    cfs.configure_campaign(ctl, campaign, linked, 0, _members(campaign, linked))
     sim.answer_all(ctl, 0)
     ctl.start()
     s = ctl.decide(0)
@@ -3024,7 +3095,7 @@ def _test_campaign_members_take_the_group_failure_policy():
         policy = case.0
         if policy is not None:
             linked.redundancy_groups.redundancy_group.create("core", failure_policy=policy)
-        m = cfs.campaign_members(campaign, linked)
+        m = _members(campaign, linked)
         testing.assertEqual("core" in m.hold_failed, case.1, str(policy))
 
 
@@ -3478,7 +3549,7 @@ proc def _test_campaign_holds_a_member_with_a_stale_status(t: testing.AsyncT):
     """A member whose final status answers another campaign has not
     answered this one. The campaign holds it, shows it pending and names it
     in an alarm, until it answers. Then the campaign releases it, and it
-    runs."""
+    runs. Its device has reported its platform from the start."""
     alarm = "1 device(s) have not answered the campaign's target: cpe-1"
 
     TestCampaignHoldsAMemberWithAStaleStatusActor(t=t, alarm=alarm)
@@ -3538,6 +3609,7 @@ actor TestCampaignHoldsAMemberWithAStaleStatusActor(t: testing.AsyncT, alarm):
         t.timeout(6.0)
         controller = ctl
         ctl.on_conf(_now_campaign("run", ["cpe-1"]), _flat_inventory(["cpe-1"]).to_gdata())
+        ctl.on_rfs((rfs_name=cfs.flotilla_of("cpe-1"), device_name="cpe-1"), _platform(), None)
         ctl.on_subscriptions_synced()
         after 5.0: timeout()
 
@@ -3908,7 +3980,8 @@ proc def _test_campaign_acquires_a_member_added_in_run(t: testing.AsyncT):
     veto. The member in flight keeps no veto. The campaign holds the new
     member until it answers, also once the member in flight is done, and
     the plan names it in an alarm. When it answers, the campaign plans it
-    and releases it."""
+    and releases it. Its device has reported its platform from the
+    start."""
     # Once cpe-1 is done: whether the output has its veto back, and whether
     # a publication still holds cpe-2.
     done = False
@@ -4001,6 +4074,7 @@ actor TestCampaignAcquiresAMemberAddedInRunActor(t: testing.AsyncT, _initial_don
         controller = ctl
         ctl.on_conf(_now_campaign("run", ["cpe-1"]), linked)
         report("cpe-1", "upgrade-needed")
+        ctl.on_rfs((rfs_name=cfs.flotilla_of("cpe-2"), device_name="cpe-2"), _platform(), None)
         ctl.on_subscriptions_synced()
         after 6.0: timeout()
 
@@ -4673,28 +4747,32 @@ actor _test_campaign_names_the_group_member_that_has_not_answered(t: testing.Asy
 
 
 actor _test_campaign_holds_members_without_an_estimate(t: testing.AsyncT):
-    """cpe-002 is not in the fleet, and cpe-007 has the device type scp,
-    which has no software type. So the plan puts neither in a window, the
-    campaign holds them for not-in-fleet and no-software-type, and the
-    alarms name them. cpe-001 plans in the nightly window."""
+    """cpe-002 is not in the fleet, cpe-007 has reported no os, and cpe-009
+    reports the os ios-xr, which has no software type. So the plan puts
+    none of them in a window, the campaign holds them for not-in-fleet,
+    no-platform and no-software-type, and the alarms name them. cpe-001
+    reports IOS XE and plans in the nightly window."""
+    members = ["cpe-001", "cpe-002", "cpe-007", "cpe-009"]
     var publications = 0
 
     def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
         if oper is None:
             return
         publications += 1
-        # The first publication comes from on_conf, before the report.
+        # The first publication comes from on_conf, before the reports.
         if publications == 2:
             o = oper!
             planned: list[str] = []
             for win in o.state.plan.window:
                 for dev in win.device:
                     planned.append("{win.schedule} {dev.name}")
-            got = list(o.state.plan.alarm) + _held_rows(o, HELD_MEMBERS) + planned
+            got = list(o.state.plan.alarm) + _held_rows(o, members) + planned
             want = ["1 device(s) are not in the fleet: cpe-002",
-                    "1 device(s) have no software type for their device type: cpe-007",
+                    "1 device(s) have no platform yet: cpe-007",
+                    "1 device(s) have no software type for their platform: cpe-009",
                     "cpe-001 None None", "cpe-002 not-in-fleet None",
-                    "cpe-007 no-software-type None", "held 2", "nightly cpe-001"]
+                    "cpe-007 no-platform None", "cpe-009 no-software-type None", "held 3",
+                    "nightly cpe-001"]
             if got == want:
                 t.success()
             else:
@@ -4703,15 +4781,124 @@ actor _test_campaign_holds_members_without_an_estimate(t: testing.AsyncT):
     ctl = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, on_oper, None)
 
     def __startup__():
-        conf = _paced_campaign(HELD_MEMBERS)
+        conf = _paced_campaign(members)
         conf.admin_state = "plan"
-        linked = _with_nightly(_flat_inventory(["cpe-001"]))
-        linked.fleet.device.create("cpe-007", type="scp",
-                                   credentials=InputCredentials(username="admin"))
+        linked = _with_nightly(_flat_inventory(["cpe-001", "cpe-007", "cpe-009"]))
         ctl.on_conf(conf, linked.to_gdata())
         ctl.on_rfs((rfs_name=cfs.flotilla_of("cpe-001"), device_name="cpe-001"),
                    _connected("upgrade-needed", "paced", None), None)
+        xr = _connected("upgrade-needed", "paced", None)
+        xr.platform.os = "ios-xr"
+        ctl.on_rfs((rfs_name=cfs.flotilla_of("cpe-009"), device_name="cpe-009"), xr, None)
         ctl.on_subscriptions_synced()
+
+
+# What cpe-001 reports, in _OsReports: an os, a report with no os, or that
+# its state is gone.
+NO_OS = ""
+GONE = "gone"
+
+
+actor _OsReports(t: testing.AsyncT, label: str, early: list[str], late: list[str],
+                 want: str, done: action(str, ?str) -> None):
+    """Plan the campaign paced over cpe-001, a mocked IOS XE device in the
+    fleet. cpe-001 reports, before the sync, each of early, and after the
+    sync each of late. A report with an os or with NO_OS answers
+    upgrade-needed. Call done with label and None when a publication after
+    the sync shows cpe-001 as want: the window that plans it, or why the
+    campaign holds it. Call done with what the last publication showed
+    after three seconds."""
+    var shown = ""
+    var finished = False
+    var publications = 0
+
+    def show(o: y0_oper.software__software__upgrade_campaign_entry) -> str:
+        for win in o.state.plan.window:
+            for dev in win.device:
+                if dev.name == "cpe-001":
+                    return win.schedule
+        r = o.state.device_status.get("cpe-001")
+        if r is not None:
+            h = r.held
+            if h is not None:
+                return h
+        return "nowhere"
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+        if oper is None or finished:
+            return
+        # The first publication comes from on_conf, before the reports.
+        publications += 1
+        if publications < 2:
+            return
+        shown = show(oper!)
+        if shown == want:
+            finished = True
+            done(label, None)
+
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, on_oper, None)
+
+    def report(what: str) -> None:
+        keys = (rfs_name=cfs.flotilla_of("cpe-001"), device_name="cpe-001")
+        if what == GONE:
+            ctl.on_rfs(keys, None, None)
+        else:
+            s = _connected("upgrade-needed", "paced", None)
+            s.platform.os = what if what != NO_OS else None
+            ctl.on_rfs(keys, s, None)
+
+    def give_up() -> None:
+        if not finished:
+            finished = True
+            done(label, shown)
+
+    def __startup__():
+        conf = _paced_campaign(["cpe-001"])
+        conf.admin_state = "plan"
+        ctl.on_conf(conf, _with_nightly(_flat_inventory(["cpe-001"])).to_gdata())
+        for what in early:
+            report(what)
+        ctl.on_subscriptions_synced()
+        for what in late:
+            report(what)
+        after now 3.0: give_up()
+
+
+actor _test_campaign_keeps_the_os_that_a_member_reported(t: testing.AsyncT):
+    """The os that a member's device reported last gives its software type:
+    a report without an os keeps it, and so does a device whose state goes,
+    which leaves the member planned but not answered. An os that comes
+    after the sync plans the member, after the debounce."""
+    var want = 0
+    var bad: list[str] = []
+
+    def done(label: str, shown: ?str) -> None:
+        if shown is not None:
+            bad.append("{label}: shows {shown}")
+        want -= 1
+        if want == 0:
+            if len(bad) > 0:
+                t.failure(ValueError("; ".join(bad)))
+            else:
+                t.success()
+
+    def __startup__():
+        t.timeout(6.0)
+        # (label, reports before the sync, reports after it, what the
+        # campaign shows for cpe-001)
+        cases: list[(str, list[str], list[str], str)] = [
+            ("no report", [], [], "no-platform"),
+            ("report without an os", [NO_OS], [], "no-platform"),
+            ("ios-xe", [XE], [], "nightly"),
+            ("os comes after a report without one", [NO_OS, XE], [], "nightly"),
+            ("report without an os keeps it", [XE, NO_OS], [], "nightly"),
+            ("gone keeps it", [XE, GONE], [], "nightly"),
+            ("os without a software type", [XE, "ios-xr"], [], "no-software-type"),
+            ("os after the sync", [NO_OS], [XE], "nightly"),
+        ]
+        want = len(cases)
+        for c in cases:
+            _OsReports(t, c.0, c.1, c.2, c.3, done)
 
 
 proc def _BackUp(t: testing.AsyncT, flotilla: bool, back: ?bool):
@@ -4989,7 +5176,8 @@ proc def _test_campaign_hears_whether_the_top_is_connected_to_a_flotilla(t: test
     """The campaign subscribes to the top's entries for the flotillas, in
     the layer below it. When the top loses its connection to flotilla-8,
     the campaign holds cpe-001, on flotilla-8, for flotilla-down. The
-    layer has no device states, so every member has not answered."""
+    layer has no device states, so every member has not answered. Each
+    member's platform comes in a report of its own."""
     registry = swdev.DeviceRegistry(
         {cfs.FLOTILLA_TYPE: swdev.DeviceType(name=cfs.FLOTILLA_TYPE,
                                              adapter_type=netconf.NetconfAdapter,
@@ -5068,6 +5256,8 @@ actor TestCampaignHearsWhetherTheTopIsConnectedToAFlotillaActor(
                                             layer.tree_provider())
         campaign = made
         made.on_conf(conf, _with_nightly(_flat_inventory(names)).to_gdata())
+        for name in names:
+            made.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name), _platform(), None)
         disconnect()
 
     def __startup__():
@@ -5708,8 +5898,8 @@ actor RunsAgainActor(t: testing.AsyncT, names, soon):
 
 proc def _test_campaign_in_plan_replans_on_answers(t: testing.AsyncT):
     """A campaign in plan plans again when its members answer: the alarm
-    that names the members that have not answered goes once they
-    answer."""
+    that names the members that have not answered goes once they answer.
+    Before the sync, each member reports only its platform."""
     answered = False
     names = ["cpe-1", "cpe-2", "cpe-3"]
     waiting = ["3 device(s) have not answered the campaign's target: cpe-1, cpe-2, cpe-3"]
@@ -5721,6 +5911,7 @@ actor TestCampaignInPlanReplansOnAnswersActor(t: testing.AsyncT, _initial_answer
     var controller: ?cfs.UpgradeCampaignTransform = None
     var answered = _initial_answered
     var done = False
+    var publications = 0
 
     def fail(message: str) -> None:
         if not done:
@@ -5729,6 +5920,10 @@ actor TestCampaignInPlanReplansOnAnswersActor(t: testing.AsyncT, _initial_answer
 
     def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
         if done or oper is None:
+            return
+        # The first publication comes from on_conf, before the platforms.
+        publications += 1
+        if publications < 2:
             return
         alarms = list(oper!.state.plan.alarm)
         if not answered:
@@ -5757,6 +5952,8 @@ actor TestCampaignInPlanReplansOnAnswersActor(t: testing.AsyncT, _initial_answer
         conf.admin_state = "plan"
         controller = ctl
         ctl.on_conf(conf, _with_nightly(_flat_inventory(names)).to_gdata())
+        for name in names:
+            ctl.on_rfs((rfs_name=cfs.flotilla_of(name), device_name=name), _platform(), None)
         ctl.on_subscriptions_synced()
         after float(cfs.campaign_debounce_s(len(names))) + 1.5: timeout()
 
@@ -6557,6 +6754,7 @@ proc def _test_campaign_shows_the_prepares(t: testing.AsyncT):
         ("cpe-2", _tagged_prepare("upgrade-needed", "soon", "17.18.03a", "failed", "17.18.03a")),
         ("cpe-3", _tagged_prepare("in-progress", "soon", "17.18.03a", "running", "17.18.03a")),
         ("cpe-4", _tagged("upgrade-needed", "soon", "17.18.03a")),
+        ("cpe-5", _platform()),
     ]
 
     TestCampaignShowsThePreparesActor(t=t, _initial_done=done, names=names, soon=soon, campaign=campaign, reports=reports)
@@ -6678,13 +6876,15 @@ actor _NoticePlan(t: testing.AsyncT, paused: bool):
     second in its memory, so its notice cut is a second from now. Before
     its first run it has no memory and plans a run that starts now, so its
     cut is a day from now. cpe-1 answers before the sync, and the sync plans
-    again. Pass t when each plan up to the one with the answer starts with
-    the first window after the cut, and the campaign publishes the
-    run-since of its memory."""
+    again. Pass t when each plan after the one of on_conf, before cpe-1
+    reports its platform, up to the one with the answer starts with the
+    first window after the cut, and the campaign publishes the run-since of
+    its memory."""
     start = time.time().unix_s()
     since = start - 86400 + 1
     first = start + 3600 if paused else start + 3600 + 86400
     var done = False
+    var publications = 0
 
     def fail(message: str) -> None:
         if not done:
@@ -6693,6 +6893,9 @@ actor _NoticePlan(t: testing.AsyncT, paused: bool):
 
     def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
         if done or oper is None:
+            return
+        publications += 1
+        if publications < 2:
             return
         o = oper!
         want: ?int = None

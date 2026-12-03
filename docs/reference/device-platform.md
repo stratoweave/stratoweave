@@ -26,7 +26,7 @@ persisted: after a restart it is empty until the device connects.
 
 | Leaf | Meaning |
 | --- | --- |
-| `os` | Operating system family: `ios-xe`, `ios-xr`, `junos`, `srlinux`, `sros` or `arcos`. The probe sets it; it is not read from the device. |
+| `os` | Operating system family: `ios-xe`, `ios-xr`, `junos`, `srlinux`, `sros` or `arcos`. The probe sets it; it is not read from the device. It picks the device's software type, see [Software upgrades](software-upgrade.md). |
 | `version` | Release the device runs, as it reports it, for example `17.18.2`. |
 | `model` | Chassis model, for example `C8000V`. |
 | `serial-number` | Chassis serial number. |
@@ -96,11 +96,14 @@ file. Without its comments, that text is:
 ```acton
 import stratoweave.device as swdev
 import stratoweave.platform_probes as swplat
+import stratoweave.software_types as swsoft
 
 
 device_types: dict[str, swdev.DeviceType] = {}
 
 platform_probes: list[swdev.PlatformProbe] = swplat.PROBES
+
+software_types: dict[str, swdev.SoftwareType] = swsoft.SOFTWARE_TYPES
 ```
 
 An app whose `device_types.act` was written before the list existed must add
