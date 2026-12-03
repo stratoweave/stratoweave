@@ -63,6 +63,19 @@ def clock() -> str:
     return f"{t.hour:02d}:{t.minute:02d}:{t.second:02d}"
 
 
+def schema_progress_text(stage: str, n: int, total: int) -> str:
+    """Return the text for a progress report of the SchemaRegistry.
+
+    The download count replaces the one before it on the same line, and the
+    line ends after the last module.
+    """
+    if stage == "download":
+        return "\r\x1b[KDownloading YANG modules: {n}/{total}" + ("\n" if n == total else "")
+    if stage == "compile":
+        return "Compiling the schema of {total} YANG modules...\n"
+    return ""
+
+
 class Monitor(object):
     """A pane that shows the data at a path as the device sends it.
 
@@ -185,9 +198,26 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
     var cols = 80
     var areas: list[pane.Area] = []
     var size_gen = 0
+    # On a terminal, the session tells what it does while it starts.
+    var show_progress = False
+    var progress_open = False
+    var start_gen = 0
+    var connected = False
 
     def out(text: str):
         print(text, end="", flush=True)
+
+    def progress_out(text: str):
+        """Print startup progress. A text without a newline at the end keeps the line open for the next text."""
+        if text != "":
+            out(text)
+            progress_open = not text.endswith("\n")
+
+    def end_progress():
+        """End an open progress line, so that other output starts on a new line."""
+        if progress_open:
+            progress_open = False
+            out("\n")
 
     def read_width():
         """Give the line editor the width of the terminal.
@@ -201,6 +231,7 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
 
     def say(text: str):
         """Print a message line: on stdout in the interactive CLI, else on stderr."""
+        end_progress()
         if interactive:
             out(text + "\n")
         else:
@@ -208,6 +239,7 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
 
     def finish(code: int):
         if not done:
+            end_progress()
             done = True
             d = dev
             if d is not None and len(notif_specs) > 0:
@@ -491,6 +523,7 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
         Without a terminal, a message goes to stderr and a notification to
         stdout.
         """
+        end_progress()
         if interactive and ready and not busy and not done:
             out(editor.hide() + text + "\n" + editor.render())
         elif interactive:
@@ -771,12 +804,14 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
             return
         d = dev
         if d is not None:
+            note_connected()
             ls = local_schema
             s = ls if ls is not None else d.get_fetched_schema()
             if s is not None:
                 schema = s
                 if interactive:
                     # Completion offers the keys in the running configuration.
+                    progress_out("Reading the running configuration...\n")
                     fetch()
                 else:
                     # Each show command reads the configuration itself.
@@ -786,15 +821,52 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
                 fail("no schema for {host}:{port}; use --yang-dir")
                 finish(1)
 
-    def connect_timeout():
-        if schema is None:
+    def arm_start_timeout():
+        """Stop the start when the device sends neither the schema nor the next YANG module within timeout seconds."""
+        start_gen += 1
+        g = start_gen
+        after now timeout: start_timeout(g)
+
+    def start_timeout(g: int):
+        if g != start_gen or schema is not None or done:
+            return
+        if connected:
+            fail("no YANG module from {host}:{port} within {int(timeout)} seconds")
+        else:
             fail("cannot connect to {host}:{port} within {int(timeout)} seconds")
-            finish(1)
+        finish(1)
+
+    def note_connected():
+        """Say once that the device is connected.
+
+        The CLI learns it from the first answer of the device that it gets: the
+        first YANG module, or the reconfiguration when it does not download
+        the schema.
+        """
+        if not connected:
+            connected = True
+            if show_progress:
+                progress_out("Connected to {host}:{port}\n")
+
+    def on_schema_progress(stage: str, n: int, total: int):
+        """Show how the download and the compilation of the schema go."""
+        if done or schema is not None:
+            return
+        note_connected()
+        if stage == "download":
+            arm_start_timeout()
+        elif stage == "compile":
+            # The schema compiles on this host, so the start has no timeout
+            # from now on.
+            start_gen += 1
+        if show_progress:
+            progress_out(schema_progress_text(stage, n, total))
 
     def log_line(text: str):
         if interactive and ready and not busy and not done:
             out(editor.hide() + text + "\n" + editor.render())
         else:
+            end_progress()
             print(text, err=True)
 
     def complete_line(suffix: str="") -> ?command.Reply:
@@ -921,6 +993,7 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
     def interrupt():
         """Stop waiting on Ctrl-C: exit while connecting, else drop the
         request in flight and the keys typed ahead."""
+        progress_open = False
         out("\n")
         if not ready:
             finish(1)
@@ -990,6 +1063,8 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
                 out(BRACKETED_PASTE_ON)
         try:
             if yang_dir != "":
+                if show_progress:
+                    progress_out("Compiling the YANG modules in {yang_dir}...\n")
                 local_schema = local_yang.load(file.FileCap(env.cap), yang_dir, modules, module_sets)
         except Exception as e:
             fail("cannot load --yang-dir {yang_dir}: {e}")
@@ -999,8 +1074,8 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
             fail("--module and --module-set need --yang-dir")
             finish(1)
             return
-        if interactive:
-            out("Connecting to {host}:{port}...\n")
+        if show_progress:
+            progress_out("Connecting to {host}:{port}...\n")
         ls = local_schema
         bundled = ls if ls is not None else yschema.DRoot()
         dev_types = {
@@ -1010,13 +1085,14 @@ actor CliSession(env: Env, args: std.argparse.Args, log_handler: logging.Handler
         dmc.address.create("primary", host, u64(port))
         dmc.ssh = ssh
         dmc.feature_flags.runtime_schema_fetch = ls is None
-        device = swdev.DeviceMgr(dev_types, env, "ncurl-cli", log_handler, on_reconf, swdev.SchemaRegistry())
+        device = swdev.DeviceMgr(dev_types, env, "ncurl-cli", log_handler, on_reconf, swdev.SchemaRegistry(on_schema_progress))
         device.set_dmc(dmc)
         dev = device
-        after timeout: connect_timeout()
+        arm_start_timeout()
 
     def __startup__():
         interactive = len(oneshot) == 0 and env.stdio.stdin_is_tty() and env.stdio.stdout_is_tty()
+        show_progress = env.stdio.stdout_is_tty()
         screen = len(oneshot) > 0 and env.stdio.stdout_is_tty()
         if args.get_bool("verbose"):
             log_handler.set_output_level(logging.TRACE)
