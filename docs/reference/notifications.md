@@ -97,7 +97,7 @@ channels. An event matching several of one owner's specs is delivered once.
 ## How it reaches the device
 
 Transforms never deal with mechanisms — that is adapter policy, inspectable
-via `dev.notif_status()`. For NETCONF devices the driver reconciles specs into
+via `dev.notif_status()`. For NETCONF devices the adapter reconciles specs into
 channels:
 
 - Devices with RFC 8639 subscribed-notifications get establish-subscription on
@@ -121,7 +121,7 @@ and an unfiltered tap is the discovery tool.
 
 Mock devices support the same API: `MockAdapter.inject_notif(name, payload,
 stream)` delivers synthetic events with the same matching rules the real
-driver uses, and the NETCONF mock server's `emit_event(...)` exercises the
+adapter uses, and the NETCONF mock server's `emit_event(...)` exercises the
 full wire path.
 
 ## Watching notifications with ncurl

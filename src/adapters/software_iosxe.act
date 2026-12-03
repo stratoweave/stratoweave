@@ -30,12 +30,12 @@
 # The adapter polls operational state for completion.
 #
 # Each step plans from the adapters that are connected. Before staging,
-# after a reload, and before commit, rollback and cleanup, the driver waits
+# after a reload, and before commit, rollback and cleanup, the adapter waits
 # for the adapters that are not connected: EXPECTED_ADAPTER_WAIT for an
 # adapter that DeviceMgr expects back, because it had a connection before,
 # and ADAPTER_WAIT for another one.
 #
-# While a job runs, the driver reports its step to the SoftwareManager: the
+# While a job runs, the adapter reports its step to the SoftwareManager: the
 # transaction of the operation that runs, as "add: extract", from the
 # records, or the step line of an install command over the CLI; the bytes
 # of a transfer; "waiting for the device to boot" while it reloads; and
@@ -109,7 +109,7 @@ XCOPY_OWNER = "iosxe-software-xcopy"
 # Generous: the transfer and the add each take minutes.
 MAX_POLLS = 180
 # Minutes after which the device ends an xcopy that has not ended and says
-# so in its status: a minute before the driver stops waiting for it, after
+# so in its status: a minute before the adapter stops waiting for it, after
 # MAX_POLLS polls of POLL_PERIOD.
 XCOPY_TIMEOUT = 29
 
@@ -381,7 +381,7 @@ XCOPY_TIMEOUT_REVISION = "2022-03-01"
 INSTALL_MODULE = "Cisco-IOS-XE-install-rpc"
 FILES_MODULE = "Cisco-IOS-XE-platform-software-oper"
 CISCO_RPC_MODULE = "Cisco-IOS-XE-rpc"
-## Causes of a failed add that say that the image file is bad. The driver
+## Causes of a failed add that say that the image file is bad. The adapter
 ## deletes the file, so that the next run transfers it again.
 BAD_IMAGE_CAUSES = ["install-verify-pkg-fail", "install-status-invalid-image-file"]
 FILES_NS = "http://cisco.com/ns/yang/Cisco-IOS-XE-platform-software-oper"
@@ -389,7 +389,7 @@ FILES_NS = "http://cisco.com/ns/yang/Cisco-IOS-XE-platform-software-oper"
 
 def upgrade_plan(modules: set[str], vrf: bool=False) -> (check: str, transfer: str, listing: str, verify: str, install: str, delete: str):
     """Return how each step of an upgrade runs on a device with these modules:
-    "netconf", "cli", or "" when the driver cannot run the step there. A step
+    "netconf", "cli", or "" when the adapter cannot run the step there. A step
     runs over NETCONF when the device has the module for it, and over the CLI
     only when it has not, as on IOS XE 16.8 without NETCONF. No NETCONF
     module checks a file's content, so the check of an image runs over the
@@ -943,7 +943,7 @@ def job_uuid(phase: str, release: str, token: str) -> str:
 
 
 def operation_name(phase: str) -> str:
-    """A driver phase as the device names the operation: staging is a download."""
+    """An adapter phase as the device names the operation: staging is a download."""
     return "download" if phase == "stage" else phase
 
 
@@ -1018,19 +1018,33 @@ def remove_inactive_input(uuid: str) -> ixrpc.Cisco_IOS_XE_install_rpc__remove__
 # The adapter
 #############################################################################
 
-actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
-                          poll_period: float=POLL_PERIOD,
-                          reload_poll_period: float=RELOAD_POLL_PERIOD,
-                          adapter_wait: float=ADAPTER_WAIT,
-                          expected_adapter_wait: float=EXPECTED_ADAPTER_WAIT):
-    """Serializes IOS XE software jobs and owns their polling state.
+actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
+                           log_handler: logging.Handler, env: ?Env,
+                           poll_period: float=POLL_PERIOD,
+                           reload_poll_period: float=RELOAD_POLL_PERIOD,
+                           adapter_wait: float=ADAPTER_WAIT,
+                           expected_adapter_wait: float=EXPECTED_ADAPTER_WAIT) < swdev.SoftwareAdapter:
+    """Software adapter for IOS XE. See the module header for the scope.
+
+    Serializes IOS XE software jobs and owns their polling state.
 
     One job at a time. Install is two phases: add, then activate the added
     image by the version the device assigned it. Record phases poll
     install-oper-data until the expected stage completes; version phases poll
     the running release until it reaches the target.
+
+    The periods are parameters only so a test can drive them fast. A device
+    type names a small factory that calls this with defaults; `_fast_adapter`
+    in adapters.test_software_iosxe is the pattern.
     """
     _log = logging.Logger(log_handler)
+
+    pure def supports_mocking() -> bool:
+        return True
+
+    pure def matches_release(running: ?str, target: str) -> bool:
+        return releases_equal(running, target)
+
     # The adapter is built inside DeviceMgr.set_dmc. Calling dev.tree_provider()
     # synchronously here would call back into the same actor and deadlock.
     _rpcs = ixrpc.rpc_root(swdev.DeviceTreeProvider(dev))
@@ -1071,12 +1085,12 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     # The device runs IOS XE 16 in install mode: one command adds,
     # activates and commits the image.
     var _one_shot = False
-    # A copy over the CLI runs, whose progress the driver reads.
+    # A copy over the CLI runs, whose progress the adapter reads.
     var _copying = False
-    # The SCP adapter sends the image, and the driver reads the size of the
+    # The SCP adapter sends the image, and the adapter reads the size of the
     # file on bootflash.
     var _sending = False
-    # An install command over the CLI runs, whose step the driver reads.
+    # An install command over the CLI runs, whose step the adapter reads.
     var _installing = False
     # The conversion to install mode committed the release with its
     # activation, so commit has nothing left to do and abort cannot undo it.
@@ -1091,9 +1105,9 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
     # packages of the add.
     var _room_removed = False
     var _after_remove = ""
-    # The generation whose xcopy the driver sent, so that it goes out once.
+    # The generation whose xcopy the adapter sent, so that it goes out once.
     var _xcopy_sent = -1
-    # The driver subscribed to the status of its xcopys.
+    # The adapter subscribed to the status of its xcopys.
     var _watching = False
 
     def _finish(err: ?Exception) -> None:
@@ -1219,7 +1233,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         return True
 
     def _start(phase: str, done: action(?Exception) -> None, release: str) -> bool:
-        """Claim the driver for a job. False, after reporting, if one is running."""
+        """Claim the adapter for a job. False, after reporting, if one is running."""
         if _busy():
             done(BusyError("software job already running: {_phase}"))
             return False
@@ -1484,7 +1498,7 @@ actor IosXeSoftwareDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler,
         """Check the staged image over the CLI with run, unless the image
         passed the same check and has not changed since: then it is staged.
         A check of a large image takes a minute or more on a C1111, and
-        each stage of an upgrade checks it. The driver keeps the checks
+        each stage of an upgrade checks it. The adapter keeps the checks
         that passed in memory only: after a restart it checks again."""
         def listed(root: ?ygdata.Node, err: ?Exception) -> None:
             if gen != _gen:
@@ -2433,48 +2447,3 @@ def software_type(adapter_type: proc(swdev.DeviceMgr, DeviceMetaConfig, logging.
     and the copy of the image takes 130 s of it."""
     return swdev.SoftwareType(adapter_type, 395, 130)
 
-
-class IosXeSoftwareAdapter(swdev.SoftwareAdapter):
-    """Software adapter for IOS XE. See the module header for the scope."""
-
-    _driver: IosXeSoftwareDriver
-
-    def __init__(self, dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
-                 log_handler: logging.Handler, env: ?Env,
-                 poll_period: float=POLL_PERIOD,
-                 reload_poll_period: float=RELOAD_POLL_PERIOD,
-                 adapter_wait: float=ADAPTER_WAIT,
-                 expected_adapter_wait: float=EXPECTED_ADAPTER_WAIT):
-        # The periods are parameters only so a test can drive them fast.
-        # A device type names a small factory that calls this with defaults;
-        # `_fast_adapter` in adapters.test_software_iosxe is the pattern.
-        self._log_handler = log_handler
-        self._driver = IosXeSoftwareDriver(dev, log_handler, poll_period,
-                                          reload_poll_period, adapter_wait, expected_adapter_wait)
-
-    def supports_mocking(self) -> bool:
-        return True
-
-    def check(self, done: action(?str, ?Exception) -> None) -> None:
-        self._driver.check(done)
-
-    def matches_release(self, running: ?str, target: str) -> bool:
-        return releases_equal(running, target)
-
-    def prepare(self, done: action(?Exception) -> None, release: str) -> None:
-        self._driver.prepare(done, release)
-
-    def install(self, done: action(?Exception) -> None, release: str) -> None:
-        self._driver.install(done, release)
-
-    def rollback(self, done: action(?Exception) -> None, previous: ?str) -> None:
-        self._driver.rollback(done, previous)
-
-    def commit(self, done: action(?Exception) -> None) -> None:
-        self._driver.commit(done)
-
-    def commit_window(self, done: action(?int) -> None) -> None:
-        self._driver.commit_window(done)
-
-    def cleanup(self, done: action(?Exception) -> None) -> None:
-        self._driver.cleanup(done)

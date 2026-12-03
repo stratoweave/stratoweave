@@ -1815,17 +1815,23 @@ def mock_mode(dmc: DeviceMetaConfig, env: ?Env) -> bool:
     return env is None or dmc.mock.enabled or len(dmc.mock.module) > 0
 
 
-actor IosXeCliDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?Env,
-                     command_timeout: float, rpc_timeout: float, given_mock: ?CliMock):
-    """Run the commands of one device and turn their output into YANG data.
+actor IosXeCliAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dmc: DeviceMetaConfig,
+                      schema_registry: swdev.SchemaRegistry, log_handler: logging.Handler, env: ?Env,
+                      command_timeout: float=COMMAND_TIMEOUT, rpc_timeout: float=RPC_TIMEOUT,
+                      mock: ?CliMock=None) < DeviceAdapter:
+    """Device adapter for the IOS XE CLI over SSH.
+
+    The adapter runs the commands of one device and turns their output into
+    YANG data. The device address and port are those of the SSH server, port
+    22 by default. command_timeout and rpc_timeout are in seconds.
 
     A change of the address, the credentials or the SSH settings starts a
-    new CliSession. When its shell is ready, the driver tells DeviceMgr that
+    new CliSession. When its shell is ready, the adapter tells DeviceMgr that
     the device is connected. When the session ends or the login fails, the
-    driver tells DeviceMgr that the device is not connected and logs in
-    again later. The driver reports its device type, so it can run beside
+    adapter tells DeviceMgr that the device is not connected and logs in
+    again later. The adapter reports its device type, so it can run beside
     the adapter of another device type. In mock mode, the session types into
-    a CliMock: given_mock, or a new one.
+    a CliMock: mock, or a new one.
     """
     _log = logging.Logger(log_handler)
     tcp = tcp_connect_cap(env)
@@ -1834,13 +1840,14 @@ actor IosXeCliDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?E
     var configured = False
     var generation = 0
     var closed = False
-    var mock: ?CliMock = None
+    var cli_mock: ?CliMock = None
     var session: ?CliSession = None
     var ready = False
     poller = polling.Poller()
 
     def get_mock() -> ?CliMock:
-        return mock
+        """Return the CliMock that the adapter runs against in mock mode."""
+        return cli_mock
 
     def _session(command: str, timeout: float, done: action(?str, ?Exception) -> None):
         s = session
@@ -1854,7 +1861,7 @@ actor IosXeCliDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?E
             return
         d = dmc
         if d is not None:
-            session = CliSession(tcp, d, mock, command_timeout,
+            session = CliSession(tcp, d, cli_mock, command_timeout,
                                  lambda: _session_ready(gen),
                                  lambda err: _session_ended(gen, delay, err), log_handler)
 
@@ -1897,12 +1904,12 @@ actor IosXeCliDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?E
             return
         dmc = new_dmc
         if mock_mode(new_dmc, env):
-            if mock is None:
-                mock = given_mock if given_mock is not None else CliMock()
+            if cli_mock is None:
+                cli_mock = mock if mock is not None else CliMock()
                 _restart()
             return
-        if mock is not None:
-            mock = None
+        if cli_mock is not None:
+            cli_mock = None
             configured = False
         selected = gdata.FNode(children=[gdata.FNode(gdata.Id(_RFS_NS, name))
                                        for name in ["address", "credentials", "ssh"]])
@@ -2037,72 +2044,32 @@ actor IosXeCliDriver(dev: swdev.DeviceMgr, log_handler: logging.Handler, env: ?E
         if on_close is not None:
             on_close()
 
-    def __startup__():
-        poller.attach(get)
-
-
-
-class IosXeCliAdapter(DeviceAdapter):
-    """Device adapter for the IOS XE CLI over SSH.
-
-    The device address and port are those of the SSH server, port 22 by
-    default. command_timeout and rpc_timeout are in seconds. In mock mode,
-    the adapter runs against mock, or a new CliMock.
-    """
-    def __init__(self, dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dmc: DeviceMetaConfig,
-                 schema_registry: swdev.SchemaRegistry, log_handler, env: ?Env,
-                 command_timeout: float=COMMAND_TIMEOUT, rpc_timeout: float=RPC_TIMEOUT, mock: ?CliMock=None):
-        self._log_handler = log_handler
-        self._env = env
-        self._modules = modules()
-        self._driver = IosXeCliDriver(dev, log_handler, env, command_timeout, rpc_timeout, mock)
-
-    def set_dmc(self, new_dmc: DeviceMetaConfig):
-        self._driver.set_dmc(new_dmc)
-
-    def supports_mocking(self) -> bool:
+    pure def supports_mocking() -> bool:
         return True
 
-    proc def get_mock(self) -> ?CliMock:
-        """Return the CliMock that the adapter runs against in mock mode."""
-        return self._driver.get_mock()
-
-    def configure(self, done, new_diff, new_conf, running_conf):
+    def configure(done: action(?Exception, ?gdata.Node) -> None, new_diff: gdata.Node, new_conf: gdata.Node, running_conf: ?gdata.Node):
         done(ConfigError("the IOS XE CLI adapter does not configure devices", new_diff, new_conf), None)
 
-    def get_capabilities(self) -> list[str]:
+    def get_capabilities() -> list[str]:
         return []
 
-    def get_modules(self) -> dict[str, ModCap]:
-        return self._modules
+    def get_modules() -> dict[str, ModCap]:
+        return modules()
 
-    def subscription_method(self) -> str:
+    def subscription_method() -> str:
         return SUBSCRIPTION_POLL
 
-    def subscription_status(self) -> SubscriptionStatus:
+    def subscription_status() -> SubscriptionStatus:
         return SubscriptionStatus(SUBSCRIPTION_POLL, emulated=True)
 
-    def fetch_config(self, done: action(?gdata.Node, ?Exception) -> None):
+    def fetch_config(done: action(?gdata.Node, ?Exception) -> None):
         done(gdata.Container({}), None)
 
-    def get_config(self) -> ?gdata.Node:
+    def get_config() -> ?gdata.Node:
         return gdata.Container({})
 
-    def get(self, cb: action(?gdata.Node, ?Exception) -> None, filt: ?gdata.FNode=None):
-        self._driver.get(cb, filt)
-
-    def rpc(self, cb: action(?gdata.Node, ?Exception) -> None, gdata_rpc: gdata.Node):
-        self._driver.rpc(cb, gdata_rpc)
-
-    def rpc_xml(self, cb: action(?xml.Node, ?Exception) -> None, xml_rpc: xml.Node):
+    def rpc_xml(cb: action(?xml.Node, ?Exception) -> None, xml_rpc: xml.Node):
         cb(None, ConfigError("the IOS XE CLI adapter does not support XML RPCs"))
 
-    def declare_subscriptions(self, owner_id: str, cb: action(?gdata.Node, ?Exception) -> None,
-                              want: set[gdata.SubscriptionSpec], synced: ?action(str) -> None=None):
-        self._driver.declare_subscriptions(owner_id, cb, want, synced)
-
-    def remove_subscriptions(self, owner_id: str):
-        self._driver.remove_subscriptions(owner_id)
-
-    def close(self, on_close: ?action() -> None=None):
-        self._driver.close(on_close)
+    def __startup__():
+        poller.attach(get)
