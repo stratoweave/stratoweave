@@ -5,6 +5,7 @@ import stratoweave
 import flotilla.layers.y_0 as rfs
 import flotilla.layers.y_0_oper as rfs_oper
 import flotilla.devices.iosxe_oper as iosxe_oper
+import flotilla.excluded_interfaces as excluded_interfaces
 import flotilla.rfs as health
 import flotilla.sysspec as sysspec
 from flotilla.layers.y_0 import \
@@ -78,22 +79,89 @@ def _test_interface_rules():
             (name="Virtual-Access1", admin_status="if-state-up", oper_status="if-oper-state-ready")]
     up = health.up_up(read)
     testing.assertEqual(["GigabitEthernet0/0/0", "NVI0", "Virtual-Access1"], up)
-    pre = health.interfaces_precheck_rule(up)
+    pre = health.interfaces_precheck_rule(up, [])
     testing.assertEqual(True, pre.ok)
     testing.assertEqual("3 interfaces up/up, 1 of them Virtual-Access", pre.detail)
 
-    same = health.interfaces_postcheck_rule(up, up)
+    same = health.interfaces_postcheck_rule(up, up, [])
     testing.assertEqual(True, same.ok)
     testing.assertEqual("at the baseline: 1/1 up/up, Virtual-Access 1/1", same.detail)
     # NVI0 and a Virtual-Access interface going away alone are no missing
     # interface; fewer Virtual-Access is its own failure.
     baseline = ["GigabitEthernet0/0/0", "GigabitEthernet0/0/1", "NVI0", "NVI1",
                 "Virtual-Access1", "Virtual-Access2"]
-    got = health.interfaces_postcheck_rule(up, baseline)
+    got = health.interfaces_postcheck_rule(up, baseline, [])
     testing.assertEqual(False, got.ok)
     testing.assertEqual("not back to the baseline: missing GigabitEthernet0/0/1 and Virtual-Access up 1/2",
                         got.detail)
-    testing.assertEqual(True, health.interfaces_postcheck_rule(up + ["Virtual-Access9"], ["NVI1", "Virtual-Access1"]).ok)
+    testing.assertEqual(True, health.interfaces_postcheck_rule(up + ["Virtual-Access9"], ["NVI1", "Virtual-Access1"], []).ok)
+
+
+def _test_excluded_interface_expressions():
+    """An expression excludes the interfaces whose whole name it matches."""
+    cases = [
+        (expression="Cellular.*", name="Cellular0/2/0", excluded=True),
+        (expression="Cellular0/2/[01]", name="Cellular0/2/1", excluded=True),
+        (expression="Cellular0/2/[01]", name="Cellular0/2/2", excluded=False),
+        (expression="Cellular", name="Cellular0/2/0", excluded=False),
+        (expression="0/2/0", name="Cellular0/2/0", excluded=False),
+        (expression="Loopback0", name="Loopback0", excluded=True),
+        (expression="Loopback0", name="Loopback10", excluded=False),
+        (expression="Loopback.*|Cellular.*", name="Cellular0/2/0", excluded=True),
+    ]
+    for c in cases:
+        testing.assertEqual(c.excluded, excluded_interfaces.excluded(c.name, [c.expression]),
+                            "{c.expression} on {c.name}")
+    testing.assertEqual(False, excluded_interfaces.excluded("Cellular0/2/0", []))
+
+
+def _test_excluded_interface_check():
+    """check passes valid expressions and names the first one that is not a
+    valid regular expression."""
+    excluded_interfaces.check(["Cellular.*", "GigabitEthernet0/1/[0-3]"])
+    got = ""
+    try:
+        excluded_interfaces.check(["Cellular.*", "Cellular(", "Loopback["])
+    except ValueError as e:
+        got = e.error_message
+    testing.assertEqual("excluded-interface Cellular( is not a valid regular expression: "
+                        + "regex compilation failed at offset 9: missing closing parenthesis", got)
+    # A closing parenthesis cannot end the group that whole() adds.
+    got = ""
+    try:
+        excluded_interfaces.check(["Cellular)|(Loopback"])
+    except ValueError as e:
+        got = e.error_message
+    testing.assertTrue(got.startswith("excluded-interface Cellular)|(Loopback is not a valid regular expression: "), got)
+
+
+def _test_interface_rules_excluded():
+    """The checks report an excluded interface, but its state does not
+    decide the verdict, also when the expression came after the pre-check.
+    Excluded Virtual-Access interfaces are not counted."""
+    read = [(name="GigabitEthernet0/0/0", admin_status="if-state-up", oper_status="if-oper-state-ready"),
+            (name="Cellular0/2/0", admin_status="if-state-up", oper_status="if-oper-state-ready"),
+            (name="Cellular0/2/1", admin_status="if-state-up", oper_status="if-oper-state-ready")]
+    baseline = health.up_up(read)
+    pre = health.interfaces_precheck_rule(baseline, ["Cellular.*"])
+    testing.assertEqual("3 interfaces up/up (excluded: Cellular0/2/0, Cellular0/2/1)", pre.detail)
+
+    back = ["GigabitEthernet0/0/0"]
+    kept = health.interfaces_postcheck_rule(back, baseline, [])
+    testing.assertEqual(False, kept.ok)
+    testing.assertEqual("not back to the baseline: missing Cellular0/2/0, Cellular0/2/1", kept.detail)
+    ignored = health.interfaces_postcheck_rule(back, baseline, ["Cellular.*"])
+    testing.assertEqual(True, ignored.ok)
+    testing.assertEqual("at the baseline: 1/1 up/up (excluded: 0/2 up/up, not back: Cellular0/2/0, Cellular0/2/1)",
+                        ignored.detail)
+    all_back = health.interfaces_postcheck_rule(baseline, baseline, ["Cellular.*"])
+    testing.assertEqual("at the baseline: 1/1 up/up (excluded: 2/2 up/up)", all_back.detail)
+    refused = health.interfaces_postcheck_rule([], baseline, ["Cellular0/2/0"])
+    testing.assertEqual(False, refused.ok)
+    testing.assertEqual("not back to the baseline: missing GigabitEthernet0/0/0, Cellular0/2/1 "
+                        + "(excluded: 0/1 up/up, not back: Cellular0/2/0)", refused.detail)
+
+    testing.assertEqual(True, health.interfaces_postcheck_rule([], ["Virtual-Access1"], ["Virtual-Access.*"]).ok)
 
 
 def _test_read_ospf():

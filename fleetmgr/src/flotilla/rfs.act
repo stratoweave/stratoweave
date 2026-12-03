@@ -3,8 +3,9 @@ the device's software upgrade pre-checks and post-checks.
 
 bgp: BGP session state and prefix counts. interfaces: the interfaces that
 are up with their line protocol up, what `show interfaces | inc up, line
-protocol is up` lists. ospf: the OSPF neighbors and their adjacency state,
-what `show ip ospf neighbor detail` lists.
+protocol is up` lists; the excluded ones are reported but decide nothing.
+ospf: the OSPF neighbors and their adjacency state, what `show ip ospf
+neighbor detail` lists.
 """
 
 import yang.gdata as ygdata
@@ -12,6 +13,7 @@ import yang.gdata as ygdata
 import stratoweave.device as swdev
 import stratoweave.ttt as ttt
 
+import flotilla.excluded_interfaces as excluded_interfaces
 import flotilla.layers.base_0 as base
 import flotilla.layers.y_0 as y_0
 import flotilla.devices.iosxe as iosxe
@@ -125,34 +127,58 @@ def watched(name: str) -> bool:
     return True
 
 
-def interfaces_precheck_rule(up: list[str]) -> Verdict:
-    """Passes on every read: the pre-check only takes the baseline."""
+def interfaces_precheck_rule(up: list[str], excluded: list[str]) -> Verdict:
+    """Passes on every read: the pre-check only takes the baseline. The
+    detail names the interfaces that an expression in excluded matches."""
     counted = len([n for n in up if n.startswith(COUNTED_PREFIX)])
+    detail = "{len(up)} interfaces up/up"
     if counted > 0:
-        return (ok=True, detail="{len(up)} interfaces up/up, {counted} of them {COUNTED_PREFIX}")
-    return (ok=True, detail="{len(up)} interfaces up/up")
+        detail += ", {counted} of them {COUNTED_PREFIX}"
+    left_out = [n for n in up if excluded_interfaces.excluded(n, excluded)]
+    if len(left_out) > 0:
+        detail += " (excluded: " + ", ".join(left_out) + ")"
+    return (ok=True, detail=detail)
 
 
-def interfaces_postcheck_rule(up: list[str], baseline: list[str]) -> Verdict:
+def interfaces_postcheck_rule(up: list[str], baseline: list[str], excluded: list[str]) -> Verdict:
     """Is the device back at the baseline: every interface that was up, line
     protocol up, still is, NVI and Virtual-Access aside, and no fewer
-    Virtual-Access interfaces are."""
+    Virtual-Access interfaces are. An interface that an expression in
+    excluded matches does not decide the verdict, also when the expression
+    came after the pre-check; the detail says which of them are up again."""
     now_up = set(up)
-    before = [n for n in baseline if watched(n)]
+    kept = [n for n in baseline if not excluded_interfaces.excluded(n, excluded)]
+    before = [n for n in kept if watched(n)]
     missing = [n for n in before if n not in now_up]
-    counted_before = len([n for n in baseline if n.startswith(COUNTED_PREFIX)])
-    counted_now = len([n for n in up if n.startswith(COUNTED_PREFIX)])
+    counted_before = len([n for n in kept if n.startswith(COUNTED_PREFIX)])
+    counted_now = len([n for n in up if n.startswith(COUNTED_PREFIX)
+                       and not excluded_interfaces.excluded(n, excluded)])
+    note = excluded_note([n for n in baseline if excluded_interfaces.excluded(n, excluded)], now_up)
     parts: list[str] = []
     if len(missing) > 0:
         parts.append("missing " + ", ".join(missing))
     if counted_now < counted_before:
         parts.append("{COUNTED_PREFIX} up {counted_now}/{counted_before}")
     if len(parts) > 0:
-        return (ok=False, detail="not back to the baseline: " + " and ".join(parts))
+        return (ok=False, detail="not back to the baseline: " + " and ".join(parts) + note)
     got = "{len(before)}/{len(before)} up/up"
     if counted_before > 0:
         got += ", {COUNTED_PREFIX} {counted_now}/{counted_before}"
-    return (ok=True, detail="at the baseline: " + got)
+    return (ok=True, detail="at the baseline: " + got + note)
+
+
+def excluded_note(left_out: list[str], now_up: set[str]) -> str:
+    """The part of a post-check detail about the excluded interfaces of the
+    baseline: how many are up again, and which are not. Empty without
+    any."""
+    if len(left_out) == 0:
+        return ""
+    back = len([n for n in left_out if n in now_up])
+    gone = [n for n in left_out if n not in now_up]
+    note = " (excluded: {back}/{len(left_out)} up/up"
+    if len(gone) > 0:
+        note += ", not back: " + ", ".join(gone)
+    return note + ")"
 
 
 def read_ospf(root: ?iosxe_oper.root) -> list[OspfNeighbor]:
@@ -214,6 +240,8 @@ def ospf_postcheck_rule(ns: list[OspfNeighbor], baseline: list[OspfNeighbor]) ->
 
 class DeviceHealth(base.DeviceHealth):
     def transform(self, i, di, dynstate):
+        # An expression that is not valid fails the edit.
+        excluded_interfaces.check(i.excluded_interface)
         # No device configuration.
         return iosxe.root()
 
@@ -238,6 +266,8 @@ actor DeviceHealthTransform(
     # How long each check waits for a read it can pass on.
     var precheck_wait = 45.0
     var postcheck_wait = 600.0
+    # The interfaces whose state does not decide the interfaces check.
+    var excluded: list[str] = []
 
     # Taken by the pre-checks; the post-checks compare against them.
     var bgp_baseline: ?(established: int, advertised: int) = None
@@ -288,14 +318,14 @@ actor DeviceHealthTransform(
             return
         up = up_up(read_interfaces(root))
         if kind == "precheck":
-            v = interfaces_precheck_rule(up)
+            v = interfaces_precheck_rule(up, excluded)
             if v.ok:
                 interfaces_baseline = up
             decide(INTERFACES, v)
         else:
             b = interfaces_baseline
             if b is not None:
-                decide(INTERFACES, interfaces_postcheck_rule(up, b))
+                decide(INTERFACES, interfaces_postcheck_rule(up, b, excluded))
             else:
                 answer(INTERFACES, False, "no pre-upgrade baseline")
 
@@ -407,6 +437,7 @@ actor DeviceHealthTransform(
         period = float(conf.poll_period)
         precheck_wait = float(conf.precheck_wait)
         postcheck_wait = float(conf.postcheck_wait)
+        excluded = conf.excluded_interface
         if conf.enabled:
             register()
         else:

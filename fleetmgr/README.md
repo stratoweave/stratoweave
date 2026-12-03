@@ -635,7 +635,11 @@ device for a check only while it runs, every `poll-period` seconds, default
   protocol is up` lists. The pre-check passes on the first read and records
   them. The post-check fails while an interface that was up is not, NVI and
   Virtual-Access interfaces aside, or while fewer Virtual-Access interfaces
-  are up.
+  are up. A fleet device's `upgrade-checks/excluded-interface` names
+  interfaces whose state decides nothing: regular expressions that match
+  whole interface names, such as `Cellular.*` for an LTE module without a
+  SIM, which one release shows up and another down. Both checks still
+  report them, in parentheses, but the post-check does not wait for them.
 - `ospf` reads the OSPF neighbors on each interface and their adjacency
   state (`Cisco-IOS-XE-ospf-oper`, `ospf-state`), what `show ip ospf
   neighbor detail` lists. The pre-check passes on the first read and
