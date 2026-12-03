@@ -2085,18 +2085,20 @@ actor _test_campaign_estimate_from_the_software_type(t: testing.AsyncT):
 def _test_device_prepare_estimate():
     """A device's prepare estimate is the part of its upgrade estimate that
     the copy takes in the estimates of its software type. The upgrade
-    estimate does not change. A device whose type has no software type, and
-    a member that is not in the fleet, plan with the IOS XE estimates."""
+    estimate does not change. A device whose type has no software type,
+    also a mocked one, a device of an unknown type, and a member that is
+    not in the fleet have no estimates."""
     linked = y_0.root()
     # (name, type, mocked, upgrade-duration, prepare estimate, upgrade estimate)
-    cases: list[(str, str, bool, ?int, int, int)] = [
+    cases: list[(str, str, bool, ?int, ?int, ?int)] = [
         ("mock-395", "iosxe", True, 395, 130, 395),
         ("mock-8", "iosxe", True, 8, 2, 8),
         ("mock-3", "iosxe", True, 3, 1, 3),
         ("mock-no-duration", "iosxe", True, None, 1, 4),
         ("real", "iosxe", False, None, 130, 395),
-        ("no-software", "scp", False, None, 130, 395),
-        ("unknown-type", "nonesuch", False, None, 130, 395),
+        ("no-software", "scp", False, None, None, None),
+        ("no-software-mock", "scp", True, 8, None, None),
+        ("unknown-type", "nonesuch", False, None, None, None),
     ]
     for c in cases:
         dev = linked.fleet.device.create(
@@ -2110,10 +2112,69 @@ def _test_device_prepare_estimate():
                             c.0 + ": prepare estimate")
         testing.assertEqual(cfs.device_estimate(dev), c.5,
                             c.0 + ": upgrade estimate")
-    testing.assertEqual(cfs.device_prepare_estimate(None), 130,
+    testing.assertEqual(cfs.device_prepare_estimate(None), None,
                         "not in the fleet: prepare estimate")
-    testing.assertEqual(cfs.device_estimate(None), 395,
+    testing.assertEqual(cfs.device_estimate(None), None,
                         "not in the fleet: upgrade estimate")
+
+
+def _test_campaign_members_leave_out_members_without_an_estimate():
+    """A member that is not in the fleet, or whose device type has no
+    software type, has no estimate. It is in unplanned with why the plan
+    holds it, in no schedule, and not in devices or prepare_est. The
+    campaign's estimate is the average of the others, here 395 s and 5 s.
+    A member in the fleet stays in its redundancy groups."""
+    linked = _with_images(y_0.root())
+    linked.schedules.schedule.create("night").window.create(u64(1), at=u64(0), duration=u64(600))
+    campaign = InputCampaign(name="mixed", admin_state="plan")
+    # (name, device type, None when not in the fleet, mocked, and why the
+    # plan holds it, None when it plans it)
+    cases: list[(str, ?str, bool, ?str)] = [
+        ("real", "iosxe", False, None),
+        ("mock", "iosxe", True, None),
+        ("scp", "scp", False, "no-software-type"),
+        ("scp-mock", "scp", True, "no-software-type"),
+        ("unknown", "nonesuch", False, "no-software-type"),
+        ("gone", None, False, "not-in-fleet"),
+    ]
+    for c in cases:
+        campaign.device.create(c.0, image=IMAGE)
+        dtype = c.1
+        if dtype is not None:
+            dev = linked.fleet.device.create(
+                c.0, type=dtype, credentials=InputCredentials(username="admin"))
+            dev.redundancy_group = ["core"]
+            dev.mock.enabled = c.2
+            dev.mock.software.upgrade_duration = u64(5)
+            # Only a member that plans brings its schedule in.
+            if c.3 is not None:
+                dev.schedule = "night"
+    m = cfs.campaign_members(campaign, linked)
+    for c in cases:
+        testing.assertEqual(m.unplanned.get(c.0), c.3, c.0)
+    testing.assertEqual(m.devices, [("mock", 5, "default"), ("real", 395, "default")])
+    testing.assertEqual(sorted(list(m.prepare_est.keys())), ["mock", "real"])
+    testing.assertEqual(m.referenced, [])
+    testing.assertEqual(m.estimate, 200)
+    testing.assertEqual(m.groups.get("core"), ["mock", "real", "scp", "scp-mock", "unknown"])
+
+
+def _test_unplanned_alarms():
+    """The alarm of the members without an estimate names them by why the
+    plan holds them. A freed member counts for none."""
+    # (the members in unplanned, the freed members, and the alarms)
+    cases: list[(dict[str, str], set[str], list[str])] = [
+        ({}, set(), []),
+        ({"gone": "not-in-fleet"}, set(), ["1 device(s) are not in the fleet: gone"]),
+        ({"scp-2": "no-software-type", "gone": "not-in-fleet", "scp-1": "no-software-type"},
+         set(),
+         ["1 device(s) are not in the fleet: gone",
+          "2 device(s) have no software type for their device type: scp-1, scp-2"]),
+        ({"gone": "not-in-fleet", "scp-1": "no-software-type"}, {"gone"},
+         ["1 device(s) have no software type for their device type: scp-1"]),
+    ]
+    for c in cases:
+        testing.assertEqual(cfs.unplanned_alarms(c.0, c.1), c.2, str(c.0))
 
 
 def _test_window_open_since_yesterday_is_an_occurrence():
@@ -4609,6 +4670,48 @@ actor _test_campaign_names_the_group_member_that_has_not_answered(t: testing.Asy
                      "1 device(s) wait behind a redundancy group member that has not answered: cpe-007",
                      "cpe-001 None None", "cpe-002 not-answered None",
                      "cpe-007 group-not-answered cpe-002", "held 2"])
+
+
+actor _test_campaign_holds_members_without_an_estimate(t: testing.AsyncT):
+    """cpe-002 is not in the fleet, and cpe-007 has the device type scp,
+    which has no software type. So the plan puts neither in a window, the
+    campaign holds them for not-in-fleet and no-software-type, and the
+    alarms name them. cpe-001 plans in the nightly window."""
+    var publications = 0
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+        if oper is None:
+            return
+        publications += 1
+        # The first publication comes from on_conf, before the report.
+        if publications == 2:
+            o = oper!
+            planned: list[str] = []
+            for win in o.state.plan.window:
+                for dev in win.device:
+                    planned.append("{win.schedule} {dev.name}")
+            got = list(o.state.plan.alarm) + _held_rows(o, HELD_MEMBERS) + planned
+            want = ["1 device(s) are not in the fleet: cpe-002",
+                    "1 device(s) have no software type for their device type: cpe-007",
+                    "cpe-001 None None", "cpe-002 not-in-fleet None",
+                    "cpe-007 no-software-type None", "held 2", "nightly cpe-001"]
+            if got == want:
+                t.success()
+            else:
+                t.failure(ValueError("after the sync: {got}"))
+
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, on_oper, None)
+
+    def __startup__():
+        conf = _paced_campaign(HELD_MEMBERS)
+        conf.admin_state = "plan"
+        linked = _with_nightly(_flat_inventory(["cpe-001"]))
+        linked.fleet.device.create("cpe-007", type="scp",
+                                   credentials=InputCredentials(username="admin"))
+        ctl.on_conf(conf, linked.to_gdata())
+        ctl.on_rfs((rfs_name=cfs.flotilla_of("cpe-001"), device_name="cpe-001"),
+                   _connected("upgrade-needed", "paced", None), None)
+        ctl.on_subscriptions_synced()
 
 
 proc def _BackUp(t: testing.AsyncT, flotilla: bool, back: ?bool):

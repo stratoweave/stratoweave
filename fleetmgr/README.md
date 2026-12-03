@@ -349,6 +349,13 @@ starts. Each held member's `device-status` says why in `held`, and
 `held-by` names the device or the flotilla that holds it. The state's
 `held` counts them.
 
+The plan estimates a member's upgrade from the software type of its
+device type, such as `iosxe`. A member that is not in the fleet, or whose
+device type has no software type, has no estimate: the plan puts it in no
+window, holds it as `not-in-fleet` or `no-software-type`, and the plan's
+alarm names it. An edit that adds the device to the fleet, or gives it a
+device type with a software type, brings it into the plan.
+
 A member whose prepare fails in its window for a transient reason, such as
 a connection that drops during the copy, does not fail. Its run waits,
 `in-progress` at the stage `prepare`, and its device tries the prepare
