@@ -40,7 +40,7 @@
 - A fleet device's `upgrade-checks/excluded-interface` names interfaces
   that the interfaces check reports but does not wait for: regular
   expressions that match whole interface names, such as `Cellular.*`. An
-  expression that is not valid fails the edit.
+  expression that is not valid fails the edit. [#928]
 - A campaign estimates a member's upgrade from the software type of the
   `os` that its device reports, as its flotilla picks the software adapter.
   A member whose device has not reported an `os` is in no window, held as
