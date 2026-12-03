@@ -3112,6 +3112,96 @@ def _test_closed_window_takes_no_new_devices():
     testing.assertEqual(p.alarms, [])
 
 
+def _replan_campaign(names: list[str], conc: int) -> InputCampaign:
+    """The campaign of the replan tests: the devices names at
+    target-concurrency and max-concurrency conc."""
+    cp = InputCampaign(
+        name="replan",
+        admin_state="run",
+        target_concurrency=u64(conc),
+        max_concurrency=u64(conc),
+    )
+    for name in names:
+        cp.device.create(name, image=IMAGE)
+    return cp
+
+
+def _test_campaign_replan_keeps_released_devices_at_fixed_times():
+    """The run of _test_campaign_replan_keeps_released_devices at fixed
+    times. One device at a time, with a debounce of 1 s: d0 starts at 0
+    and reports done at 0, which counts as an upgrade of 1 s, so the pace
+    is 1 s.
+    d1 starts at 1, when d0's report counts, and is expected to end at 2.
+    d2 starts when d1's report counts, at the pace of 1 s, so it is
+    expected to end a second after its start. Then target-concurrency
+    rises to two. The replan keeps d0 and d1 in their window with their
+    start and their done time, and d2 in flight. The ramp is at one
+    device, so d3 waits for d2's report, which is expected to count one
+    debounce after d2's expected end.
+
+    When d1 reports done at 1, its time is a sample of the pace. At two
+    devices at once the pace is the mean of the last two upgrade times,
+    d0's and d1's 1 s. The stagger holds the next start a quarter of 1 s
+    over two devices: d3 and d4 start when d2's report is expected to
+    count.
+
+    When d1 reports done at 2, its upgrade ends when it was expected to
+    and gives no sample. The last two upgrade times are then d0's 1 s and
+    the 600 s estimate the run started from, so the pace is 300 s. The
+    stagger holds each start a quarter of 300 s over two devices, 37.5 s:
+    d3 starts 37.5 s after d2's start, and d4 37.5 s after d3."""
+    names = ["d0", "d1", "d2", "d3", "d4"]
+    linked = _flat_inventory(names, upgrade_duration=600)
+    # (case, when d1 reports done, when d2 starts, and when the plan after
+    # the replan starts d3 and d4)
+    cases: list[(str, int, int, int, int)] = [
+        ("d1 done in its first second", 1, 2, 4, 4),
+        ("d1 done at its expected end", 2, 3, 40, 78),
+    ]
+    for case in cases:
+        ctl = fctl.Controller()
+        first = _replan_campaign(names, 1)
+        cfs.configure_campaign(ctl, first, linked, 0, _members(first, linked))
+        sim.answer_all(ctl, 0)
+        ctl.start()
+        testing.assertEqual(ctl.decide(0).started, ["d0"], case.0)
+        ctl.report("d0", "succeeded", 0)
+        testing.assertEqual(ctl.decide(1).started, ["d1"], case.0)
+        ctl.report("d1", "succeeded", case.1)
+        t2 = case.2
+        testing.assertEqual(ctl.decide(t2).started, ["d2"], case.0)
+        wider = _replan_campaign(names, 2)
+        cfs.configure_campaign(ctl, wider, linked, t2, _members(wider, linked))
+        layout = ctl.layout(ctl.plan(t2))
+        testing.assertEqual(_plan_lines(ctl, layout),
+                            ["default@0 d0 started 0 finished 0",
+                             "default@0 d1 started 1 finished {case.1}",
+                             "default@0 d2 started {t2}",
+                             "default@0 d3 estimated {case.3}",
+                             "default@0 d4 estimated {case.4}"], case.0)
+
+
+def _plan_lines(ctl: fctl.Controller,
+                layout: list[(str, int, int, list[(str, int, int)])]) -> list[str]:
+    """Each device of the layout as the campaign publishes it in its plan,
+    as "schedule@start name" with when the device started and finished,
+    or when it is estimated to start when it has not started."""
+    lines: list[str] = []
+    for win in layout:
+        for entry in win.3:
+            line = "{win.0}@{win.1} {entry.0}"
+            started = ctl.release_time(entry.0)
+            if started is not None:
+                line += " started {started}"
+                finished = ctl.done_time(entry.0)
+                if finished is not None:
+                    line += " finished {finished}"
+            else:
+                line += " estimated {entry.1}"
+            lines.append(line)
+    return lines
+
+
 proc def _test_campaign_replan_keeps_released_devices(t: testing.AsyncT):
     """Run a campaign one device at a time, let two finish, then raise
     target-concurrency to two. The replan keeps the finished devices in
@@ -3119,11 +3209,13 @@ proc def _test_campaign_replan_keeps_released_devices(t: testing.AsyncT):
     from the device in flight instead of behind the finished ones. The
     ramp is at one device, because the run went one at a time, and it
     grows only when a device is done without a failure: d3 does not
-    start at the replan. d3 starts when d2 is expected to finish, and d4
-    at most a second later: at the default stagger, the two start over
-    one upgrade at the observed pace. The plan expects the pace the run
-    observed: d0 and d1 report done right away, so d2 is expected to
-    finish before its 600 s estimate."""
+    start at the replan. The replan keeps the pace of the run, which d0
+    and d1 brought below the 600 s estimate: they report done right away.
+    So d3 starts after d2 and before d2's estimate has passed, and d4
+    less than 75 s after d3, a quarter of 600 s over two devices. The
+    wall clock decides in which second each report comes. The test
+    _test_campaign_replan_keeps_released_devices_at_fixed_times runs the
+    same campaign at fixed times and checks each start."""
     names = ["d0", "d1", "d2", "d3", "d4"]
     linked = _flat_inventory(names, upgrade_duration=600)
     ns = y0_oper.NS_software
@@ -3143,17 +3235,6 @@ actor TestCampaignReplanKeepsReleasedDevicesActor(t: testing.AsyncT, names, link
     var replanned = False
     var done = _initial_done
 
-    def campaign(conc: int) -> InputCampaign:
-        cp = InputCampaign(
-            name="replan",
-            admin_state="run",
-            target_concurrency=u64(conc),
-            max_concurrency=u64(conc),
-        )
-        for name in names:
-            cp.device.create(name, image=IMAGE)
-        return cp
-
     def report(name: str, status: str) -> None:
         cc = controller
         if cc is not None:
@@ -3169,7 +3250,7 @@ actor TestCampaignReplanKeepsReleasedDevicesActor(t: testing.AsyncT, names, link
             # Arm the check when submitting the new configuration, after
             # the publication belonging to d2's release has completed.
             replanned = True
-            cc.on_conf(campaign(2), linked.to_gdata())
+            cc.on_conf(_replan_campaign(names, 2), linked.to_gdata())
 
     def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
         if oper is not None and not done:
@@ -3224,9 +3305,9 @@ actor TestCampaignReplanKeepsReleasedDevicesActor(t: testing.AsyncT, names, link
         elif estimated.get_def("d3", 0) <= started["d2"] or \
              estimated.get_def("d3", 0) >= started["d2"] + 600 or \
              estimated.get_def("d4", 0) < estimated.get_def("d3", 0) or \
-             estimated.get_def("d4", 0) > estimated.get_def("d3", 0) + 1:
-            t.failure(ValueError("d3 must start when d2 is expected to finish, at the "
-                                 + "observed pace, and d4 at most a second later: "
+             estimated.get_def("d4", 0) >= estimated.get_def("d3", 0) + 75:
+            t.failure(ValueError("d3 must start after d2 and before d2's estimate has "
+                                 + "passed, and d4 less than 75 s after d3: "
                                  + "{estimated} {started}"))
         else:
             t.success()
@@ -3239,14 +3320,15 @@ actor TestCampaignReplanKeepsReleasedDevicesActor(t: testing.AsyncT, names, link
     ctl = cfs.UpgradeCampaignTransform(path, on_output, lambda d: None, on_oper, None)
 
     def __startup__():
+        t.timeout(6.0)
         controller = ctl
         # One device at a time.
-        ctl.on_conf(campaign(1), linked.to_gdata())
+        ctl.on_conf(_replan_campaign(names, 1), linked.to_gdata())
         # Every member has read its release and needs the upgrade.
         for name in names:
             report(name, "upgrade-needed")
         ctl.on_subscriptions_synced()
-        after 5.0: timeout()
+        after now 5.0: timeout()
 
 
 
