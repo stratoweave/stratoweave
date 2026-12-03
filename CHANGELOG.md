@@ -123,6 +123,12 @@
   changes nothing, with "upgrade-campaign NAME keeps the image file of
   DEVICES: it has let each prepare or released it". The images page then
   moves the file back. A new `url-base` is taken at any time.
+- The flotilla's device-health has a `secrets` pre-check. It refuses an
+  upgrade to a release before 17 while the running configuration of the
+  device has a type 9 user or enable secret, which such a release cannot
+  read. It reads the secrets over the `iosxe-cli` adapter, and passes on a
+  device without it. A fleet device's `upgrade-checks/secrets-check` false
+  turns it off.
 
 ### Dependencies
 
