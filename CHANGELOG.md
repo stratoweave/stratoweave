@@ -46,6 +46,12 @@
 - A device's page lists only the campaigns that have not completed, and a
   member's page says a complete campaign is complete, not running. The
   image pills take a freed member's model from the fleet. [#900]
+- A campaign keeps the path of the image file of each member that it has
+  let prepare or released, as it keeps the image and its version. An edit
+  that moves or renames the file of such a member's image fails and
+  changes nothing, with "upgrade-campaign NAME keeps the image file of
+  DEVICES: it has let each prepare or released it". The images page then
+  moves the file back. A new `url-base` is taken at any time.
 
 ### Dependencies
 

@@ -286,14 +286,18 @@ window stays in its promised window in the plan, and the plan's alarm says
 that it will miss it.
 
 A campaign keeps the image of each member that it has let prepare or
-released, and the image's version. An edit that gives such a member
-another image, or that changes or removes the version of its image in the
-image list, fails and changes nothing, with "upgrade-campaign NAME keeps
-the image and the release of DEVICES: it has let each prepare or released
-it". A pause and a restart of fleetmgr keep this. Until then, a member's
-image may change: a waiting member keeps its window, and the campaign
-holds it until it answers the new target. A member removed from the
-campaign and added again is a new member.
+released, the image's version and the path of the image's file. An edit
+that gives such a member another image, or that changes or removes the
+version of its image in the image list, fails and changes nothing, with
+"upgrade-campaign NAME keeps the image and the release of DEVICES: it has
+let each prepare or released it". An edit that moves or renames the file
+of such a member's image, as the image's `file` gives it, fails the same
+way, with "upgrade-campaign NAME keeps the image file of DEVICES: it has
+let each prepare or released it". A pause and a restart of fleetmgr keep
+this. Until then, a member's image may change: a waiting member keeps its
+window, and the campaign holds it until it answers the new target. A new
+`url-base` in the image list is taken at any time. A member removed from
+the campaign and added again is a new member.
 
 Stopping and running a campaign again does not try its failed members
 again, and neither does removing a member and adding it again: its device
