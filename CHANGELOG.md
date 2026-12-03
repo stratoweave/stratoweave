@@ -64,6 +64,11 @@
   again. `ncurl cli` gives the compile error. Before, it said only that it
   had no schema. `SchemaRegistry` reports the error to `on_progress` as the
   `compile-error` stage. [#935]
+- The IOS XE CLI adapter has a `reload` RPC, and reads the types of the
+  user and enable secrets of the running configuration into `secrets`. The
+  error of a failed install command over the CLI has the reason on the
+  line of the member that failed, such as `Install failed during package
+  extraction`, when the output has no `ERROR` line.
 
 ### Fleet Manager
 - The web UI removes devices from a campaign: those selected in the

@@ -158,6 +158,12 @@ REMOVE_ASKED_AGAIN = "[y/n]"
 ## you want to proceed? [y/n]". install rollback is taken to ask the same.
 ABORT_QUESTION = "Do you want to proceed? [y/n]"
 
+## The questions of reload on a C1111: first, when the running configuration
+## has changes that are not saved, "System configuration has been modified.
+## Save? [yes/no]:", then the one that confirms the reload.
+RELOAD_SAVE_QUESTION = "Save? [yes/no]:"
+RELOAD_QUESTION = "Proceed with reload? [confirm]"
+
 ## Seconds without a command after which the shell gets an empty line, so a
 ## dead connection shows and the device does not end the session. IOS XE
 ## ends a session after 10 idle minutes by default.
@@ -750,6 +756,49 @@ def parse_config_change(output: str) -> ?str:
     return None
 
 
+## The lines of the running configuration that hold the secret of a user or
+## of enable.
+SECRET_LINES = "^username .* secret |^enable secret "
+
+
+def parse_secrets(output: str) -> list[(name: str, type: u64)]:
+    """Return whose secret each line has and the type of the secret, from
+    the output of show running-config that SECRET_LINES filters, as
+    'username admin privilege 15 secret 9 $9$...' or 'enable secret 5
+    $1$...'. Other lines are not read.
+
+    Raise CommandError when the device reports an error or a secret has
+    no type. The error does not hold the hash.
+    """
+    lines = [line.strip() for line in output.splitlines()]
+    err = _device_error(lines)
+    if err is not None:
+        raise CommandError(err)
+    result: list[(name: str, type: u64)] = []
+    for line in lines:
+        words = line.split()
+        at = 0
+        while at < len(words) and words[at] != "secret":
+            at += 1
+        name = ""
+        if at == len(words):
+            continue
+        elif words[0] == "username" and at > 1:
+            name = "username " + words[1]
+        elif words[0] == "enable" and at == 1:
+            name = "enable"
+        else:
+            continue
+        rest = words[at + 1:]
+        if len(rest) > 2 and rest[0] == "level":
+            name += " level " + rest[1]
+            rest = rest[2:]
+        if len(rest) < 2 or not _digits(rest[0]):
+            raise CommandError("the secret of " + name + " has no type")
+        result.append((name=name, type=u64(int(rest[0]))))
+    return result
+
+
 ## The lines of show bgp ... neighbors that name each neighbor, its state, its
 ## address families and their current prefixes. The device leaves out all
 ## other lines, also "% BGP not active".
@@ -929,6 +978,16 @@ class StartupChangeRead(Read):
         r.config_change.startup = parse_config_change(output)
 
 
+class SecretsRead(Read):
+    """Read whose secrets the running configuration has, and their types."""
+    def __init__(self):
+        self.command = "show running-config | include " + SECRET_LINES
+
+    def parse(self, r: xecli_data.root, output: str) -> None:
+        for s in parse_secrets(output):
+            r.secrets.secret.create(s.name, type=s.type)
+
+
 class InstallRead(Read):
     """Read the installed packages with show install summary."""
     def __init__(self):
@@ -964,6 +1023,8 @@ def _node_reads(top: gdata.FNode) -> list[Read]:
         return [BootvarRead()]
     if top.name == gdata.Id(xecli_yang.NS, "config-change"):
         return [RunningChangeRead(), StartupChangeRead()]
+    if top.name == gdata.Id(xecli_yang.NS, "secrets"):
+        return [SecretsRead()]
     if top.name == gdata.Id(xecli_yang.BGP_NS, "bgp-state-data"):
         return [BgpRead(c) for c in BGP_COMMANDS]
     return []
@@ -1092,19 +1153,28 @@ def check_install_output(output: str) -> None:
     """Raise CommandError when the output of an install command reports an
     error or a failure.
 
-    A failed install command prints the reason on an ERROR line before its
-    FAILED line. The error has the reason when the output has one.
+    A failed install command prints the reason before its FAILED line: on
+    an ERROR line, or on the line of the member that failed, as '[1] R0
+    FAILED: Install failed during package extraction'. The error has the
+    reason when the output has one: the ERROR line, else what follows
+    FAILED: on the first member line.
     """
     lines = [line.strip() for line in output.splitlines()]
     err = _device_error(lines)
     if err is not None:
         raise CommandError(err)
     reason: ?str = None
+    member: ?str = None
     for line in lines:
         if line.startswith("ERROR:") and reason is None:
             reason = line
+        at = line.find(" FAILED: ")
+        if line.startswith("[") and at > 0 and member is None:
+            member = line[at + len(" FAILED: "):].strip()
         if line.startswith("FAILED:"):
-            raise CommandError(reason if reason is not None else line)
+            if reason is not None:
+                raise CommandError(reason)
+            raise CommandError(member if member is not None else line)
 
 
 def check_config_line(line: str) -> None:
@@ -1329,6 +1399,34 @@ class WriteMemoryCall(Call):
         return gdata.Container({})
 
 
+class ReloadCall(Call):
+    """Run the reload RPC. The device ends the session as it reloads."""
+    def __init__(self):
+        self.command = "reload"
+
+    def reply(self, output: str) -> gdata.Node:
+        """The prompt follows the reload: the device reloads when it
+        confirmed it without an error."""
+        err = _device_error([line.strip() for line in output.splitlines()])
+        if err is not None:
+            raise CommandError(err)
+        if RELOAD_QUESTION not in output:
+            raise CommandError("reload did not ask to confirm the reload")
+        return gdata.Container({})
+
+    def ended(self, output: ?str, err: Exception) -> gdata.Node:
+        """A session that ends after the device asked to confirm is the
+        reload."""
+        if output is not None and RELOAD_QUESTION in output:
+            return gdata.Container({})
+        raise err
+
+    def answers(self) -> list[(question: str, answer: str)]:
+        """reload asks to save the configuration when it has changes that
+        are not saved, then to confirm. The RPC does not save."""
+        return [(question=RELOAD_SAVE_QUESTION, answer="no"), (question=RELOAD_QUESTION, answer="")]
+
+
 def _rpc_of(request: gdata.Node) -> (rpc_id: gdata.Id, body: gdata.Node):
     """Return the RPC of a request and its input."""
     items = list(request.children.items())
@@ -1366,6 +1464,8 @@ def rpc_call(request: gdata.Node) -> Call:
         return InstallCall(xecli_data.stratoweave_iosxe_cli__install__input.from_gdata(body))
     if rpc_id == gdata.Id(xecli_yang.NS, "write-memory"):
         return WriteMemoryCall()
+    if rpc_id == gdata.Id(xecli_yang.NS, "reload"):
+        return ReloadCall()
     if rpc_id == gdata.Id(xecli_yang.NS, "copy"):
         return CopyCall(xecli_data.stratoweave_iosxe_cli__copy__input.from_gdata(body))
     if rpc_id == gdata.Id(xecli_yang.NS, "delete"):
