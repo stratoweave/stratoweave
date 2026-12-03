@@ -401,6 +401,8 @@ export function modeLabel(state: AdminState, runSince: number | null, completed:
 
 /** Why a campaign holds a member, as device-status/held names it. */
 export const HELD_REASONS = [
+  'not-in-fleet',
+  'no-software-type',
   'down',
   'flotilla-down',
   'not-answered',

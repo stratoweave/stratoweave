@@ -24,6 +24,10 @@ export function heldText(row: DeviceStatusRow): string {
     return row.heldBy ? `behind ${row.heldBy} (${holder})` : `behind a group member (${holder})`;
   }
   switch (row.held) {
+    case 'not-in-fleet':
+      return 'not in the fleet';
+    case 'no-software-type':
+      return 'no software type for its device type';
     case 'down':
       return 'device down';
     case 'flotilla-down':
@@ -40,11 +44,30 @@ export function heldText(row: DeviceStatusRow): string {
 
 /** The held reasons as the filters group them: the four that wait behind
  * a group member are one. */
-export type HeldKind = 'down' | 'flotilla-down' | 'not-answered' | 'vetoed' | 'group' | 'failure-budget';
+export type HeldKind =
+  | 'not-in-fleet'
+  | 'no-software-type'
+  | 'down'
+  | 'flotilla-down'
+  | 'not-answered'
+  | 'vetoed'
+  | 'group'
+  | 'failure-budget';
 
-export const HELD_KINDS: HeldKind[] = ['down', 'flotilla-down', 'not-answered', 'vetoed', 'group', 'failure-budget'];
+export const HELD_KINDS: HeldKind[] = [
+  'not-in-fleet',
+  'no-software-type',
+  'down',
+  'flotilla-down',
+  'not-answered',
+  'vetoed',
+  'group',
+  'failure-budget'
+];
 
 export const HELD_KIND_LABEL: Record<HeldKind, string> = {
+  'not-in-fleet': 'not in fleet',
+  'no-software-type': 'no software type',
   down: 'device down',
   'flotilla-down': 'flotilla down',
   'not-answered': 'not answered',
