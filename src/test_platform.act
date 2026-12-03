@@ -193,6 +193,103 @@ actor _test_platform_probe_selection(t: testing.EnvT):
              ["mod-a"], [], None)
 
 
+actor _Picks():
+    """The software types that a DeviceMgr made adapters of, in order."""
+    var picks: list[str] = []
+
+    def add(label: str) -> None:
+        picks.append(label)
+
+    def get() -> list[str]:
+        return picks
+
+
+def _software_type(picks: _Picks, label: str) -> swdev.SoftwareType:
+    """A software type whose adapters tell picks that label was picked."""
+    def make(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig, log_handler: logging.Handler,
+             env: ?Env) -> swdev.SoftwareAdapter:
+        picks.add(label)
+        return swdev.NoSoftwareAdapter()
+    return swdev.SoftwareType(make, 10, 5)
+
+
+actor _SoftwareCase(t: testing.EnvT, label: str, probes: list[swdev.PlatformProbe],
+                    steps: list[list[str]], report: action(str, list[str]) -> None):
+    """Connect one mocked device with the modules of each step in turn, and
+    report the software types that it made adapters of. A mocked device
+    keeps the modules of earlier steps. The fake probes read os-<name>;
+    os-a and os-b have software types a and b, os-c has none."""
+    picks = _Picks()
+    software_types = {"os-a": _software_type(picks, "a"), "os-b": _software_type(picks, "b")}
+
+    def on_reconf(n: str) -> None:
+        pass
+
+    dev_types = {"t": swdev.DeviceType("t", _no_adapter, yschema.DRoot())}
+    dev = swdev.DeviceMgr(dev_types, None, label, t.log_handler, on_reconf,
+                          swdev.SchemaRegistry(), platform_probes=probes,
+                          software_types=software_types)
+
+    def step(i: int) -> None:
+        if i < len(steps):
+            dev.set_dmc(_dmc(label, steps[i]))
+            after now 0.2: step(i + 1)
+        else:
+            report(label, picks.get())
+
+    def __startup__():
+        dev.set_platform_retry(0.01)
+        step(0)
+
+
+actor _test_software_type_from_the_platform(t: testing.EnvT):
+    """Each case connects a mocked device with the modules of each step in
+    turn, and checks the software types that DeviceMgr made adapters of,
+    in order. The os of the platform picks the software type. The same os
+    keeps the adapter, and so does a platform that goes. An os without a
+    software type drops the adapter, so the os before it picks again."""
+    var want: dict[str, list[str]] = {}
+    var got: dict[str, list[str]] = {}
+
+    def report(label: str, picks: list[str]) -> None:
+        got[label] = picks
+        if len(got) < len(want):
+            return
+        bad = ["{l}: want {w}, got {got[l]}" for l, w in want.items() if got[l] != w]
+        if len(bad) > 0:
+            t.failure(ValueError("; ".join(bad)))
+        else:
+            t.success()
+
+    def __startup__():
+        # (label, the probes, the modules of each connect, the software
+        # types picked)
+        cases: list[(str, list[swdev.PlatformProbe], list[list[str]], list[str])] = [
+            ("first-platform-picks",
+             [FakeProbe("a", "mod-a", [ANSWER])],
+             [["mod-a"]], ["a"]),
+            ("no-platform-picks-nothing",
+             [FakeProbe("a", "mod-a", [ANSWER])],
+             [["mod-y"]], []),
+            ("same-os-keeps-it",
+             [FakeProbe("a", "mod-a", [ANSWER])],
+             [["mod-a"], ["mod-y"]], ["a"]),
+            ("platform-gone-keeps-it",
+             [FakeProbe("a", "mod-a", [ANSWER, MISMATCH, ANSWER])],
+             [["mod-a"], ["mod-y"], ["mod-z"]], ["a"]),
+            ("another-os-picks-again",
+             [FakeProbe("b", "mod-b", [ANSWER]), FakeProbe("a", "mod-a", [ANSWER])],
+             [["mod-a"], ["mod-b"]], ["a", "b"]),
+            ("os-without-a-type-drops-it",
+             [FakeProbe("c", "mod-c", [ANSWER, MISMATCH]), FakeProbe("a", "mod-a", [ANSWER])],
+             [["mod-a"], ["mod-c"], ["mod-y"]], ["a", "a"]),
+        ]
+        for c in cases:
+            want[c.0] = c.3
+        for c in cases:
+            _SoftwareCase(t, c.0, c.1, c.2, report)
+
+
 def _test_epoch_seconds():
     cases: list[(text: str, want: ?int)] = [
         (text="2026-11-10T23:41:31+00:00", want=1794354091),

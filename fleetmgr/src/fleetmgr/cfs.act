@@ -315,23 +315,24 @@ actor DeviceTransform(path: ttt.Path,
 MOCK_ESTIMATE = 4
 
 
-def software_type_of(dev: y_0.fleetmgr__fleet__device_entry) -> ?swdev.SoftwareType:
-    """The software type of the device type of dev in flotilla.device_types,
-    or None when that device type has none or is not there."""
-    t = flotilla_types.device_types.get(dev.type)
-    if t is not None:
-        return t.software_type
+def software_type_of(os: ?str) -> ?swdev.SoftwareType:
+    """The software type of the platform os in flotilla.software_types, the
+    one that the flotilla gives a device with that os, or None when os is
+    None or has none."""
+    if os is not None:
+        return flotilla_types.software_types.get(os)
     return None
 
 
-def device_estimate(dev: ?y_0.fleetmgr__fleet__device_entry) -> ?int:
+def device_estimate(dev: ?y_0.fleetmgr__fleet__device_entry, os: ?str) -> ?int:
     """Estimated upgrade duration for one device, in seconds: the configured
     mock duration when the device is mocked, the plan estimate of its
-    software type otherwise. None when the device is not in the fleet or
-    its device type has no software type. Controllers correct this from
-    observation; planning starts here."""
+    software type otherwise. os is the os of the device's platform, which
+    gives the software type. None when the device is not in the fleet or
+    has no software type. Controllers correct this from observation;
+    planning starts here."""
     if dev is not None:
-        sw = software_type_of(dev)
+        sw = software_type_of(os)
         if sw is not None:
             if dev.mock.enabled:
                 dur = dev.mock.software.upgrade_duration
@@ -342,29 +343,30 @@ def device_estimate(dev: ?y_0.fleetmgr__fleet__device_entry) -> ?int:
     return None
 
 
-def device_prepare_estimate(dev: ?y_0.fleetmgr__fleet__device_entry) -> ?int:
+def device_prepare_estimate(dev: ?y_0.fleetmgr__fleet__device_entry, os: ?str) -> ?int:
     """Estimated prepare duration for one device, in seconds: the part of
     its upgrade estimate that the copy of the image takes in the estimates
     of its software type. A real device gets the prepare estimate of its
     software type. A mocked device gets the time its mock takes for the
-    copy. It is at least 1. None when the device has no upgrade estimate."""
+    copy. It is at least 1. None when the device has no upgrade estimate.
+    os is the os of the device's platform."""
     if dev is not None:
-        sw = software_type_of(dev)
-        est = device_estimate(dev)
+        sw = software_type_of(os)
+        est = device_estimate(dev, os)
         if sw is not None and est is not None:
             return fctl.imax(1, est * sw.prepare_estimate // sw.plan_estimate)
     return None
 
 
 def estimated_duration(i: y_0.software__software__upgrade_campaign_entry,
-                       inventory: y_0.root) -> int:
+                       inventory: y_0.root, os_of: dict[str, str]) -> int:
     """The average estimated upgrade duration over the campaign's members
-    that have an estimate, in seconds. The observed duration starts from
-    it."""
+    that have an estimate, in seconds, with the os of each device's
+    platform in os_of. The observed duration starts from it."""
     total = 0
     n = 0
     for member in i.device:
-        est = device_estimate(inventory.fleet.device.get(member.name))
+        est = device_estimate(inventory.fleet.device.get(member.name), os_of.get(member.name))
         if est is not None:
             total += est
             n += 1
@@ -571,9 +573,12 @@ class CampaignMembers(object):
 
 
 def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
-                     inventory: y_0.root) -> CampaignMembers:
+                     inventory: y_0.root, os_of: dict[str, str],
+                     freed: set[str]=set()) -> CampaignMembers:
     """Return the members of campaign i as its controller takes them, from
-    the campaign and the inventory.
+    the campaign, the inventory, os_of, the os of each device's platform,
+    which gives its software type and so its estimates, and freed, the
+    members that the campaign has freed.
 
     A member device goes in the schedule it is bound to, or else in the
     campaign's default schedule. The members' redundancy groups and
@@ -581,10 +586,12 @@ def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
     entry under /redundancy-groups spreads.
 
     A member without an estimate goes in no schedule: in unplanned, as
-    not-in-fleet when it is not in the fleet, and as no-software-type when
-    its device type has no software type. Such a member that is in the
-    fleet stays in its redundancy groups, so that it holds them while it
-    is down."""
+    not-in-fleet when it is not in the fleet, as no-platform when os_of
+    has no os for it, and as no-software-type when its os has no software
+    type. Such a member that is in the fleet stays in its redundancy
+    groups, so that it holds them while it is down. A freed member in the
+    fleet needs no estimate of its own, as it is done: without one, it
+    takes the campaign's."""
     default: ?str = i.default_schedule
 
     members = sorted([member.name for member in i.device])
@@ -602,33 +609,41 @@ def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
                 if g not in groups:
                     groups[g] = []
                 groups[g].append(name)
-            if device_estimate(dev) is not None:
+            os = os_of.get(name)
+            if device_estimate(dev, os) is not None or name in freed:
                 binding: ?str = dev.schedule
                 if binding is None:
                     binding = default
                 schedule_of[name] = binding
                 if binding is not None and binding not in referenced:
                     referenced.append(binding)
+            elif os is None:
+                unplanned[name] = "no-platform"
             else:
                 unplanned[name] = "no-software-type"
         else:
             unplanned[name] = "not-in-fleet"
 
     synthetic = len(referenced) == 0
+    estimate = estimated_duration(i, inventory, os_of)
     devices: list[(str, int, str)] = []
     prepare_est: dict[str, int] = {}
     prepare_size: dict[str, int] = {}
     for name in members:
         dev = inventory.fleet.device.get(name)
-        est = device_estimate(dev)
-        prep = device_prepare_estimate(dev)
-        if est is not None and prep is not None:
+        os = os_of.get(name)
+        est = device_estimate(dev, os)
+        prep = device_prepare_estimate(dev, os)
+        if est is None and dev is not None and name in freed:
+            est = estimate
+        if est is not None:
             sname = "default"
             if not synthetic:
                 b = schedule_of[name]
                 sname = b if b is not None else ""
             devices.append((name, est, sname))
-            prepare_est[name] = prep
+            if prep is not None:
+                prepare_est[name] = prep
             iname = image_of.get(name)
             if iname is not None:
                 image = inventory.images.image.get(iname)
@@ -648,8 +663,7 @@ def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
         else:
             separation[g] = (True, 0)
     return CampaignMembers(devices, referenced, groups, priority, separation, hold_failed,
-                           estimated_duration(i, inventory), prepare_est, prepare_size,
-                           unplanned)
+                           estimate, prepare_est, prepare_size, unplanned)
 
 
 def failure_budget_devices(percent: ?Decimal, members: int) -> int:
@@ -666,12 +680,11 @@ def failure_budget_devices(percent: ?Decimal, members: int) -> int:
 
 def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_campaign_entry,
                        inventory: y_0.root, now: int,
-                       members: ?CampaignMembers=None, run_since: ?int=None) -> None:
+                       members: CampaignMembers, run_since: ?int=None) -> None:
     """Give the campaign's controller the windows, the devices and the
     limits that the campaign and the inventory give at time now. members
-    is campaign_members() of the campaign and the inventory; without it,
-    configure_campaign() takes it again. run_since is the time the
-    campaign first went to run, None before its first run.
+    is campaign_members() of the campaign and the inventory. run_since is
+    the time the campaign first went to run, None before its first run.
 
     A member device goes in the windows of its schedule that open at the
     notice_cut() or later, less those on the days that the schedule or the
@@ -687,7 +700,7 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     that hold on a failure, the size of each member's image, when the
     members may prepare, and the cap of their bandwidth: the campaign's
     prepare-max-bandwidth, or else that of the image list."""
-    m = members if members is not None else campaign_members(i, inventory)
+    m = members
     deadline = 0
     dl = i.deadline
     if dl is not None:
@@ -940,12 +953,14 @@ def devices_text(n: int) -> str:
 
 def unplanned_alarms(unplanned: dict[str, str], freed: set[str]) -> list[str]:
     """The alarms of the members in unplanned (CampaignMembers): those that
-    are not in the fleet, and those that have no software type. The
-    members in freed, which the campaign has freed, count for none."""
+    are not in the fleet, those whose platform is not known, and those that
+    have no software type. The members in freed, which the campaign has
+    freed, count for none."""
     alarms: list[str] = []
     texts: list[(str, str)] = [
         ("not-in-fleet", "are not in the fleet"),
-        ("no-software-type", "have no software type for their device type"),
+        ("no-platform", "have no platform yet"),
+        ("no-software-type", "have no software type for their platform"),
     ]
     for r in texts:
         ns = sorted([name for name, why in unplanned.items() if why == r.0 and name not in freed])
@@ -1492,10 +1507,14 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     as up. The actor also tells the controller which members have a veto
     of another holder than the campaign, which holds their install, as
     their devices report it. The actor publishes why the plan holds each
-    held member. A member that is not in the fleet, or whose device type
-    has no software type, has no estimate: the plan puts it in no window,
-    and the actor holds it for not-in-fleet or no-software-type, with an
-    alarm.
+    held member. A member has an estimate from the software type of the os
+    of its platform, as the flotilla picks it from the os that the device
+    reports. The actor keeps the last os that each device reported, also
+    when the device reports none, such as after its flotilla restarted. A
+    member that is not in the fleet, whose device has not reported an os,
+    or whose os has no software type, has no estimate: the plan puts it in
+    no window, and the actor holds it for not-in-fleet, no-platform or
+    no-software-type, with an alarm.
 
     The actor writes the intent of every member that the campaign has not
     freed directly, in plan and in run, with the campaign's veto. So each
@@ -1619,8 +1638,13 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     var campaign: ?y_0.software__software__upgrade_campaign_entry = None
     var inventory = _empty_inventory()
     # The members of the campaign as the controller takes them, from the
-    # campaign and the inventory of the last on_conf.
+    # campaign and the inventory of the last on_conf and os_of.
     var member_info: ?CampaignMembers = None
+    # The os of each device's platform, the last that the device reported.
+    # A report without one keeps it.
+    var os_of: dict[str, str] = {}
+    # Set when the os of a member changed after member_info was made.
+    var members_stale = False
     var targets: dict[str, str] = {}
     var attempts: dict[str, u64] = {}
     var prepare_attempts: dict[str, u64] = {}
@@ -2028,14 +2052,45 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             else:
                 after now debounce_s: publish_settled(gen)
 
+    def alarms_of(conf: y_0.software__software__upgrade_campaign_entry,
+                  info: CampaignMembers) -> list[str]:
+        """The alarms of the members that have no estimate, and of the
+        images of the members."""
+        freed = freed_members()
+        return unplanned_alarms(info.unplanned, freed) + image_alarms(conf, inventory, freed)
+
+    def take_members(now: int) -> None:
+        """Take the members again at time now when the os of one changed:
+        give the controller the members, and what each reports, again, as
+        an edit does. A run that had finished decides again, as after an
+        edit: it can have members to release, or members to free."""
+        current = campaign
+        if members_stale and current is not None:
+            members_stale = False
+            info = campaign_members(current, inventory, os_of, freed_members())
+            member_info = info
+            member_alarms = alarms_of(current, info)
+            configure_campaign(ctl, current, inventory, now, info, run_since)
+            take_all_live()
+            for name in members:
+                if name in results or name in latest:
+                    report(name, now)
+                ctl.set_vetoed(name, foreign_veto(name))
+            if running and not active:
+                active = True
+                gen = generation
+                after 0.0: decide(gen)
+
     def replan(now: int) -> None:
         """Plan again at time now when the campaign does not run, so the
         plan holds only the members that have not answered yet. A campaign
         that runs plans at each decision, and one whose run has finished
         does not plan again."""
+        take_members(now)
         current = campaign
-        if not running and current is not None:
-            configure_campaign(ctl, current, inventory, now, member_info, run_since)
+        info = member_info
+        if not running and current is not None and info is not None:
+            configure_campaign(ctl, current, inventory, now, info, run_since)
             plan_now(now)
 
     def publish_settled(gen: int) -> None:
@@ -2048,6 +2103,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             return
         debounce_armed = False
         now = time.time().unix_s()
+        take_members(now)
         if running:
             if not ctl.is_finished():
                 active = True
@@ -2113,6 +2169,12 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                         relevant = name in member_names
                         if relevant:
                             ctl.set_vetoed(name, foreign_veto(name))
+                os = state.platform.os
+                if os is not None and os != os_of.get(name):
+                    os_of[name] = os
+                    if name in member_names:
+                        members_stale = True
+                        relevant = True
                 c = state.connected
                 if c is not None:
                     connected[name] = c
@@ -2190,10 +2252,12 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         generation += 1
         next_gen = generation
         t = time.time().unix_s()
+        take_members(t)
         # The schedules give new windows as time passes.
         current = campaign
-        if current is not None:
-            configure_campaign(ctl, current, inventory, t, member_info, run_since)
+        info = member_info
+        if current is not None and info is not None:
+            configure_campaign(ctl, current, inventory, t, info, run_since)
         s = ctl.decide(t)
         shown = ctl
         plan_layout = ctl.layout(s.plan)
@@ -2268,8 +2332,9 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         campaign = conf
         inventory = y_0.root.from_gdata(linked)
         now = time.time().unix_s()
-        info = campaign_members(conf, inventory)
+        info = campaign_members(conf, inventory, os_of, freed_members())
         member_info = info
+        members_stale = False
         # The members that stay and get a new target release, such as a new
         # version of their image. A target that appears or goes counts. A
         # freed member keeps its result.
@@ -2290,7 +2355,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                     touched.add(m.device)
         # The released devices, the ramp and the promises stay: a replan
         # goes on from where the run is.
-        configure_campaign(ctl, conf, inventory, now, member_info, run_since)
+        configure_campaign(ctl, conf, inventory, now, info, run_since)
         # The controller forgets the members that left and the members with
         # a new attempt. Added again, a member waits until it answers, and
         # starts in a window.
@@ -2342,8 +2407,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                                  marked_failed).to_gdata(
             output if isinstance(output, ygdata.Container) else None)
         write_output(output)
-        member_alarms = unplanned_alarms(info.unplanned, freed) \
-                        + image_alarms(conf, inventory, freed)
+        member_alarms = alarms_of(conf, info)
         request()
         plan_now(now)
 

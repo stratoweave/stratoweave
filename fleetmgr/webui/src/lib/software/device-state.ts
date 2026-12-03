@@ -26,8 +26,10 @@ export function heldText(row: DeviceStatusRow): string {
   switch (row.held) {
     case 'not-in-fleet':
       return 'not in the fleet';
+    case 'no-platform':
+      return 'platform not known yet';
     case 'no-software-type':
-      return 'no software type for its device type';
+      return 'no software type for its platform';
     case 'down':
       return 'device down';
     case 'flotilla-down':
@@ -46,6 +48,7 @@ export function heldText(row: DeviceStatusRow): string {
  * a group member are one. */
 export type HeldKind =
   | 'not-in-fleet'
+  | 'no-platform'
   | 'no-software-type'
   | 'down'
   | 'flotilla-down'
@@ -56,6 +59,7 @@ export type HeldKind =
 
 export const HELD_KINDS: HeldKind[] = [
   'not-in-fleet',
+  'no-platform',
   'no-software-type',
   'down',
   'flotilla-down',
@@ -67,6 +71,7 @@ export const HELD_KINDS: HeldKind[] = [
 
 export const HELD_KIND_LABEL: Record<HeldKind, string> = {
   'not-in-fleet': 'not in fleet',
+  'no-platform': 'no platform',
   'no-software-type': 'no software type',
   down: 'device down',
   'flotilla-down': 'flotilla down',

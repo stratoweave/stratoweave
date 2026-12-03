@@ -158,6 +158,74 @@ actor _test_target_release_installs(t: testing.EnvT):
 
 
 
+actor _test_nothing_runs_before_an_adapter(t: testing.EnvT):
+    """Until its DeviceMgr gives it an adapter, the manager answers no
+    attempt. The adapter then reads the device and installs."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var given = False
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        statuses = _pub_statuses(oper)
+        if not given and statuses != []:
+            t.failure(ValueError("answered without an adapter: {statuses}"))
+        elif _pub_status(oper) == "succeeded":
+            testing.assertEqual(adapter.calls(), ["check", "prepare", "install", "commit", "check", "cleanup"])
+            t.success()
+
+    def give() -> None:
+        given = True
+        dev.get_swmgr().set_adapter(adapter)
+
+    def __startup__():
+        dev.set_update_oper(on_state)
+        dev.get_swmgr().set_config("camp-1", NEW, False, {})
+        after now 0.05: give()
+
+
+
+actor _test_an_adapter_given_during_a_run_takes_over_after_it(t: testing.EnvT):
+    """An adapter given while a run prepares waits for the run to end: the
+    run installs with the adapter it started with. The next attempt reads
+    the device with the new one."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    first = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    second = swmock.MockSoftwareAdapter(t.log_handler, NEW)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var swapped = False
+    var again = False
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        statuses = _pub_statuses(oper)
+        if not swapped and _pub_prepare(oper).0 == "running":
+            swapped = True
+            dev.get_swmgr().set_adapter(second)
+            first.end_prepare()
+        elif statuses == [(u64(0), "succeeded")] and not again:
+            again = True
+            testing.assertEqual(first.calls(), ["check", "prepare", "install", "commit", "check", "cleanup"],
+                                "the run ends with the adapter it started with")
+            testing.assertEqual(second.calls(), [], "the new adapter waits for the run")
+            dev.get_swmgr().set_config("camp-1", NEW, False, {}, 1)
+        elif statuses == [(u64(0), "succeeded"), (u64(1), "up-to-date")]:
+            testing.assertEqual(second.calls(), ["check"], "the next attempt reads with the new adapter")
+            t.success()
+
+    def __startup__():
+        first.hold_prepares(True)
+        dev.set_update_oper(on_state)
+        dev.get_swmgr().set_adapter(first)
+        dev.get_swmgr().set_config("camp-1", NEW, False, {})
+
+
+
 actor _test_running_release_moves(t: testing.EnvT):
     """The adapter reports the new release afterwards, as a device would."""
 

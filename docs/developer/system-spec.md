@@ -433,7 +433,8 @@ path stands for the YANG files of both:
 The derived module `<app>.sysspec` imports the module `<app>.device_types`.
 That module is not derived: it is the file `src/<app>/device_types.act`,
 which the developer writes. It registers device types that other packages
-supply, and it chooses the platform probes of the app. A build stops when
+supply, and it chooses the platform probes and the software types of the
+app. A build stops when
 the file is missing. For a new application, write the file with the text
 that `stratoweave.build.device_types_source()` returns, which
 [Device platform](../reference/device-platform.md#choosing-the-probes-for-an-app)

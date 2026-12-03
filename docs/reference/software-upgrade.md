@@ -13,12 +13,20 @@ version parts of their software separately are not supported yet.
 | --- | --- | --- |
 | `SoftwareManager` | `src/device.act` | One per device. Runs the upgrade steps in order and publishes their state. |
 | `SoftwareAdapter` | `src/device.act` | One per platform. Does the device work for each step. |
+| `SoftwareType` | `src/device.act` | The adapter of one OS, and its estimates. |
+| `SysSpec.software_types` | `src/app.act` | The app's software types by platform `os`. `software_types.SOFTWARE_TYPES` unless the app gives its own. |
 | Checks | your application | Decide if an upgrade may start, and if the new release may stay. |
 
-Every `DeviceMgr` owns one `SoftwareManager`. A device type names its adapter
-with `software_type`, a `SoftwareType`. A device type without one gets
-`NoSoftwareAdapter`, so its upgrades fail with "device type has no software
-adapter".
+Every `DeviceMgr` owns one `SoftwareManager`. The `os` of the device's
+[platform](device-platform.md) picks its software type in the app's
+`software_types`, and the manager gets the adapter of that type. The device
+type does not count. Until the platform probe answers, the manager does
+nothing. An `os` without a software type gives `NoSoftwareAdapter`, so its
+upgrades fail with "no software type for the platform".
+
+The adapter changes only when the `os` changes. A read or a run under way
+ends with the adapter that it started with. When the platform goes, as when
+no probe applies after a reconnect, the device keeps its adapter.
 
 ## Configuration
 
@@ -36,11 +44,11 @@ Set under `stratoweave-rfs:device=<name>/software`:
 | `allow-staging` | While a veto holds the install, prepare the target once for each `attempt` and `prepare-attempt`: copy its image to the device ahead of the window. |
 
 The manager acts when `target-release`, `upgrade-campaign`, `attempt`,
-`prepare-attempt`, `allow-staging` or a veto changes, when the device type
-changes, and when the device connects. A new `image-path` or `url-base`
+`prepare-attempt`, `allow-staging` or a veto changes, when the device gets
+its software adapter, and when the device connects. A new `image-path` or `url-base`
 alone does not make it act. A status that ends a read or a run (`up-to-date`, `succeeded`,
 `failed`, `rolled-back` or `not-started`) stands for its attempt. A
-reconnect, another config change, a new device type, or `target-release`
+reconnect, another config change, a new software adapter, or `target-release`
 removed and set again does not run the attempt again. To run a failed
 upgrade again, change `attempt`.
 
@@ -189,7 +197,7 @@ A platform adapter is an actor that inherits `SoftwareAdapter` in `src/device.ac
 | `cleanup(done)` | Remove old images. The manager calls it after the commit, once the device runs the target. |
 | `supports_mocking()` | Whether the adapter works with the device mock. |
 
-A `SoftwareType` gives the adapter to a device type:
+A `SoftwareType` gives the adapter of an OS:
 
 | Field | Is |
 | --- | --- |
@@ -197,8 +205,20 @@ A `SoftwareType` gives the adapter to a device type:
 | `plan_estimate` | Seconds a whole upgrade takes, for planners. |
 | `prepare_estimate` | Seconds the copy of the image takes, for planners. |
 
-Planners read the estimates from the device type, without an adapter. The IOS
-XE adapter's `software_type(adapter_type)` gives its type.
+Planners read the estimates without an adapter. An app gives its software
+types by `os` in `software_types`, in its `device_types.act`, next to its
+platform probes. `software_types.SOFTWARE_TYPES` has the one of IOS XE, which
+the IOS XE adapter's `software_type(adapter_type)` gives. To use another
+adapter or other estimates for an OS, give a software type for that `os`:
+
+```acton title="src/myapp/device_types.act"
+software_types: dict[str, swdev.SoftwareType] = {
+    platform_iosxe.OS: swxe.software_type(my_adapter),
+}
+```
+
+An app whose `device_types.act` was written before `software_types` existed
+must add it: the build does not change the file.
 
 Jobs report through `done`. The error message becomes the run's `reason`, so
 it should name the operation and the device's cause, for example

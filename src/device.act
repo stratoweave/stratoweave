@@ -136,7 +136,7 @@ actor SoftwareAdapter:
 
 
 actor NoSoftwareAdapter() < SoftwareAdapter:
-    """Null object for device types with no software support.
+    """Null object for platforms with no software support.
 
     Every device gets a SoftwareManager, but not every platform can install
     software. A do-nothing adapter rather than an optional one keeps the manager
@@ -144,7 +144,7 @@ actor NoSoftwareAdapter() < SoftwareAdapter:
     the platform cannot do this.
     """
     def _unsupported() -> Exception:
-        return ValueError("device type has no software adapter")
+        return ValueError("no software type for the platform")
 
     def check(done: action(?str, ?Exception) -> None) -> None:
         done(None, _unsupported())
@@ -377,8 +377,8 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
       upgrade campaign, with the status, stage, reason, checks and jobs of
       the attempt's read or run. The first answer for another campaign or
       target starts the list over. A final status stands for its attempt,
-      so a reconnect, a config change or a new device type does not run a
-      failed upgrade again. A new attempt is read again, and a failed
+      so a reconnect, a config change or a new software adapter does not
+      run a failed upgrade again. A new attempt is read again, and a failed
       upgrade runs again. A run under way finishes first. The install
       installs the release the run read the device for.
     * Under a hold, a read that fails says the release is unknown and is
@@ -429,6 +429,10 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
     _log = logging.Logger(log_handler)
 
     var adapter: SoftwareAdapter = NoSoftwareAdapter()
+    # Set by the first set_adapter(): before it, the manager does nothing.
+    var has_adapter: bool = False
+    # An adapter that came while a read or run was under way, for _done().
+    var next_adapter: ?SoftwareAdapter = None
     var target_release: ?str = None
     var upgrade_campaign: ?str = None
     # Any change of attempt makes a new intent, so the device is read again.
@@ -497,9 +501,17 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
     #### configuration ######################################################
 
     def set_adapter(a: SoftwareAdapter) -> None:
-        """Called by DeviceMgr when the device type is known or changes. A
-        final status stands: the new adapter runs nothing for its attempt."""
+        """Called by DeviceMgr when the platform picks the software type of
+        the device, or another one. Until the first call, the manager does
+        nothing. A read or run under way ends with the adapter that it
+        started with. A final status stands: the new adapter runs nothing
+        for its attempt."""
+        if busy:
+            next_adapter = a
+            again = True
+            return
         adapter = a
+        has_adapter = True
         _reconcile()
 
     def set_config(campaign: ?str, target: ?str, staging: bool, veto: dict[str, str],
@@ -719,8 +731,13 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
 
     def _done() -> None:
         """End the read or run under way. If the intent or the connection
-        changed meanwhile, reconcile once."""
+        changed meanwhile, reconcile once. An adapter that came meanwhile
+        takes over."""
         busy = False
+        a = next_adapter
+        if a is not None:
+            adapter = a
+            next_adapter = None
         if again:
             again = False
             _reconcile()
@@ -750,7 +767,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
             else:
                 run_again = True
             return
-        if target_release is None:
+        if target_release is None or not has_adapter:
             return
         found = _configured()
         if found is not None:
@@ -1531,9 +1548,11 @@ actor _GetPlatformRead(dev: DeviceMgr, probe: GetPlatformProbe,
 
 
 
-## SoftwareType is the software adapter of a platform: the factory that
-## makes the adapter for a device, and what its jobs take before anything
-## has been observed. Planners read the estimates without an adapter.
+## SoftwareType is the software adapter of an operating system: the factory
+## that makes the adapter for a device, and what its jobs take before
+## anything has been observed. The app's software types are keyed by the os
+## of the platform, see DeviceMgr. Planners read the estimates without an
+## adapter.
 class SoftwareType(object):
     ## The factory that makes the SoftwareAdapter for a device
     @property
@@ -1567,24 +1586,18 @@ class DeviceType(object):
 
     bundled_schema: DeviceSchema
 
-    ## Software type, i.e. the software adapter for this platform and its
-    ## estimates. Optional: a device type with no software type simply has no
-    ## upgrade capability, and its SoftwareManager stays idle.
-    software_type: ?SoftwareType
-
     ## Platform probes for devices of this type. They run before the app's
     ## probes, so an adapter package can bring the probe for its own devices,
     ## like a CLI adapter that knows which commands name the model.
     platform_probes: list[PlatformProbe]
 
-    pure def __init__(self, name: str, adapter_type, src_dnode, oper_src_dnode: ?yschema.DRoot=None, schema_transforms: list[SchemaTreeTransform]=[], software_type: ?SoftwareType=None, platform_probes: list[PlatformProbe]=[]):
+    pure def __init__(self, name: str, adapter_type, src_dnode, oper_src_dnode: ?yschema.DRoot=None, schema_transforms: list[SchemaTreeTransform]=[], platform_probes: list[PlatformProbe]=[]):
         self.name = name
         self.adapter_type = adapter_type
         self.bundled_schema = DeviceSchema(name, src_dnode, oper_src_dnode, schema_transforms)
-        self.software_type = software_type
         self.platform_probes = platform_probes
 
-actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_handler: logging.Handler, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None):
+actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_handler: logging.Handler, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None, software_types: dict[str, SoftwareType]={}):
     """Device Registry keeps track of all devices and hands out references to
     them based on name.
 
@@ -1593,8 +1606,8 @@ actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_ha
 
     Each device logs to its own handler under log_handler. With device_logs,
     that handler also writes the device's log file. Every device gets
-    platform_probes, the app's list, track_config and images, see
-    DeviceMgr.
+    platform_probes and software_types, the app's lists, track_config and
+    images, see DeviceMgr.
     """
     var devices = {}
 
@@ -1613,7 +1626,7 @@ actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_ha
 
     def get_or_create(name: str) -> DeviceMgr:
         if name not in devices:
-            devices[name] = DeviceMgr(dev_types, env, name, log_handler, reconf_cb, schema_registry, self, device_logs, platform_probes, track_config, images)
+            devices[name] = DeviceMgr(dev_types, env, name, log_handler, reconf_cb, schema_registry, self, device_logs, platform_probes, track_config, images, software_types)
         dev = devices[name]
         return dev
 
@@ -1962,7 +1975,7 @@ class DeviceTreeProvider(ygdata.TreeProvider):
         self.dev.remove_subscriptions(owner_id)
 
 
-actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, log_handler: logging.Handler, on_reconf: action(str) -> None, schema_registry: SchemaRegistry, device_registry: ?DeviceRegistry=None, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None):
+actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, log_handler: logging.Handler, on_reconf: action(str) -> None, schema_registry: SchemaRegistry, device_registry: ?DeviceRegistry=None, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None, software_types: dict[str, SoftwareType]={}):
     """Device Manager manages a device and represents that device, as an
     abstract device, in the system. Platform specific handling is implemented in
     the DeviceAdapter, i.e.  in subclasses of DeviceAdapter, like NetconfAdapter
@@ -2037,6 +2050,15 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     box shows once a read succeeds. When no probe applies, the values are
     removed.
 
+    ## Software type
+    The os of the platform picks the software type of the device in
+    software_types, the app's software types by os, and the SoftwareManager
+    gets the adapter of that software type. It gets a new adapter only when
+    the os changes. An os with no software type gives NoSoftwareAdapter. When
+    the platform goes, the device keeps its software type: that says only
+    that the platform is not known now. Until the first platform, the
+    SoftwareManager has no adapter and does nothing.
+
     ## Running configuration
     The DeviceMgr keeps the device's running configuration only when
     something needs it: from the first configure() call with configuration,
@@ -2107,7 +2129,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
         update_oper()
 
     # Per-device software manager. Statically instantiated: every device has
-    # one, whether or not its device type can actually install software. It
+    # one, whether or not its platform can actually install software. It
     # stays idle until it is given both an adapter and a target release.
     swmgr = SoftwareManager(name, _log_handler, self)
 
@@ -2184,6 +2206,8 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
 
     # The device type's platform probes, run before the app's.
     var type_probes: list[PlatformProbe] = []
+    # The platform os that picked the software type, None before the first.
+    var software_os: ?str = None
     # Bumped on every connect and adapter change, so a probe reply or retry
     # from an earlier connection is dropped.
     var platform_gen: int = 0
@@ -2653,8 +2677,23 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
         except Exception as e:
             on_read(None, e)
 
+    def _pick_software(os: ?str) -> None:
+        """Give the SoftwareManager the adapter of the software type of os,
+        when os is not the os that picked the one it has. None keeps it."""
+        if os is not None:
+            if os != software_os:
+                software_os = os
+                t = software_types.get(os)
+                _log.info("DeviceMgr: software type", {"device": name, "os": os, "known": t is not None})
+                if t is not None:
+                    swmgr.set_adapter(t.adapter_type(self, dmc, _log_handler, env))
+                else:
+                    swmgr.set_adapter(NoSoftwareAdapter())
+
     def _set_platform(p: ?Platform, probe: ?str) -> None:
-        """Publish the platform, on a change only. None clears it."""
+        """Publish the platform, on a change only. None clears it. The os
+        picks the software type."""
+        _pick_software(p.os if p is not None else None)
         st = oper.state.platform
         os: ?str = None
         version: ?str = None
@@ -2817,13 +2856,8 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
                     isinstance(adapter, NoAdapter) or \
                     (mock_mode_changed and not adapter.supports_mocking())
 
-                # Hand the software manager its adapter and config. The
-                # software adapter follows the same lifecycle as the device
-                # adapter: rebuilt when the device type changes.
-                if type_changed:
-                    sw_type = device_type.software_type
-                    if sw_type is not None:
-                        swmgr.set_adapter(sw_type.adapter_type(self, new_dmc, _log_handler, env))
+                # The platform picks the software adapter, see
+                # _pick_software(). The config goes to the manager here.
                 sw = new_dmc.software
                 sw_vetoes = {}
                 for v in sw.veto:
