@@ -152,9 +152,11 @@ lookup instead.
 Every SSH-based adapter -- NETCONF over SSH, the IOS XE CLI adapter and the
 SCP adapter -- reads
 its transport settings from the device's `ssh` container, or from the `ssh`
-container of its `extra-adapter` entry. Leave it out and the SSH library's
-defaults apply; set it to deal with devices that need something narrower or
-older.
+container of its `extra-adapter` entry. Leave it out and StratoWeave offers
+each algorithm that the SSH library supports, except `none`. The library
+defaults come first, so a device that has one of them uses it, and a device
+that has only older algorithms, such as `ssh-rsa`, also connects. Set it to
+narrow or reorder what is offered.
 
 To expose these settings in another model, import `stratoweave-ssh` and use
 its `ssh-client-config` grouping inside an `ssh` container:
@@ -173,16 +175,17 @@ Include `swyang.ssh` in the layer's models when generating the application,
 and copy the settings to `dev.ssh` in its transform.
 
 ```acton title="src/sorespo/cfs.act"
-dev.ssh.cipher = ["aes128-ctr"]
-dev.ssh.key_exchange = ["diffie-hellman-group14-sha256"]
-dev.ssh.host_key_algorithm = ["ssh-rsa"]
-dev.ssh.minimum_rsa_bits = u64(1024)
+dev.ssh.cipher = ["aes256-gcm@openssh.com", "aes256-ctr"]
+dev.ssh.key_exchange = ["curve25519-sha256"]
+dev.ssh.host_key_algorithm = ["ssh-ed25519"]
+dev.ssh.minimum_rsa_bits = u64(2048)
 ```
 
 The algorithm leaf-lists (`cipher`, `mac`, `key-exchange`,
 `host-key-algorithm`, `public-key-algorithm`, `compression-algorithm`) are
-ordered preference lists, most preferred first, and an empty one means "use the
-library default". `host-key-algorithm` is what decides which host key type the
+ordered preference lists, most preferred first. An empty one offers the
+algorithms above, and an empty `compression-algorithm` offers the library
+defaults. `host-key-algorithm` is what decides which host key type the
 device presents. The remaining leaves are `compression-level` (1-9, default 7),
 `rekey-after-bytes`, `rekey-after-seconds` and `minimum-rsa-bits`; absent
 `rekey-after-bytes` uses the negotiated cipher's RFC 4344 volume limit, and
@@ -227,9 +230,8 @@ An extra adapter connects to the address that its `address` leaf names, or to
 the first address. It uses its own `port`, or its default port when `port` is
 not set: the port of the address is for the adapter of the device type. Its
 `credentials` and its `ssh` settings, when set, replace the device's. Two SSH
-servers on one device can need different settings: on a C1111 with IOS XE
-17.9, an RSA key needs `public-key-algorithm ssh-rsa` on the CLI port but not
-on the NETCONF port. `state/adapter` shows whether each adapter is connected.
+servers on one device can need different settings. `state/adapter` shows
+whether each adapter is connected.
 
 The device manager remembers which adapters have had a connection with their
 present address, credentials and SSH settings, and expects those back after
