@@ -1,0 +1,171 @@
+"""Tests of the logins to the web UI: the session cookie, the login page and
+the answers of the HTTP server to requests without a login."""
+
+import std.http
+import net
+import std.xml as xml
+import testing
+
+import yang
+import yang.xml as yxml
+
+import auth as swauth
+import device as swdev
+import http_server as swhttp
+import login as swlogin
+import swyang
+import test_auth
+import ttt
+
+
+def _test_renewed():
+    """A session ends the idle timeout after its last request, and at the
+    latest the maximum lifetime after the login."""
+    s = swlogin.new_session("alice", 100, 3600, 43200, False)
+    testing.assertEqual(s.expires, 3700)
+    testing.assertEqual(swlogin.renewed(s, 1000, 3600, 43200).expires, 4600)
+    testing.assertEqual(swlogin.renewed(s, 42000, 3600, 43200).expires, 43300)
+    testing.assertEqual(swlogin.new_session("alice", 100, 3600, 1800, False).expires, 1900)
+
+
+def _test_cookie():
+    testing.assertEqual(swlogin.cookie({"cookie": "a=1; stratoweave-session=abc=; b=2"}), "abc=")
+    testing.assertEqual(swlogin.cookie({"cookie": "stratoweave-session-x=1"}), None)
+    testing.assertEqual(swlogin.cookie({}), None)
+
+
+def _test_next_path():
+    testing.assertEqual(swlogin.next_path("/devices?q=1"), "/devices?q=1")
+    testing.assertEqual(swlogin.next_path("//evil.example/x"), "/")
+    testing.assertEqual(swlogin.next_path("/\\evil.example"), "/")
+    testing.assertEqual(swlogin.next_path("https://evil.example"), "/")
+    testing.assertEqual(swlogin.next_path("/a\r\nSet-Cookie: x"), "/")
+    testing.assertEqual(swlogin.next_path(""), "/")
+
+
+def _test_form_fields():
+    testing.assertEqual(swlogin.form_fields(b"user=al+ice&password=a%26b%2B&x&="), {"user": "al ice", "password": "a&b+", "x": "", "": ""})
+    try:
+        swlogin.form_fields(b"user=%zz")
+        testing.error("invalid escape accepted")
+    except ValueError:
+        pass
+
+
+def _test_refusal():
+    """A request with the session cookie gets no Basic challenge."""
+    def answer(method: str, headers: dict[str, str]) -> (status: int, headers: dict[str, str]):
+        return swlogin.refusal(std.http.Request(method, "/devices?q=1", b"1.1", headers, b"", "127.0.0.1", 40000))
+    page_load = answer("GET", {"accept": "text/html,*/*;q=0.8"})
+    testing.assertEqual(page_load.status, 303)
+    testing.assertEqual(page_load.headers, {"Location": "/login?next=/devices%3Fq%3D1", "Cache-Control": "no-store"})
+    for headers in [{"accept": "text/html"}, {}]:
+        method = "POST" if "accept" in headers else "GET"
+        r = answer(method, headers)
+        testing.assertEqual(r.status, 401)
+        testing.assertEqual(r.headers, {"WWW-Authenticate": swauth.CHALLENGE})
+    r = answer("GET", {"cookie": "stratoweave-session=x"})
+    testing.assertEqual(r.status, 401)
+    testing.assertEqual(r.headers, {})
+
+
+def _test_page():
+    html = b"<form method=\"post\"><!-- login-refused --></form>"
+    testing.assertEqual(swlogin.page(html, False), html)
+    testing.assertEqual(swlogin.page(html, True), b"<form method=\"post\"><p class=\"login-error\" role=\"alert\">Wrong user name or password.</p></form>")
+
+
+proc def _test_session_login(t: testing.EnvT):
+    """Log in with the form, use the session, log out, and the answers
+    without a login. A session ends when its user is gone."""
+    schema = yang.compile([swyang.stratoweave, swyang.users, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
+    listen_cap = net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap)))
+    _SessionLoginActor(t, schema, test_auth.users_layer(), listen_cap)
+
+
+actor _SessionLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.TCPListenCap):
+    checker = swauth.LocalAuth(layer, t.log_handler)
+    var user_removed = False
+
+    def user_check(user: str, respond: action(bool) -> None):
+        if user_removed:
+            respond(False)
+        else:
+            checker.has_user(user, respond)
+
+    server = swhttp.HttpServer(listen_cap, t.log_handler, schema, schema, layer,
+                               swdev.DeviceRegistry(log_handler=t.log_handler),
+                               checker.check, user_check,
+                               lambda i: schema, lambda i: schema, t.env.random,
+                               static_assets={"/login.html": b"<!DOCTYPE html><form method=\"post\"><!-- login-refused --></form>"},
+                               address="127.0.0.1", port=0)
+    same_origin = {"origin": "http://h", "host": "h"}
+    html = {"accept": "text/html"}
+    # send_cookie sends the kept cookie; keep_cookie keeps the cookie from the response
+    steps: list[(name: str, method: str, path: str, headers: dict[str, str], body: bytes, send_cookie: bool, keep_cookie: bool)] = [
+        (name="login page", method="GET", path="/login?next=/device", headers=html, body=b"", send_cookie=False, keep_cookie=False),
+        (name="wrong password", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abd", send_cookie=False, keep_cookie=False),
+        (name="login", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abc&method=password", send_cookie=False, keep_cookie=True),
+        (name="API with the cookie", method="GET", path="/device", headers={}, body=b"", send_cookie=True, keep_cookie=False),
+        (name="session", method="GET", path="/session", headers={}, body=b"", send_cookie=True, keep_cookie=False),
+        (name="login page, logged in", method="GET", path="/login?next=/device", headers=html, body=b"", send_cookie=True, keep_cookie=False),
+        (name="login, next on another site", method="POST", path="/login?next=//evil.example", headers=same_origin, body=b"user=alice&password=abc", send_cookie=False, keep_cookie=False),
+        (name="login from another site", method="POST", path="/login", headers={"origin": "http://evil.example", "host": "h"}, body=b"user=alice&password=abc", send_cookie=False, keep_cookie=False),
+        (name="logout", method="POST", path="/logout", headers=same_origin, body=b"", send_cookie=True, keep_cookie=False),
+        (name="API, logged out", method="GET", path="/device", headers={}, body=b"", send_cookie=True, keep_cookie=False),
+        (name="page, logged out", method="GET", path="/device?x=1", headers=html, body=b"", send_cookie=True, keep_cookie=False),
+        (name="API, no login", method="GET", path="/device", headers={}, body=b"", send_cookie=False, keep_cookie=False),
+        (name="login over HTTPS", method="POST", path="/login", headers={"origin": "https://h", "host": "h"}, body=b"user=alice&password=abc", send_cookie=False, keep_cookie=False),
+        (name="logout, no login", method="POST", path="/logout", headers=same_origin, body=b"", send_cookie=False, keep_cookie=False),
+        (name="login again", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abc", send_cookie=False, keep_cookie=True),
+        (name="API, user removed", method="GET", path="/device", headers={}, body=b"", send_cookie=True, keep_cookie=False),
+        (name="API, user back", method="GET", path="/device", headers={}, body=b"", send_cookie=True, keep_cookie=False),
+    ]
+    var token = ""
+    var transcript: list[str] = []
+    var step = 0
+
+    def body_text(headers: dict[str, str], body: bytes) -> str:
+        if headers.get_def("Content-Type", "").startswith("text/html"):
+            refused = " with the refusal" if "Wrong user name or password." in body.decode() else ""
+            return "login page" + refused
+        return body.decode()
+
+    def send_next():
+        if step == len(steps):
+            t.success("\n".join(transcript))
+            return
+        s = steps[step]
+        # The user check refuses the user in this step, which ends the session
+        user_removed = s.name == "API, user removed"
+        headers = {k: v for k, v in s.headers.items()}
+        if s.send_cookie:
+            headers["cookie"] = swlogin.COOKIE + "=" + token
+        def answered(status: int, rh: dict[str, str], body: bytes):
+            lines = [s.name + ": " + str(status)]
+            for name in ["Location", "Set-Cookie", "WWW-Authenticate"]:
+                v = rh.get(name)
+                if v is not None:
+                    value = v
+                    if name == "Set-Cookie":
+                        set_token = v.split(";", 1)[0].split("=", 1)[1]
+                        if set_token != "":
+                            value = v.replace(set_token, "<token>")
+                            if s.keep_cookie:
+                                token = set_token
+                    lines.append("  " + name + ": " + value)
+            lines.append("  body: " + body_text(rh, body))
+            transcript.append("\n".join(lines))
+            step += 1
+            send_next()
+        server.serve(std.http.Request(s.method, s.path, b"1.1", headers, s.body, "127.0.0.1", 40000), answered)
+
+    def users_added(r: value):
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        send_next()
+
+    def __startup__():
+        doc = test_auth.users_doc("<user><name>alice</name><password>" + test_auth.Y_ABC + "</password></user>")
+        layer.edit_config(yxml.from_xml(schema, xml.decode(doc), loose=True), users_added)
