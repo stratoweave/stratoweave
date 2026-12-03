@@ -16,7 +16,7 @@ version parts of their software separately are not supported yet.
 | Checks | your application | Decide if an upgrade may start, and if the new release may stay. |
 
 Every `DeviceMgr` owns one `SoftwareManager`. A device type names its adapter
-with `software_adapter_type`. A device type without one gets
+with `software_type`, a `SoftwareType`. A device type without one gets
 `NoSoftwareAdapter`, so its upgrades fail with "device type has no software
 adapter".
 
@@ -187,9 +187,18 @@ A platform adapter is a subclass of `SoftwareAdapter` in `src/device.act`.
 | `commit_window(done)` | Seconds left before the device goes back on its own, or `None`. |
 | `rollback(done, previous)` | Go back to `previous`. Call `done` only once the device runs it. |
 | `cleanup(done)` | Remove old images. The manager calls it after the commit, once the device runs the target. |
-| `plan_estimate()` | Seconds a whole upgrade takes, for planners. Static. |
-| `prepare_estimate()` | Seconds the copy of the image takes, for planners. Static. |
 | `supports_mocking()` | Whether the adapter works with the device mock. |
+
+A `SoftwareType` gives the adapter to a device type:
+
+| Field | Is |
+| --- | --- |
+| `adapter_type` | The factory that makes the adapter for a device. |
+| `plan_estimate` | Seconds a whole upgrade takes, for planners. |
+| `prepare_estimate` | Seconds the copy of the image takes, for planners. |
+
+Planners read the estimates from the device type, without an adapter. The IOS
+XE adapter's `software_type(adapter_type)` gives its type.
 
 Jobs report through `done`. The error message becomes the run's `reason`, so
 it should name the operation and the device's cause, for example
