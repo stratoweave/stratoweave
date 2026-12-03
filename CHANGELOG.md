@@ -3,6 +3,241 @@
 ## Unreleased
 
 ### Core
+- The library's classes give their `__str__` and `__repr__` in an
+  `extension` of `Show`, for Acton's `Show` and `Bool` protocols
+  [acton#3449]. Log lines render strings, numbers, bytes, lists, dicts,
+  exceptions and `logs.LogXml` data values as before. A data value of any
+  other class shows with Acton's default rendering, not its own `__str__`.
+  Pass `str(x)` for such a value. `netconf.LogXml` moved to `logs.LogXml`,
+  and `netconf` keeps it as a subclass. [#899]
+- Fixed an edit reporting success when a transform function rejected its
+  input, if the edit removed a source from a transform in the layer below,
+  or if a later link update in the edit replaced the error. The commit gave
+  the transform the configuration that its transform function rejected. The
+  edit now fails, unless a later link update in the same edit gives the
+  transform function input that it accepts. [#901]
+
+### Northbound APIs
+- The login lines and the `HTTP response` lines of `http.log` have the
+  `address` and `port` of the client. [#903]
+
+### Fleet Manager
+- The web UI's add and import device forms have IOS XE CLI and SCP boxes
+  under Over SSH, on port 22 or the port typed. SCP is on by default and
+  gives a device with an address the `scp` extra adapter, which sends it
+  its images from the image folder. A device's page offers `scp` as an
+  extra adapter, and sets the device's `file-transfer/vrf`. [#900]
+- The web UI's images page sets the image list's `prepare-max-bandwidth`
+  next to the URL base. [#900]
+- The web UI's image forms suggest the models that the devices report,
+  with how many devices report each, and then the models other images
+  list. [#900]
+- The web UI shows an image transfer as a progress bar with its percent,
+  without the bytes. A transfer of unknown size says how much in MB. The
+  campaign's device table fits a 1280 px screen without scrolling. [#900]
+- The demo images have sizes, and the IOS XE mock copies a file of the
+  image's size, so a demo transfer shows its percent. [#900]
+- A campaign member whose attempt failed has Try again on its page, and the
+  campaign page's failed devices have one for all of them. It raises each
+  member's `attempt`, so that the campaign takes it as a new member, also
+  one that a complete campaign freed. [#900]
+- The campaign page says when the campaign was complete, and has no Pause
+  then. An image's page names the campaigns that use the image. [#900]
+- A device's page lists only the campaigns that have not completed, and a
+  member's page says a complete campaign is complete, not running. The
+  image pills take a freed member's model from the fleet. [#900]
+
+### Dependencies
+
+#### Acton
+- Requires Acton newer than 0.32.0, for the `Show` and `Bool` protocols
+  [acton#3449] and the client address and port of `http.Request`
+  [acton#3495].
+
+#### acton-yang
+- Fixed `Statement.pryang()` printing an empty argument without quotes, as
+  in `presence ;`, which is not valid YANG. [acton-yang#574]
+- Fixed a list `key` with more than one space between its names, like
+  `key "tcp-src-port  tcp-dst-port"` in the IOS XE models. The extra space
+  gave an empty key name. [acton-yang#575]
+- Builds with Acton's `Show` and `Bool` protocols [acton#3449].
+  [acton-yang#578] [#899]
+
+#### acton-ssh
+- Builds with Acton's `Show` and `Bool` protocols [acton#3449].
+  [acton-ssh#32] [#899]
+
+#### acton-lmdb
+- Builds with Acton's `Show` and `Bool` protocols [acton#3449].
+  [acton-lmdb#9] [#899]
+
+#### actmf
+- Updated for Acton's `Show` and `Bool` protocols [acton#3449]. [actmf#82]
+  [#899]
+
+#### http-router
+- `access_log_middleware()` logs the `address` and `port` of the client in
+  each `HTTP response` line. [#903]
+
+### Compatibility Notes
+- Requires Acton newer than 0.32.0. [#899]
+
+## [26.11] - 2026-11-30
+
+### Release summary
+
+Hello again, world! This release is tailored for speed. A campaign plan for
+100,000 devices is cut from minutes to seconds. Fleet Manager campaigns also
+plan around maintenance windows, upgrade redundancy groups one member at a time,
+and stop when too many devices fail. The developer experience is improved as
+well - generating sysspec (building layer modules) is no longer a separate step,
+the modules are derived in the main project.
+
+#### Fleet Manager
+
+On the images page, operators upload images by drag and drop and
+organize files in folders. Operators can record vendor checksums so
+devices can verify staged images. [#709] [#778] [#806] [#823]
+
+![The images page browsing a folder of IOS XE images](docs/images/releases/26.11/images-page.png)
+
+On the New campaign page, operators filter the fleet or paste a list of
+device names, then pick an image for each model. Before they create the
+campaign, the page shows how many devices already run the selected
+release and warns if any would be downgraded. [#743] [#816]
+
+![The New campaign page with an image picked for each model and a warning that two devices would be downgraded](docs/images/releases/26.11/campaign-wizard.png)
+
+A campaign's plan shows what its run will do. Before, a plan without alarms
+could raise alarms as soon as the campaign ran. Campaigns limit how many
+devices upgrade at once, stagger starts, and share slots across overlapping
+maintenance windows. Devices already on the target release count as done
+without taking a slot. At 100,000 devices, the first plan takes seconds
+instead of minutes, and a new plan after a device report takes 85 ms
+instead of 521 ms. [#723] [#730] [#748] [#770] [#787] [#830]
+
+![Five minutes of a running campaign: devices upgrade in their maintenance windows while two wait behind a failed redundancy group member](docs/images/releases/26.11/campaign-run.gif)
+
+Devices in a redundancy group upgrade one at a time, with configurable
+spacing, and the web UI has pages to create groups and order their members.
+A campaign holds devices that are down, or that have a veto from another
+holder such as a health check, until they can upgrade. Once its failure
+budget is spent, a campaign can stop starting upgrades while those already
+under way finish. When an operator pauses a campaign, it keeps its
+progress and the windows assigned to waiting devices. [#740] [#789]
+[#791] [#794] [#811] [#855]
+
+![A redundancy group page with members in upgrade order and the group's separation and failure policy](docs/images/releases/26.11/redundancy-group.png)
+
+Campaigns can copy images before the first maintenance window, between
+windows, or during a window. The planner uses image sizes and estimated
+transfer times to spread copies within a configurable bandwidth cap.
+[#784] [#856]
+
+If a connection drops during a transfer, the campaign retries the prepare.
+When a retry can no longer fit in the current maintenance window, the
+campaign defers the device to its next window. [#869] [#870]
+
+The campaign page shows image preparation and retries alongside upgrade
+progress, and why devices are held. For each device in the campaign,
+there is a page that shows its transfer progress, pre- and post-upgrade
+checks, failure reasons, and a live view of its log. [#700] [#803] [#816]
+[#850] [#851] [#853] [#869]
+
+![A running campaign: progress by outcome, devices held behind a failed redundancy group member, and the plan timeline](docs/images/releases/26.11/campaign-page.png)
+
+![A campaign member that failed its interfaces post-check and rolled back, with the rollback in its device log](docs/images/releases/26.11/campaign-member.png)
+
+Besides BGP, the upgrade checks compare interfaces and OSPF neighbors
+before and after an upgrade. [#821]
+
+The IOS XE upgrade adapter chooses NETCONF or the SSH CLI for each step
+based on what the connected adapters support. Older IOS XE devices that
+only offer the CLI can now be upgraded, including from bundle mode to
+install mode. A resumed upgrade can reuse a staged image that passes
+verification and pick up from the steps already completed. [#781] [#799]
+
+With Search (⌘K), operators go to a device, campaign, image, group, or
+schedule. Pages work on narrower screens and show data as it arrives.
+Each page reads only the fields it shows. [#679] [#737] [#754] [#805]
+[#807]
+
+The Config page shows the running configuration and the state published
+by transforms, and operators can download them. It renders large
+configurations in chunks to keep the page responsive. On the Apply config
+page, operators apply JSON or XML configuration. [#736] [#848]
+
+#### Performance improvements
+
+Reads of large lists are faster. In a 10,000-device Fleet Manager
+benchmark, a full datastore read takes 88 ms instead of 103 ms. [#812]
+[#815]
+
+Configuration replacements skip transactions and transform runs for nodes
+reused from the previous output. Tools that only monitor a device can also
+connect without fetching its full running configuration. [#731] [#840]
+
+RESTCONF clients can request specific fields, and JSON and XML responses
+use compact encoding. The HTTP server compresses text responses when
+clients accept gzip or deflate. Compression brought the 100,000-device
+fleet list down from 14 MB to about 1.3 MB. [#684] [#805] [#832]
+
+Large YANG module sets compile faster, as modules are parsed concurrently.
+[acton-yang#550] [acton-yang#567]
+
+Improvements to Acton's garbage collector and runtime system significantly
+improve the Fleet Manager performance. [#764]
+
+Due to improvements to internal data structures memory consumption for
+processing device data is reduced. This in turn results in fewer GC pauses and
+improves the overall performance for Fleet Manager operations. [#790]
+[acton-yang#557] [acton-yang#558]
+
+#### Device and API tooling
+
+`ncurl cli` opens an interactive shell for a device, with command
+completion and help built from its YANG schema. Operators can inspect
+running configuration, edit a candidate configuration, invoke RPCs and
+actions, or watch YANG-push data update in panes above the prompt.
+[#843] [#862] [#866] [#871]
+
+![ncurl cli against an IOS XE device: show configuration, ? help, configure with Tab completion, show | compare, and a pane that streams the statistics of GigabitEthernet1](docs/images/releases/26.11/ncurl-cli.gif)
+
+StratoWeave can generate SNMP adapters from MIBs and use multiple adapters
+on a device, such as NETCONF alongside an SSH CLI adapter. [#701] [#756]
+
+Platform probes for IOS XE, IOS XR, Junos, SR Linux, SR OS and ArcOS read
+each device's OS family, release, model, serial number and last boot, and
+the device publishes them under `state/platform`. The New campaign page
+groups devices by this model, and operators pick an image for each.
+[#712] [#717] [#743] [#841] [#865]
+
+Northbound NETCONF clients can discover YANG modules through the YANG
+library and retrieve their schemas with `<get-schema>`. An `<edit-config>`
+completes once the datastore commit is persisted, without waiting for the
+devices to apply their configuration. An offline device no longer holds up
+the edit, or in Fleet Manager, later edits to its flotilla. When a device
+rejects its configuration, the edit no longer returns an `rpc-error`; the
+Compatibility Notes say where to look instead. [#716] [#792] [#820]
+
+#### Before you upgrade
+
+Read the Compatibility Notes below.
+
+- NETCONF and RESTCONF require authentication. Provide the first user in a
+  startup configuration file or with `auth.bootstrap_user` and
+  `auth.bootstrap_password`.
+- An application no longer needs a separate `spec` project to generate the
+  modules of its system specification. A `derived_modules` entry in its
+  `Build.act` lists the input (YANG) files and the function used to derive
+  the adata modules. Previously these were committed to `src/layers` for the
+  TTT layers and `src/devices` for the device models.
+- Fleet Manager does not start when two campaigns name the same device.
+- Campaigns take an `image` for each device, and `target-concurrency` and
+  `max-concurrency` instead of rates.
+- StratoWeave requires Acton 0.32.0.
+
+### Core
 - Transform actors can write their output to the layer below at any time
   with `write_output`, each write in its own transaction. Enable it with
   `sw:direct-output` under `sw:transform`. The transform function then gets
@@ -100,19 +335,6 @@
   the database. Under a list element, the next start failed with "Persisted
   data for unknown list element". Elsewhere, the transform function got the
   old dynstate when configuration came back at the same path. [#898]
-- The library's classes give their `__str__` and `__repr__` in an
-  `extension` of `Show`, for Acton's `Show` and `Bool` protocols
-  [acton#3449]. Log lines render strings, numbers, bytes, lists, dicts,
-  exceptions and `logs.LogXml` data values as before. A data value of any
-  other class shows with Acton's default rendering, not its own `__str__`.
-  Pass `str(x)` for such a value. `netconf.LogXml` moved to `logs.LogXml`,
-  and `netconf` keeps it as a subclass. [#899]
-- Fixed an edit reporting success when a transform function rejected its
-  input, if the edit removed a source from a transform in the layer below,
-  or if a later link update in the edit replaced the error. The commit gave
-  the transform the configuration that its transform function rejected. The
-  edit now fails, unless a later link update in the same edit gives the
-  transform function input that it accepts. [#901]
 
 ### Northbound APIs
 - Fixed NETCONF `<get-config>` returning the operational state published by
@@ -191,8 +413,6 @@
   [#882]
 - `POST /device/<name>/resync` replaces the GET, so no GET request changes
   state. [#882]
-- The login lines and the `HTTP response` lines of `http.log` have the
-  `address` and `port` of the client. [#903]
 
 ### Devices & Adapters
 - SNMP device adapters are generated from MIBs. `stratoweave.build`
@@ -1094,21 +1314,6 @@
   CLI over SSH box that gives the device the `iosxe-cli` extra adapter, on
   port 22 or the port typed. A device with an address needs a password or a
   key. Import gives the CLI only to the devices with an address. [#823]
-- The web UI's add and import device forms have IOS XE CLI and SCP boxes
-  under Over SSH, on port 22 or the port typed. SCP is on by default and
-  gives a device with an address the `scp` extra adapter, which sends it
-  its images from the image folder. A device's page offers `scp` as an
-  extra adapter, and sets the device's `file-transfer/vrf`. [#900]
-- The web UI's images page sets the image list's `prepare-max-bandwidth`
-  next to the URL base. [#900]
-- The web UI's image forms suggest the models that the devices report,
-  with how many devices report each, and then the models other images
-  list. [#900]
-- The web UI shows an image transfer as a progress bar with its percent,
-  without the bytes. A transfer of unknown size says how much in MB. The
-  campaign's device table fits a 1280 px screen without scrolling. [#900]
-- The demo images have sizes, and the IOS XE mock copies a file of the
-  image's size, so a demo transfer shows its percent. [#900]
 - The web UI works on narrow screens and has better contrast and
   accessibility. The campaign page leads with live progress and failures.
   [#679]
@@ -1158,15 +1363,6 @@
   campaign. The campaigns list shows when a campaign was complete, and a
   device's page shows, for a campaign that freed it, when the device was
   done and when it was freed, in place of its planned start. [#878]
-- A campaign member whose attempt failed has Try again on its page, and the
-  campaign page's failed devices have one for all of them. It raises each
-  member's `attempt`, so that the campaign takes it as a new member, also
-  one that a complete campaign freed. [#900]
-- The campaign page says when the campaign was complete, and has no Pause
-  then. An image's page names the campaigns that use the image. [#900]
-- A device's page lists only the campaigns that have not completed, and a
-  member's page says a complete campaign is complete, not running. The
-  image pills take a freed member's model from the fleet. [#900]
 - The devices and device pages show whether each device can be reached.
   [#816]
 - The redundancy group pages set a group's `failure-policy` next to its
@@ -1295,17 +1491,15 @@
 ### Dependencies
 
 #### Acton
-- Requires Acton newer than 0.31.0, for explicit parameter defaults
-  [acton#3211], the `Env` services [acton#2768], the write barriers of the
-  generational garbage collector [acton#3390], HTTP server bodies as bytes
-  [acton#3403], compressed HTTP responses [acton#3404], the raw terminal
-  mode of stdin [acton#3419], the `on_listen` callback of HTTP listeners
-  [acton#3418], declarative actor construction with automatic startup
-  [acton#3442], the effect hierarchy with `pure` below `action`
-  [acton#3471], `embed` [acton#3463], derived modules [acton#3467]
-  [acton#3468], `terminate_on_exit` of `env.process` [acton#3450], the
-  `Show` and `Bool` protocols [acton#3449] and the client address and port
-  of `http.Request` [acton#3495].
+- Requires Acton 0.32.0, for explicit parameter defaults [acton#3211], the
+  `Env` services [acton#2768], the write barriers of the generational
+  garbage collector [acton#3390], HTTP server bodies as bytes [acton#3403],
+  compressed HTTP responses [acton#3404], the raw terminal mode of stdin
+  [acton#3419], the `on_listen` callback of HTTP listeners [acton#3418],
+  declarative actor construction with automatic startup [acton#3442], the
+  effect hierarchy with `pure` below `action` [acton#3471], `embed`
+  [acton#3463], derived modules [acton#3467] [acton#3468] and
+  `terminate_on_exit` of `env.process` [acton#3450].
 
 #### acton-yang
 - gdata is encoded as compact XML and JSON by default, as in the Acton
@@ -1402,15 +1596,9 @@
   Parsing the 1115 modules of Cisco XRd 25.3.1 takes 26% less time and
   allocates 76% less. Their full compile is only about 4% faster, because
   many modules are parsed concurrently. [acton-yang#567] [#847] [#860]
-- Fixed `Statement.pryang()` printing an empty argument without quotes, as
-  in `presence ;`, which is not valid YANG. [acton-yang#574]
-- Fixed a list `key` with more than one space between its names, like
-  `key "tcp-src-port  tcp-dst-port"` in the IOS XE models. The extra space
-  gave an empty key name. [acton-yang#575]
-- Builds with Acton's new effect hierarchy [acton#3471] and its `Show` and
-  `Bool` protocols [acton#3449]. `yang.adata.ToGdataPrevWrapper` is an
-  actor, so the `update` callback that it gives a transform actor is an
-  action. [acton-yang#571] [acton-yang#578] [#875] [#899]
+- Builds with Acton's new effect hierarchy [acton#3471].
+  `yang.adata.ToGdataPrevWrapper` is an actor, so the `update` callback that
+  it gives a transform actor is an action. [acton-yang#571] [#875]
 
 #### acton-ssh
 - Fixed SSH events being delivered out of the order libssh raises them.
@@ -1453,10 +1641,9 @@
 - A failed connect or a dropped connection reports the socket's error, such
   as "connection refused" or "no route to host", instead of "bad file
   descriptor". [acton-ssh#22] [#818]
-- Builds with Acton's declarative actor construction and automatic startup,
-  its new effect hierarchy [acton#3471] and its `Show` and `Bool` protocols
-  [acton#3449]. [acton-ssh#26] [acton-ssh#27] [acton-ssh#32] [#847] [#875]
-  [#899]
+- Builds with Acton's declarative actor construction and automatic startup
+  and its new effect hierarchy [acton#3471]. [acton-ssh#26] [acton-ssh#27]
+  [#847] [#875]
 - `ssh.AuthRequest` has the client's `remote_address` and `remote_port`, and
   the `auth_check` of `SshPipeListener` gets them before its `respond`
   callback. NETCONF logs the client address of each login. [acton-ssh#31]
@@ -1464,25 +1651,21 @@
 - Copies the strings and buffers of libssh messages before its callbacks get
   them, as Acton's C string and bytes constructors borrow the buffer instead
   of copying it [acton#3448]. [#849]
-- Builds with an Acton that exposes the `Actor` type [acton#3484].
-  [acton-ssh#29] [#885]
 
 #### acton-lmdb
 - Builds with Zig 0.17. [acton-lmdb#6] [#670]
-- Builds with Acton's declarative actor construction and automatic startup,
-  its new effect hierarchy [acton#3471] and its `Show` and `Bool` protocols
-  [acton#3449]. [acton-lmdb#7] [acton-lmdb#9] [#847] [#875] [#899]
+- Builds with Acton's declarative actor construction and automatic startup
+  and its new effect hierarchy [acton#3471]. [acton-lmdb#7] [#847] [#875]
 - Copies the values of lookups and cursors before the transaction or cursor
   moves on, as Acton's C bytes constructors borrow the buffer instead of
   copying it [acton#3448]. [#849]
 
 #### actmf
 - Updated for explicit defaults, for Acton library modules imported from
-  `std`, for Acton's new effect hierarchy [acton#3471] and its `Show` and
-  `Bool` protocols [acton#3449], and for the changes to the
-  `yang.data.YangData` protocol and `yang.schema.DNode.gname` in acton-yang.
-  [actmf#76] [actmf#77] [actmf#78] [actmf#79] [actmf#80] [actmf#81]
-  [actmf#82] [#741] [#762] [#790] [#833] [#875] [#899]
+  `std`, for Acton's new effect hierarchy [acton#3471], and for the changes
+  to the `yang.data.YangData` protocol and `yang.schema.DNode.gname` in
+  acton-yang. [actmf#76] [actmf#77] [actmf#78] [actmf#79] [actmf#80]
+  [actmf#81] [#741] [#762] [#790] [#833] [#875]
 
 #### actsnmp
 - New dependency: an SNMP implementation in Acton, with SNMPv1, v2c and v3
@@ -1498,8 +1681,6 @@
   `bytes` instead of `str`, as `http.Server` in Acton does. [acton#3403]
 - `Router.use()` takes a middleware as a pure function of the next handler
   instead of a `proc`. [#875]
-- `access_log_middleware()` logs the `address` and `port` of the client in
-  each `HTTP response` line. [#903]
 
 #### pipe
 - `create_actor_pipe_pair()` creates the two ends of an actor pipe in an
@@ -1557,9 +1738,9 @@
   shows as a changed drawing. [#826]
 
 ### Compatibility Notes
-- Requires Acton newer than 0.31.0. The first build of a project that
-  depends on the library makes the derived modules of the library. [#704]
-  [#714] [#764] [#889] [#899]
+- Requires Acton 0.32.0. The first build of a project that depends on the
+  library makes the derived modules of the library. [#704] [#714] [#764]
+  [#889]
 - `stratoweave.build` has no `SysSpec.gen_app`, `CompiledSysSpec.gen_app`,
   `Layer.from_dir`, `DeviceType.from_dir` and
   `apply_schema_transforms_to_dir`. An application that made the modules of
@@ -1669,6 +1850,7 @@ together quickly, and we think it’s ready for people to pick up and try. This
 release is an invitation to explore, experiment, and help shape what comes
 next. Give it a spin. We’d love to hear what you think.
 
+[26.11]: https://github.com/stratoweave/stratoweave/releases/tag/v26.11
 [26.10]: https://github.com/stratoweave/stratoweave/releases/tag/v26.10
 [#667]: https://github.com/stratoweave/stratoweave/pull/667
 [#669]: https://github.com/stratoweave/stratoweave/pull/669
@@ -1829,7 +2011,6 @@ next. Give it a spin. We’d love to hear what you think.
 [#882]: https://github.com/stratoweave/stratoweave/pull/882
 [#883]: https://github.com/stratoweave/stratoweave/pull/883
 [#884]: https://github.com/stratoweave/stratoweave/pull/884
-[#885]: https://github.com/stratoweave/stratoweave/pull/885
 [#887]: https://github.com/stratoweave/stratoweave/pull/887
 [#888]: https://github.com/stratoweave/stratoweave/pull/888
 [#889]: https://github.com/stratoweave/stratoweave/pull/889
@@ -1868,7 +2049,6 @@ next. Give it a spin. We’d love to hear what you think.
 [acton#3467]: https://github.com/actonlang/acton/pull/3467
 [acton#3468]: https://github.com/actonlang/acton/pull/3468
 [acton#3471]: https://github.com/actonlang/acton/pull/3471
-[acton#3484]: https://github.com/actonlang/acton/pull/3484
 [acton#3495]: https://github.com/actonlang/acton/pull/3495
 [acton-lmdb#6]: https://github.com/stratoweave/acton-lmdb/pull/6
 [acton-lmdb#7]: https://github.com/stratoweave/acton-lmdb/pull/7
@@ -1885,7 +2065,6 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-ssh#25]: https://github.com/actonlang/acton-ssh/pull/25
 [acton-ssh#26]: https://github.com/actonlang/acton-ssh/pull/26
 [acton-ssh#27]: https://github.com/actonlang/acton-ssh/pull/27
-[acton-ssh#29]: https://github.com/actonlang/acton-ssh/pull/29
 [acton-ssh#30]: https://github.com/actonlang/acton-ssh/pull/30
 [acton-ssh#31]: https://github.com/actonlang/acton-ssh/pull/31
 [acton-ssh#32]: https://github.com/actonlang/acton-ssh/pull/32
