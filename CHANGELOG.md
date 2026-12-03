@@ -270,9 +270,12 @@ Read the Compatibility Notes below.
   `declare_subscriptions()` of `DeviceMgr`, `ttt.Layer` and
   `adapters.adapter.DeviceAdapter` takes the data callback, and the layer's
   `delta`, as an action instead of a proc. [#763]
-- A software adapter has a static `prepare_estimate()`: the seconds the copy
-  of the image takes, for planners. The IOS XE adapter gives 130. The unused
-  `estimate(staged)` is removed. [#784]
+- A device type names its software adapter with `software_type`, a
+  `SoftwareType`, instead of `software_adapter_type`. It holds the adapter's
+  factory and the estimates that planners read without an adapter:
+  `plan_estimate`, the seconds a whole upgrade takes, and `prepare_estimate`,
+  the seconds the copy of the image takes. The IOS XE type gives 395 and 130.
+  The unused `estimate(staged)` is removed. [#784]
 - Reads of a transform's data no longer copy each list entry to add its keys
   when the entry already has them. In Fleet Manager with 10,000 devices, a
   read of the fleet configuration takes 37 ms instead of 45 ms. [#815]
