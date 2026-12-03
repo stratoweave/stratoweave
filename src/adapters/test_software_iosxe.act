@@ -1587,12 +1587,13 @@ actor _UpgradeRun(t: testing.EnvT, name: str, upgrade_duration: float,
                   settled: action(swxemock.IosXeSoftwareMock, swdev.DeviceMgr,
                                   str) -> None,
                   timeout: float=2.5, bundle: bool=False, xcopy_records: bool=True,
-                  xcopy_status: bool=True, vrf: ?str=None, copy_empty: bool=False):
+                  xcopy_status: bool=True, vrf: ?str=None, copy_empty: bool=False,
+                  extract_fails: bool=False):
     """Drive one mock device from software intent to a settled status, then
     call `settled` with the mock, the device and the status. The timeout
-    failure dumps what the device saw. xcopy_records, xcopy_status and
-    copy_empty are the mock's. vrf is the file-transfer VRF of the
-    device."""
+    failure dumps what the device saw. xcopy_records, xcopy_status,
+    copy_empty and extract_fails are the mock's. vrf is the file-transfer
+    VRF of the device."""
     var dev_ref: ?swdev.DeviceMgr = None
     var mock: ?swxemock.IosXeSoftwareMock = None
     var finished = False
@@ -1627,7 +1628,7 @@ actor _UpgradeRun(t: testing.EnvT, name: str, upgrade_duration: float,
                                                upgrade_duration=upgrade_duration,
                                                failure=failure, running=running, bundle=bundle,
                                                xcopy_records=xcopy_records, xcopy_status=xcopy_status,
-                                               copy_empty=copy_empty)
+                                               copy_empty=copy_empty, extract_fails=extract_fails)
                 mock = m
                 m.attach()
                 dmc = DeviceMetaConfig(name, Credentials("admin", "admin"),
@@ -2192,7 +2193,7 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
                   sized: bool=False, xcopy_records: bool=True, xcopy_status: bool=True,
                   xcopy_events: bool=True, xcopy_status_refused: bool=False,
                   scp_recorder: ?_ScpRecorder=None, url_base: bool=True, image_path: bool=True,
-                  vrf: ?str=None):
+                  vrf: ?str=None, extract_fails: bool=False, postcheck_refuses: bool=False):
     """Drive one mock device with a sha512 image checksum from software intent
     to a settled status. The CliMock answers dir bootflash: with dir_output,
     and with a listing that has the image once the device took an xcopy or
@@ -2207,17 +2208,23 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
     intent has the image size of the mock. With scp_recorder, the device
     has an SCP adapter that gives its puts to it. Without url_base, the
     intent has no url-base, and without image_path no image-path. vrf is
-    the file-transfer VRF of the device. The
-    progress that the prepare job showed is in progress_seen."""
+    the file-transfer VRF of the device. With extract_fails, the mock cannot
+    extract the image, and a reload over the CLI boots the image. With
+    postcheck_refuses, a post-check refuses. The progress that the prepare
+    job showed is in progress_seen."""
     var dev_ref: ?swdev.DeviceMgr = None
     var mock: ?swxemock.IosXeSoftwareMock = None
     var cli: ?xecli.CliMock = None
     var finished = False
     var progress_seen: list[u64] = []
     var cli_copied = False
+    var reloaded = False
 
     def on_reconf(n: str) -> None:
         pass
+
+    def refuse(done: action(bool, str) -> None) -> None:
+        done(False, "the device is not healthy")
 
     def poll() -> None:
         m = mock
@@ -2237,6 +2244,9 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
             # A copy over the CLI writes the file that NETCONF installs.
             cli_copied = True
             m!.place(IMAGE_FILE, swxemock.IMAGE_SIZE)
+        if not reloaded and "reload" in c!.get_commands():
+            reloaded = True
+            m!.boot_image(IMAGE_FILE)
         seen = d!.get_swmgr().get_job_progress("prepare")
         if seen is not None and (len(progress_seen) == 0 or progress_seen[-1] != seen!):
             progress_seen.append(seen!)
@@ -2277,7 +2287,7 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
                                        failure=swxemock.FAILURE_NONE, running=running,
                                        prestaged=prestaged, preadded=preadded, committed_release=committed,
                                        xcopy_records=xcopy_records, xcopy_status=xcopy_status,
-                                       xcopy_status_refused=xcopy_status_refused)
+                                       xcopy_status_refused=xcopy_status_refused, extract_fails=extract_fails)
         mock = m
         cli = c
         if scp_recorder is not None:
@@ -2291,6 +2301,8 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         c.set_question(COPY_COMMAND, COPY_QUESTION, "", COPY_DONE)
         c.set_delay(COPY_COMMAND, 0.1)
         c.set_reply_on(COPY_COMMAND, "dir bootflash:", DIR_STAGED)
+        c.set_reply("write memory", clitest.WRITE_MEMORY)
+        c.set_question("reload", xecli.RELOAD_QUESTION, "", "")
         c.set_delay(VERIFY_COMMAND, verify_delay)
         if restamped:
             c.set_reply_on(VERIFY_COMMAND, "dir bootflash:", DIR_STAGED_LATER)
@@ -2306,6 +2318,8 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         if scp_recorder is not None:
             dmc.extra_adapter.create("scp")
         dmc.file_transfer.vrf = vrf
+        if postcheck_refuses:
+            d.get_swmgr().add_postcheck("test", refuse)
         d.set_dmc(dmc)
         after 0.02: poll()
 
@@ -3327,7 +3341,7 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
                   settled: action(xecli.CliMock, swdev.DeviceMgr, str) -> None,
                   short: bool=False, unsaved: bool=False, other_added: bool=False,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
-                  added16: bool=False):
+                  added16: bool=False, extract_fails: bool=False):
     """Drive a mock device whose NETCONF never connects, over the CLI only,
     from a software intent with a sha512 checksum to a settled status. The
     image is not on bootflash. The device runs OLD_RELEASE, in bundle mode
@@ -3342,7 +3356,8 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
     staged_short, the image is on bootflash from the start, with 100 MB
     free, too little for its packages, until a remove. When old16, the
     device runs 16.8.1 instead, in install mode. When added16 too, it has
-    added the target release until a remove."""
+    added the target release until a remove. When extract_fails, the add
+    fails at the extract, and a reload boots the image in bundle mode."""
     schema = yang.compile(swxe_yang.models)
     cli_schema = yang.compile(xecli_yang.models)
     _CliOnlyRunActor(
@@ -3357,6 +3372,7 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
         staged_short=staged_short,
         old16=old16,
         added16=added16,
+        extract_fails=extract_fails,
         schema=schema,
         cli_schema=cli_schema
     )
@@ -3366,7 +3382,8 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
                   settled: action(xecli.CliMock, swdev.DeviceMgr, str) -> None,
                   short: bool=False, unsaved: bool=False, other_added: bool=False,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
-                  added16: bool=False, schema: yschema.DRoot, cli_schema: yschema.DRoot):
+                  added16: bool=False, extract_fails: bool=False, schema: yschema.DRoot,
+                  cli_schema: yschema.DRoot):
     var dev_ref: ?swdev.DeviceMgr = None
     var cli: ?xecli.CliMock = None
     var finished = False
@@ -3426,8 +3443,9 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         if added16:
             c.set_reply_on("install remove inactive", "show install summary",
                            _summary(["IMG   C    " + OLD16_VERSION]), ONE_SHOT_COMMAND)
-        c.set_reply_on(ADD_COMMAND, "show install summary",
-                       _summary(["IMG   I    " + NEW_VERSION, "IMG   C    " + OLD_VERSION]))
+        if not extract_fails:
+            c.set_reply_on(ADD_COMMAND, "show install summary",
+                           _summary(["IMG   I    " + NEW_VERSION, "IMG   C    " + OLD_VERSION]))
         booted = _show_version(NEW_REQUESTED, "bootflash:packages.conf")
         c.set_reply_on(ACTIVATE_COMMAND, "show version", booted)
         c.set_reply_on(ACTIVATE_COMMAND, "show install summary",
@@ -3435,9 +3453,14 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         c.set_reply_on(ONE_SHOT_COMMAND, "show version", booted)
         c.set_reply_on(ONE_SHOT_COMMAND, "show install summary", _summary(["IMG   C    " + NEW_VERSION]))
         c.set_reply_on("install commit", "show install summary", _summary(["IMG   C    " + NEW_VERSION]))
+        c.set_reply_on("reload", "show version", _show_version(NEW_REQUESTED, "bootflash:" + IMAGE_FILE))
+        c.set_reply_on("reload", "show install summary", _summary([]))
         c.set_question(COPY_COMMAND, COPY_QUESTION, "", COPY_DONE)
         c.set_reply(VERIFY_COMMAND, VERIFY_EQUAL)
         c.set_reply(ADD_COMMAND, ADD_DONE)
+        if extract_fails:
+            c.set_reply(ADD_COMMAND, clitest.INSTALL_ADD_EXTRACT_FAILED.replace("c1100-universalk9_ias.16.08.01.SPA.bin", IMAGE_FILE))
+        c.set_question("reload", xecli.RELOAD_QUESTION, "", "")
         c.set_reply(ACTIVATE_COMMAND, ACTIVATE_DONE)
         c.set_reply(ONE_SHOT_COMMAND, clitest.INSTALL_ONE_SHOT)
         c.set_reply("install commit", COMMIT_DONE)
@@ -3880,3 +3903,98 @@ actor _test_iosxe_cli_makes_room_for_the_packages(t: testing.EnvT):
 
     def __startup__():
         _CliOnlyRun(t, "d-cli-package-room", False, settled, staged_short=True)
+
+
+
+#############################################################################
+# A release that the device cannot add: booted from its image file
+#############################################################################
+
+def _test_image_boot_lines():
+    testing.assertEqual(swxe.image_boot_lines(IMAGE_FILE),
+                        ["no boot system", "boot system flash bootflash:" + IMAGE_FILE,
+                         "boot system flash bootflash:packages.conf"])
+
+
+actor _test_iosxe_boots_the_image_that_the_device_cannot_add(t: testing.EnvT):
+    """The device refuses to add the image with install-pkg-extract-fail,
+    as IOS XE 17 refuses an image of IOS XE 16. The driver boots the image
+    instead: the boot statements name the image and then packages.conf,
+    write memory saves them, and the device reloads. The run commits and
+    removes nothing."""
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
+            testing.assertEqual(None, d.get_swmgr().get_reason())
+            testing.assertEqual(["xcopy", "install"], m.get_rpcs(), "no activate, commit or remove")
+            testing.assertEqual(swxe.image_boot_lines(IMAGE_FILE), c.get_configured())
+            steps = [cmd for cmd in c.get_commands() if cmd.startswith("install ") or cmd == "write memory" or cmd == "reload"]
+            testing.assertEqual(["write memory", "reload"], steps)
+            testing.assertEqual(NEW_REPORTED, m.get_running())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-boot-image", DIR_EMPTY, VERIFY_EQUAL, settled, extract_fails=True)
+
+
+
+actor _test_iosxe_booted_image_cannot_roll_back(t: testing.EnvT):
+    """After the boot of the image a post-check refuses. Nothing can take
+    the device back: the run fails, and the device runs the target."""
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("failed", status)
+            reason = d.get_swmgr().get_reason()
+            testing.assertEqual("post-check failed: test: the device is not healthy; abort failed: "
+                                + "the device boots the image of " + NEW_REQUESTED + ": nothing to abort", reason)
+            testing.assertEqual(["xcopy", "install"], m.get_rpcs(), "no abort")
+            testing.assertEqual(NEW_REPORTED, m.get_running())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-boot-image-refused", DIR_EMPTY, VERIFY_EQUAL, settled, extract_fails=True,
+                    postcheck_refuses=True)
+
+
+
+actor _test_iosxe_cli_only_boots_the_image_that_the_device_cannot_add(t: testing.EnvT):
+    """Over the CLI the device refuses to add the image: it cannot extract
+    it, as IOS XE 17.15.06 cannot extract an image of 16.8.1. The driver
+    boots the image instead, and the run commits and removes nothing."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            steps = [cmd for cmd in c.get_commands()
+                     if cmd.startswith("copy ") or cmd.startswith("install ") or cmd == "write memory" or cmd == "reload"]
+            testing.assertEqual([COPY_COMMAND, ADD_COMMAND, "write memory", "reload"], steps)
+            testing.assertEqual(swxe.image_boot_lines(IMAGE_FILE), c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-boot-image", False, settled, extract_fails=True)
+
+
+
+actor _test_iosxe_image_boot_needs_the_cli(t: testing.EnvT):
+    """Without the CLI adapter the driver cannot set the boot statements:
+    the install fails with the cause of the device."""
+    def settled(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("failed", status)
+            testing.assertEqual("add failed: install-pkg-extract-fail; booting the image needs the IOS XE CLI adapter",
+                                d.get_swmgr().get_reason())
+            testing.assertEqual(["xcopy", "install"], m.get_rpcs())
+            testing.assertEqual(OLD_REPORTED, m.get_running())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _UpgradeRun(t, "d-boot-image-netconf", 0.0, swxemock.FAILURE_NONE, OLD_RELEASE,
+                    NEW_REQUESTED, IMAGE_PATH, settled, extract_fails=True)

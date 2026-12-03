@@ -259,6 +259,7 @@ than until a minute before the device goes back on its own.
 | commit | `install-commit` | `install commit` |
 | rollback | `abort` | `install abort` |
 | cleanup | `remove` of the inactive software | `install remove inactive` |
+| boot an image that the device cannot add | none | `boot system`, `write memory`, `reload` |
 
 - An `<ok/>` reply only means the device accepted the RPC. The adapter then
   reads `install-oper-data` for the records with its UUID until the
@@ -306,6 +307,18 @@ than until a minute before the device goes back on its own.
   17.9.5a `install abort` back to 16.8.1 failed, so a commit window cannot
   take the device back. A release that it has added is removed first: the
   one command adds it again from the image file.
+- A device that refuses to add the image because it cannot extract it,
+  with `install-pkg-extract-fail` over NETCONF or `Install failed during
+  package extraction` over the CLI, boots the image in bundle mode
+  instead, over the CLI: `boot system` names the image and then
+  `packages.conf`, `write memory` saves that, and `reload` boots the
+  image. A C1111 with IOS XE 17.15.04c or 17.15.06 cannot extract an image
+  of 16.8.1. The release has no
+  commit window: commit and cleanup do nothing, and the rollback fails, so
+  a post-check that refuses ends the run `failed` with the device on the
+  target. Cleanup keeps the packages that `packages.conf` names: ROMMON
+  boots them when the image fails. Without the CLI adapter the install
+  fails.
 
 ### Image transfer
 

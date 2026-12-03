@@ -69,6 +69,12 @@
   error of a failed install command over the CLI has the reason on the
   line of the member that failed, such as `Install failed during package
   extraction`, when the output has no `ERROR` line.
+- The IOS XE software adapter boots the image in bundle mode when the device
+  cannot extract the image to add it, as IOS XE 17.15.06 cannot extract an
+  image of 16.8.1: over the CLI, `boot system` names the image and then
+  `packages.conf`, `write memory` saves that, and the device reloads. That
+  release has no commit window. Commit and cleanup do nothing, and a
+  rollback fails.
 
 ### Fleet Manager
 - The web UI removes devices from a campaign: those selected in the

@@ -28,6 +28,12 @@
 # When bootflash has too little room for the image and the packages that the
 # add makes of it, prepare and install first do what cleanup does, once.
 #
+# When the device refuses to add the image because it cannot extract it, as
+# IOS XE 17 refuses an image of IOS XE 16, install boots the image in bundle
+# mode instead, over the CLI adapter. The device then runs the release with
+# no commit window: commit and cleanup have nothing to do, and rollback
+# cannot undo it.
+#
 # Install RPCs are asynchronous. An <ok/> reply means accepted, not complete.
 # The adapter polls operational state for completion.
 #
@@ -386,6 +392,10 @@ CISCO_RPC_MODULE = "Cisco-IOS-XE-rpc"
 ## Causes of a failed add that say that the image file is bad. The adapter
 ## deletes the file, so that the next run transfers it again.
 BAD_IMAGE_CAUSES = ["install-verify-pkg-fail", "install-status-invalid-image-file"]
+## Causes of a failed add after which the adapter boots the image in bundle
+## mode instead, over NETCONF and over the CLI. A C1111 with 17.15.04c or
+## 17.15.06 cannot extract an image of 16.8.1.
+BOOT_IMAGE_CAUSES = ["install-pkg-extract-fail", "Install failed during package extraction"]
 FILES_NS = "http://cisco.com/ns/yang/Cisco-IOS-XE-platform-software-oper"
 
 
@@ -902,6 +912,13 @@ def conversion_boot_lines(image: str) -> list[str]:
     return ["no boot system", "boot system flash bootflash:packages.conf", "boot system flash " + image]
 
 
+def image_boot_lines(filename: str) -> list[str]:
+    """The boot statements that boot the image file filename in bundle
+    mode: the image, then packages.conf, which ROMMON boots when the image
+    is missing or fails."""
+    return ["no boot system", "boot system flash bootflash:" + filename, "boot system flash bootflash:packages.conf"]
+
+
 def image_filename(path: str) -> str:
     """Return the filename that the image lands under on bootflash: the
     last component of path, the image's path in the image folder. The
@@ -1097,6 +1114,10 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     # The conversion to install mode committed the release with its
     # activation, so commit has nothing left to do and abort cannot undo it.
     var _committed = False
+    # The device boots the image file in bundle mode: there is nothing to
+    # commit, abort cannot undo it, and cleanup keeps the packages that
+    # packages.conf names, which ROMMON boots when the image fails.
+    var _booted_image = False
     # What a remove goes on with: "stage" lists bootflash again and
     # transfers, "restage" stages again, "cleanup" ends the job.
     # An abort of another release pending commit, which the install goes
@@ -1869,6 +1890,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _then_add = True
         _one_shot = False
         _committed = False
+        _booted_image = False
         _abort_then_install = False
         _leaving = ""
         _room_removed = False
@@ -2007,6 +2029,47 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             add=xecli_data.stratoweave_iosxe_cli__install__input__add(
                 "bootflash:" + _filename, activate=True, commit=True, prompt_level="none")))
 
+    def _boot_image(cause: str) -> None:
+        """Boot the staged image in bundle mode, after the device refused
+        to add it with cause. Point the boot statements at the image, with
+        packages.conf after it, save them, and reload. The device then runs
+        the release with no commit window, and abort cannot undo it. Only
+        the CLI adapter sets the boot statements."""
+        if xecli_yang.MODULE not in _modules():
+            _fail(cause + "; booting the image needs the IOS XE CLI adapter")
+            return
+        _enter("activate")
+        _step("booting the image")
+        _want = _release
+        _booted_image = True
+        gen = _gen
+        lines = image_boot_lines(_filename)
+        _log.info("software: the device cannot add the image, booting it instead, device will reload",
+                  {"cause": cause, "boot": lines})
+        def reloaded(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail("reload: " + swdev.error_text(err!), err)
+                return
+            _booting()
+            after now reload_poll_period: _poll(gen)
+        def saved(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail("write memory: " + swdev.error_text(err!), err)
+                return
+            _cli.reload(reloaded)
+        def configured(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail("boot system: " + swdev.error_text(err!), err)
+                return
+            _cli.write_memory(saved)
+        _cli.configure(configured, xecli_data.stratoweave_iosxe_cli__configure__input(lines))
+
     def _add_unless_added() -> None:
         """Activate the image when the device has added it already, as after
         an install that stopped after the add. IOS XE refuses to add an image
@@ -2107,7 +2170,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 if gen != _gen:
                     return
                 if err is not None:
-                    _fail(swdev.error_text(err!), err)
+                    cause = swdev.error_text(err!)
+                    if cause in BOOT_IMAGE_CAUSES:
+                        _boot_image(cause)
+                    else:
+                        _fail(cause, err)
                     return
                 _log.info("software: add done", {"file": _filename})
                 _end_phase()
@@ -2168,6 +2235,10 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     def commit(done: action(?Exception) -> None) -> None:
         if not _start("commit", done, _release):
             return
+        if _booted_image:
+            _log.info("software: the device boots the image, nothing to commit", {"release": _release})
+            _finish(None)
+            return
         if _committed:
             _log.info("software: committed with the activation", {"release": _release})
             _finish(None)
@@ -2222,6 +2293,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _abort_then_install = False
         _leaving = ""
         _want = previous
+        if _booted_image:
+            _fail("the device boots the image of {_release}: nothing to abort")
+            return
         if _committed:
             _fail("the conversion to install mode committed {_release}: nothing to abort")
             return
@@ -2320,6 +2394,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             if v.failed:
                 if _phase == "add" and v.detail in BAD_IMAGE_CAUSES:
                     _delete_bad_image(v.detail)
+                elif _phase == "add" and v.detail in BOOT_IMAGE_CAUSES:
+                    _boot_image(v.detail)
                 elif _phase == "stage":
                     _fail_transfer(v.detail)
                 else:
@@ -2435,8 +2511,13 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         """Remove the software that the device does not run and the image
         files that it does not use. The manager calls it after the commit,
         when the release that passed the post-checks is the one to keep,
-        and the next upgrade needs the room."""
+        and the next upgrade needs the room. A device that boots the image
+        keeps all: ROMMON boots packages.conf when the image fails."""
         if not _start("cleanup", done, _release):
+            return
+        if _booted_image:
+            _log.info("software: the device boots the image, nothing to remove", {"release": _release})
+            _finish(None)
             return
         _when_connected(_gen, False, "cleanup")
 
