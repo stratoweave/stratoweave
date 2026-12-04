@@ -60,6 +60,10 @@
   shows the `content-id` or `module-set-id` of the device's YANG library,
   and whether the cache had the entry or saved it, with the first digits of
   the entry's name. [#931]
+- `ncurl cli` gives the compile error when the YANG modules from the device
+  do not compile. Before, it said only that it had no schema.
+  `SchemaRegistry` reports the error to `on_progress` as the
+  `compile-error` stage.
 
 ### Fleet Manager
 - The web UI removes devices from a campaign: those selected in the
