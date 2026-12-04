@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invalidate } from '$app/navigation';
+  import { goto, invalidate } from '$app/navigation';
 
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
@@ -16,6 +16,7 @@
   import { createPoller } from '#lib/core/polling/poller.ts';
   import { dropReadCache, restconfPatchJson } from '#lib/core/restconf/client.ts';
   import { formatClock } from '#lib/core/time.ts';
+  import { removeMembers, removeText } from '#lib/software/campaign-members.ts';
   import { pendingText } from '#lib/software/device-state.ts';
   import { campaignHref, deviceHref } from '#lib/software/links.ts';
   import {
@@ -66,13 +67,20 @@
     );
   }
 
-  let confirmAction = $state<'prepare' | 'try' | null>(null);
+  type Action = 'prepare' | 'try' | 'remove';
+  const ACTION_LABEL: Record<Action, string> = {
+    prepare: 'Prepare again',
+    try: 'Try again',
+    remove: 'Remove from campaign'
+  };
+  let confirmAction = $state<Action | null>(null);
   let busy = $state(false);
   let actionError = $state('');
 
   /** Prepare again raises the member's prepare-attempt: the campaign lets it
    * prepare again at once, as its bandwidth cap allows. Try again raises its
-   * attempt: the campaign takes it as a new member. */
+   * attempt: the campaign takes it as a new member. Remove goes back to the
+   * campaign, as the device is no longer in it. */
   async function act(): Promise<void> {
     const action = confirmAction;
     confirmAction = null;
@@ -81,6 +89,11 @@
     try {
       busy = true;
       actionError = '';
+      if (action === 'remove') {
+        await removeMembers(campaign.name, [data.deviceName]);
+        await goto(campaignHref(campaign.name), { refreshAll: true });
+        return;
+      }
       await restconfPatchJson(
         DATA_ROOT,
         action === 'prepare'
@@ -97,7 +110,10 @@
     }
   }
 
-  function confirmText(action: 'prepare' | 'try', campaign: DeviceCampaign): string {
+  function confirmText(action: Action, campaign: DeviceCampaign): string {
+    if (action === 'remove') {
+      return removeText(campaign.name, [data.deviceName], campaign.row.status === 'in-progress' ? 1 : 0);
+    }
     if (action === 'prepare') {
       return `Prepare ${data.deviceName} again? ${campaign.name} lets it copy its image at once, as its bandwidth cap allows, until its window opens, but not in a time in which no member may prepare.`;
     }
@@ -206,8 +222,16 @@
     </div>
     <div class="head-end">
       <StatusPill status={row.status} raw={row.raw} />
-      {#if device !== null}
-        <div class="page-actions">
+      <div class="page-actions">
+        <button
+          class="btn btn-secondary btn-danger-ghost"
+          type="button"
+          disabled={busy}
+          onclick={() => (confirmAction = 'remove')}
+        >
+          Remove from campaign
+        </button>
+        {#if device !== null}
           {#if mayPrepareAgain(campaign)}
             <button class="btn btn-secondary" type="button" disabled={busy} onclick={() => (confirmAction = 'prepare')}>
               Prepare again
@@ -219,8 +243,8 @@
             </button>
           {/if}
           <a class="btn btn-secondary" href={deviceHref(device.name)}>Device settings</a>
-        </div>
-      {/if}
+        {/if}
+      </div>
     </div>
   </div>
   {#if actionError}
@@ -229,10 +253,10 @@
 
   <ConfirmDialog
     open={confirmAction !== null}
-    title={confirmAction === 'try' ? 'Try again' : 'Prepare again'}
+    title={confirmAction ? ACTION_LABEL[confirmAction] : ''}
     message={confirmAction ? confirmText(confirmAction, campaign) : ''}
-    confirmLabel={confirmAction === 'try' ? 'Try again' : 'Prepare again'}
-    confirmClass="btn-primary"
+    confirmLabel={confirmAction === 'remove' ? 'Remove' : confirmAction ? ACTION_LABEL[confirmAction] : ''}
+    confirmClass={confirmAction === 'remove' ? 'btn-danger' : 'btn-primary'}
     oncancel={() => (confirmAction = null)}
     onconfirm={act}
   />
@@ -498,6 +522,12 @@
   @media (max-width: 720px) {
     .ident > :global(.device-picture) {
       display: none;
+    }
+
+    /* The buttons wrap under the status rather than run off the screen. */
+    .head-end {
+      flex-wrap: wrap;
+      flex-shrink: 1;
     }
 
     .run {

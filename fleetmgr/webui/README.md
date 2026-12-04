@@ -105,7 +105,10 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   with its `image`, into the campaign. It does not offer the campaign's
   own members, freed ones too: merged again, a member would only get a
   new image. Each model starts with the image that the campaign's members
-  of that model install, when they all install the same one.
+  of that model install, when they all install the same one. Removing
+  members, from the campaign page's device table or from a member's page,
+  PUTs the campaign entry back without them and without `state`: one write
+  for all of them, so the campaign plans again once.
 - Progress is config-false `state` under each campaign, merged into GET
   responses; each `device-status` row also carries `version`, `model`,
   `stage`, `reason`, the `precheck` and `postcheck` verdicts, the `attempt`

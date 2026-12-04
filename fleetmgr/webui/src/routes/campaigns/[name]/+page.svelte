@@ -11,7 +11,7 @@
   import AdminStatePill from '#lib/software/AdminStatePill.svelte';
   import CampaignGroups from '#lib/software/CampaignGroups.svelte';
   import CampaignProgress from '#lib/software/CampaignProgress.svelte';
-  import DeviceStatusTable from '#lib/software/DeviceStatusTable.svelte';
+  import DeviceStatusTable, { type RowSelection } from '#lib/software/DeviceStatusTable.svelte';
   import PlanningFields from '#lib/software/PlanningFields.svelte';
   import PlanTimeline from '#lib/software/PlanTimeline.svelte';
   import PrepareBar from '#lib/software/PrepareBar.svelte';
@@ -44,6 +44,7 @@
   import { upgradeCounts } from '#lib/software/campaign-images.ts';
   import type { CatalogImage } from '#lib/software/images.ts';
   import { HELD_KINDS, HELD_KIND_LABEL, heldCounts, heldKind, type HeldKind } from '#lib/software/device-state.ts';
+  import { removeMembers, removeText } from '#lib/software/campaign-members.ts';
   import { campaignDeviceHref, campaignHref } from '#lib/software/links.ts';
   import { nameMatcher } from '#lib/software/selection.ts';
   import { alreadyOnTarget } from '#lib/software/stages.ts';
@@ -76,7 +77,7 @@
 
   let busy = $state(false);
   let actionError = $state('');
-  let confirmAction = $state<'run' | 'plan' | 'delete' | 'try' | null>(null);
+  let confirmAction = $state<'run' | 'plan' | 'delete' | 'try' | 'remove' | null>(null);
 
   // Polled changes for a screen reader: emptied first, so that the same
   // words said again are read again.
@@ -98,6 +99,11 @@
   let filter = $state<RowFilter>('');
   let searchText = $state('');
   let page = $state(1);
+  // The members picked in the devices table, by name; they stay picked
+  // through filter and page changes.
+  let selected = $state(new Set<string>());
+  // Last row clicked: a shift-click selects the range from it on this page.
+  let anchor = '';
 
   // Schedule and pace: the fields follow the campaign until edited.
   let planningEdit = $state<PlanningDraft | null>(null);
@@ -156,6 +162,8 @@
       filter = '';
       searchText = '';
       page = 1;
+      selected = new Set();
+      anchor = '';
       planningEdit = null;
       planningMessage = null;
     }
@@ -444,6 +452,52 @@
   });
   let paged = $derived(paginate(filteredRows, page, PAGE_SIZE));
 
+  // Only a member can be removed: the rows can still list devices that
+  // left the campaign.
+  let memberSet = $derived(new Set(campaign?.devices ?? []));
+  let chosen = $derived((campaign?.devices ?? []).filter((d) => selected.has(d)));
+  let shownMembers = $derived(filteredRows.filter((r) => memberSet.has(r.device)).map((r) => r.device));
+  let chosenShown = $derived(shownMembers.filter((d) => selected.has(d)).length);
+
+  function toggleRow(device: string, shift: boolean): void {
+    const on = !selected.has(device);
+    const next = new Set(selected);
+    const rows = paged.rows.filter((r) => memberSet.has(r.device));
+    const from = shift && anchor ? rows.findIndex((r) => r.device === anchor) : -1;
+    const to = rows.findIndex((r) => r.device === device);
+    const range = from >= 0 && to >= 0 ? rows.slice(Math.min(from, to), Math.max(from, to) + 1) : [{ device }];
+    for (const r of range) {
+      if (on) next.add(r.device);
+      else next.delete(r.device);
+    }
+    anchor = device;
+    selected = next;
+  }
+
+  function togglePage(): void {
+    const rows = paged.rows.filter((r) => memberSet.has(r.device));
+    const all = rows.every((r) => selected.has(r.device));
+    const next = new Set(selected);
+    for (const r of rows) {
+      if (all) next.delete(r.device);
+      else next.add(r.device);
+    }
+    selected = next;
+  }
+
+  function clearSelection(): void {
+    selected = new Set();
+    anchor = '';
+  }
+
+  let rowSelection = $derived<RowSelection>({
+    selected,
+    can: (device) => memberSet.has(device),
+    toggle: toggleRow,
+    togglePage,
+    disabled: busy
+  });
+
   // The pills by the name say whether it runs, is planned or is paused, and
   // when it was complete; this line says what goes on.
   let summary = $derived.by(() => {
@@ -494,6 +548,11 @@
       title: 'Try again',
       confirmLabel: 'Try again',
       confirmClass: 'btn-primary'
+    },
+    remove: {
+      title: 'Remove from campaign',
+      confirmLabel: 'Remove',
+      confirmClass: 'btn-danger'
     }
   } as const;
 
@@ -526,6 +585,10 @@
     if (confirmAction === 'try') {
       const which = retryable.length === 1 ? retryable[0].name : `the ${retryable.length.toLocaleString()} failed devices`;
       return `Try ${which} again? The campaign takes each as a new member: it reads its release again and upgrades it in a window.`;
+    }
+    if (confirmAction === 'remove') {
+      const upgrading = chosen.filter((d) => rowsByName.get(d)?.status === 'in-progress').length;
+      return removeText(c.name, chosen, upgrading);
     }
     return `Delete campaign ${c.name}? Its targets are withdrawn from the devices.`;
   });
@@ -580,10 +643,15 @@
         await goto('/campaigns', { refreshAll: true });
         return;
       }
-      await restconfPatchJson(
-        DATA_ROOT,
-        action === 'try' ? tryAgainPatch(data.name, retryable) : adminStatePatch(data.name, action)
-      );
+      if (action === 'remove') {
+        await removeMembers(data.name, chosen);
+        clearSelection();
+      } else {
+        await restconfPatchJson(
+          DATA_ROOT,
+          action === 'try' ? tryAgainPatch(data.name, retryable) : adminStatePatch(data.name, action)
+        );
+      }
       // Reads still in flight may predate the change; the reload shows it.
       live.wrote();
       await live.reload();
@@ -1035,8 +1103,42 @@
             oninput={() => (page = 1)}
           />
         </div>
-        <DeviceStatusTable campaign={data.name} rows={paged.rows} prepare={prepare.size > 0 ? prepare : null} {now} />
+        <DeviceStatusTable
+          campaign={data.name}
+          rows={paged.rows}
+          select={rowSelection}
+          prepare={prepare.size > 0 ? prepare : null}
+          {now}
+        />
         <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (page = p)} />
+        {#if chosen.length > 0}
+          <div class="selection-bar">
+            <span class="tn"><strong>{chosen.length.toLocaleString()}</strong> selected</span>
+            {#if chosen.length > chosenShown}
+              <span class="dim tn">{(chosen.length - chosenShown).toLocaleString()} hidden by the filter</span>
+            {/if}
+            {#if chosenShown < shownMembers.length}
+              <button
+                class="link-button tn"
+                type="button"
+                disabled={busy}
+                onclick={() => (selected = new Set([...selected, ...shownMembers]))}
+              >
+                Select all {shownMembers.length.toLocaleString()}{shownMembers.length < memberSet.size ? ' matching' : ''}
+              </button>
+            {/if}
+            <button class="link-button" type="button" disabled={busy} onclick={clearSelection}>Clear</button>
+            <span class="spacer"></span>
+            <button
+              class="btn btn-secondary btn-danger-ghost btn-sm"
+              type="button"
+              disabled={busy}
+              onclick={() => (confirmAction = 'remove')}
+            >
+              Remove from campaign
+            </button>
+          </div>
+        {/if}
       {/if}
     {/if}
   </section>
@@ -1371,6 +1473,52 @@
   .search {
     width: auto;
     margin-left: auto;
+  }
+
+  /* Sticks to the bottom of the view while a long page scrolls, above the
+     stage chains of the rows under it. */
+  .selection-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--sw-accent-glow-strong);
+    border-radius: var(--sw-radius-md);
+    background: var(--sw-bg-elevated);
+    box-shadow: var(--sw-shadow-sticky);
+    font-size: var(--sw-text-sm);
+  }
+
+  .dim {
+    color: var(--sw-text-muted);
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .link-button {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--sw-accent-bright);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .link-button:hover:not(:disabled) {
+    color: var(--sw-accent);
+    text-decoration: underline;
+  }
+
+  .link-button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   @media (max-width: 720px) {
