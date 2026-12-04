@@ -1600,30 +1600,37 @@ def _campaign_path(name: str) -> ttt.Path:
     return ttt.PathKey(name, campaigns, {gdata.Id(y0_oper.NS_software, "name"): gdata.Leaf(name)})
 
 
-def _cleared_last(published: list[bool]) -> bool:
-    """Whether a campaign published nothing after clearing its state: its
-    only None, False here, came last."""
-    nones = [p for p in published if not p]
-    return len(nones) == 1 and not published[len(published) - 1]
+def _cleared_last(log: list[str]) -> bool:
+    """Whether a campaign wrote and published nothing after clearing its
+    state: the log of its outputs and states has one "none", and it came
+    last."""
+    nones = [e for e in log if e == "none"]
+    return len(nones) == 1 and log[len(log) - 1] == "none"
 
 
 actor _test_deleted_campaign_publishes_nothing_more(t: testing.AsyncT):
     """A campaign in plan deleted while a member change waits out its
     debounce clears its state and then publishes nothing: not for that
     change, nor for a sync that comes after the delete."""
-    var published: list[bool] = []
+    var log: list[str] = []
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
-        published.append(oper is not None)
+    def on_output(c: gdata.Node) -> None:
+        log.append("output")
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
+        log.append("state" if oper is not None else "none")
 
     def check() -> None:
-        if _cleared_last(published):
+        if _cleared_last(log):
             t.success()
         else:
-            t.failure(ValueError("published {published}"))
+            t.failure(ValueError("wrote and published {log}"))
 
     names = ["cpe-1", "cpe-2"]
-    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, on_oper, None)
+    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), on_output, lambda d: None, None, on_oper, None)
 
     def __startup__():
         conf = _paced_campaign(names)
@@ -1642,19 +1649,25 @@ actor _test_deleted_campaign_publishes_nothing_more(t: testing.AsyncT):
 actor _test_deleted_running_campaign_stops_deciding(t: testing.AsyncT):
     """A deleted running campaign clears its state, and a member change
     after the delete does not make it decide again."""
-    var published: list[bool] = []
+    var log: list[str] = []
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
-        published.append(oper is not None)
+    def on_output(c: gdata.Node) -> None:
+        log.append("output")
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
+        log.append("state" if oper is not None else "none")
 
     def check() -> None:
-        if _cleared_last(published):
+        if _cleared_last(log):
             t.success()
         else:
-            t.failure(ValueError("published {published}"))
+            t.failure(ValueError("wrote and published {log}"))
 
     names = ["cpe-1", "cpe-2"]
-    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, on_oper, None)
+    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), on_output, lambda d: None, None, on_oper, None)
 
     def __startup__():
         campaign.on_conf(_paced_campaign(names), _with_nightly(_flat_inventory(names)).to_gdata())
@@ -1662,6 +1675,94 @@ actor _test_deleted_running_campaign_stops_deciding(t: testing.AsyncT):
         campaign.shutdown()
         campaign.on_rfs((rfs_name=cfs.flotilla_of("cpe-1"), device_name="cpe-1"), None, None)
         after float(cfs.campaign_debounce_s(len(names))) + 0.5: check()
+
+
+
+def _totals(published: list[?y0_oper.software__software__upgrade_campaign_entry]) -> list[int]:
+    """The total of each published state, -1 for a cleared one."""
+    totals = []
+    for oper in published:
+        n = -1
+        if oper is not None:
+            total = oper.state.total
+            if total is not None:
+                n = int(total)
+        totals.append(n)
+    return totals
+
+
+actor _test_campaign_publishes_one_state_at_a_time(t: testing.AsyncT):
+    """While a published state is on its way to TTT, edits only mark that
+    the state changed. Once TTT has it, the campaign publishes once more,
+    the state after the last edit."""
+    var published: list[?y0_oper.software__software__upgrade_campaign_entry] = []
+    var held: list[action() -> None] = []
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        published.append(oper)
+        if ack is not None:
+            held.append(ack)
+
+    def check_held() -> None:
+        totals = _totals(published)
+        if totals != [2] or len(held) != 1:
+            t.failure(ValueError("before TTT has the first state: {totals}, {len(held)} held"))
+            return
+        held[0]()
+        after 0.5: check_after()
+
+    def check_after() -> None:
+        totals = _totals(published)
+        if totals == [2, 4] and len(held) == 2:
+            t.success()
+        else:
+            t.failure(ValueError("after TTT has the first state: {totals}, {len(held)} held"))
+
+    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, on_oper, None)
+
+    def __startup__():
+        for names in [["cpe-1", "cpe-2"], ["cpe-1", "cpe-2", "cpe-3"], ["cpe-1", "cpe-2", "cpe-3", "cpe-4"]]:
+            conf = _paced_campaign(names)
+            conf.admin_state = "plan"
+            campaign.on_conf(conf, _with_nightly(_flat_inventory(names)).to_gdata())
+        after 0.5: check_held()
+
+
+actor _test_deleted_campaign_clears_after_the_state_in_flight(t: testing.AsyncT):
+    """A campaign deleted while a published state is on its way to TTT,
+    and an edit waits for it, clears its state after that one and
+    publishes nothing more, also once TTT has the state in flight."""
+    var published: list[?y0_oper.software__software__upgrade_campaign_entry] = []
+    var held: list[action() -> None] = []
+
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        published.append(oper)
+        if ack is not None:
+            held.append(ack)
+
+    def release() -> None:
+        for ack in held:
+            ack()
+        after 0.5: check()
+
+    def check() -> None:
+        totals = _totals(published)
+        if totals == [2, -1]:
+            t.success()
+        else:
+            t.failure(ValueError("published {totals}"))
+
+    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, on_oper, None)
+
+    def __startup__():
+        for names in [["cpe-1", "cpe-2"], ["cpe-1", "cpe-2", "cpe-3"]]:
+            conf = _paced_campaign(names)
+            conf.admin_state = "plan"
+            campaign.on_conf(conf, _with_nightly(_flat_inventory(names)).to_gdata())
+        campaign.shutdown()
+        after 0.5: release()
 
 
 
@@ -1705,7 +1806,7 @@ actor _test_recreated_campaign_keeps_its_subscription(t: testing.AsyncT):
     its own, also when it comes after the new one has subscribed."""
     log = _SubscriptionLog()
     names = ["cpe-1", "cpe-2"]
-    old = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, lambda o: None,
+    old = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, lambda o, d: None,
                                        _LoggingTreeProvider(log))
 
     def subscribers(owners: list[str]) -> set[str]:
@@ -1742,7 +1843,7 @@ actor _test_recreated_campaign_keeps_its_subscription(t: testing.AsyncT):
         conf = _paced_campaign(names)
         conf.admin_state = "plan"
         old.on_conf(conf, _with_nightly(_flat_inventory(names)).to_gdata())
-        new = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, lambda o: None,
+        new = cfs.UpgradeCampaignTransform(_campaign_path("paced"), lambda c: None, lambda d: None, None, lambda o, d: None,
                                            _LoggingTreeProvider(log))
         new.on_conf(conf, _with_nightly(_flat_inventory(names)).to_gdata())
 
@@ -1767,7 +1868,10 @@ actor _test_campaign_device_status_verdicts(t: testing.AsyncT):
                     + "pre {pre.verdict} {pre.detail} {pre.at}, post {post.verdict} {post.detail} {post.at}")
         return "{name} missing"
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -1848,7 +1952,10 @@ actor _test_campaign_not_running_publishes_changes(t: testing.AsyncT):
     what its members report after it has synced."""
     var last = "nothing"
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None:
             r = oper!.state.device_status.get("cpe-1")
             last = r.status if r is not None and r.status is not None else "missing"
@@ -1880,7 +1987,10 @@ actor _test_campaign_publishes_progress(t: testing.AsyncT):
     while the member transfers its image."""
     var last = "nothing"
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None:
             r = oper!.state.device_status.get("cpe-1")
             if r is not None:
@@ -1916,7 +2026,10 @@ actor _test_campaign_publishes_the_install_step(t: testing.AsyncT):
     names = ["cpe-1", "cpe-2"]
     wait = float(cfs.campaign_debounce_s(len(names))) + 0.5
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None:
             r = oper!.state.device_status.get("cpe-1")
             if r is not None:
@@ -1967,7 +2080,10 @@ actor _test_campaign_platform_change_publishes_nothing(t: testing.AsyncT):
     publish nothing."""
     var publications = 0
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         publications += 1
 
     def state(serial: str) -> y1_oper.stratoweave_rfs__rfs__device__state:
@@ -2012,7 +2128,10 @@ actor _test_campaign_device_status_platform(t: testing.AsyncT):
     want = ["cpe-1 17.18.2 C8300-1N1S-4T2X", "cpe-2 17.18.3a ISR4331", "cpe-3 None None"]
     var last: list[str] = []
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None:
             got = []
             for name in ["cpe-1", "cpe-2", "cpe-3"]:
@@ -3371,7 +3490,10 @@ actor TestCampaignReplanKeepsReleasedDevicesActor(t: testing.AsyncT, names, link
             replanned = True
             cc.on_conf(_replan_campaign(names, 2), linked.to_gdata())
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None and not done:
             if replanned:
                 done = True
@@ -3519,7 +3641,7 @@ actor _test_campaign_writes_its_intent_in_plan(t: testing.AsyncT):
             t.failure(ValueError("the campaign wrote no output"))
 
     names = ["cpe-1", "cpe-2", "cpe-3"]
-    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), on_output, lambda d: None, None, lambda o: None, None)
+    campaign = cfs.UpgradeCampaignTransform(_campaign_path("paced"), on_output, lambda d: None, None, lambda o, d: None, None)
 
     def __startup__():
         conf = _paced_campaign(names)
@@ -3579,7 +3701,7 @@ actor TestCampaignRunToPlanHoldsMembersInFlightActor(t: testing.AsyncT, linked):
         else:
             fail("cpe-1 was not released")
 
-    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o: None, None)
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o, d: None, None)
 
     def __startup__():
         controller = ctl
@@ -3627,7 +3749,7 @@ actor _test_campaign_veto_back_when_done(t: testing.AsyncT):
         else:
             fail("cpe-1 was not released")
 
-    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o: None, None)
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o, d: None, None)
 
     def __startup__():
         t.timeout(5.0)
@@ -3735,7 +3857,7 @@ actor WaitingRunActor(t: testing.AsyncT, mode: str, campaign, linked):
             fail("{mode}: the run of cpe-1 is past its window, and cpe-1 did not get the veto back")
 
     def __startup__():
-        ctl = cfs.UpgradeCampaignTransform(_campaign_path("late"), on_output, lambda d: None, None, lambda o: None,
+        ctl = cfs.UpgradeCampaignTransform(_campaign_path("late"), on_output, lambda d: None, None, lambda o, d: None,
                                            None)
         controller = ctl
         ctl.on_conf(campaign, linked.to_gdata())
@@ -3772,7 +3894,10 @@ actor TestCampaignHoldsAMemberWithAStaleStatusActor(t: testing.AsyncT, alarm):
             cc.on_rfs((rfs_name=cfs.flotilla_of("cpe-1"), device_name="cpe-1"),
                       _tagged(status, campaign, "17.18.03a"), None)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -3840,7 +3965,10 @@ proc def _SecondMemberStart(t: testing.AsyncT, name: str, boot_ago: ?int, least:
 actor SecondMemberStart(t: testing.AsyncT, name: str, least: int, most: int, now: int, conf, linked, first):
     var done = False
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -3928,7 +4056,10 @@ actor TestCampaignImageChangeHoldsAMemberAgainActor(t: testing.AsyncT, alarm):
             done = True
             t.failure(ValueError(message))
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -3993,7 +4124,10 @@ actor TestCampaignImageChangeMakesAnswersStaleActor(t: testing.AsyncT, names, co
             done = True
             t.failure(ValueError(message))
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -4075,7 +4209,10 @@ actor TestCampaignImageMoveKeepsAnswersActor(t: testing.AsyncT, names, conf, mov
                 # for one more: it is from after the move.
                 move()
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -4130,7 +4267,10 @@ actor _test_campaign_counts_only_answers(t: testing.AsyncT):
             return last.version is not None
         return False
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -4247,7 +4387,10 @@ actor TestCampaignAcquiresAMemberAddedInRunActor(t: testing.AsyncT, _initial_don
             done = True
             t.success()
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None or stage != 2:
             return
         o = oper!
@@ -4360,7 +4503,10 @@ actor JoinsAgainActor(t: testing.AsyncT, failed: bool, both, linked):
                 done = True
                 t.success()
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         # The publications come in order, but not in order with the output:
         # the decision that takes the answer of cpe-1 after it joined again
         # can publish before the output that gives cpe-1 the veto back. So
@@ -4488,7 +4634,7 @@ actor TestCampaignTriesAFailedMemberAgainWithANewAttemptActor(t: testing.AsyncT,
     def timeout() -> None:
         fail("at stage {stage}, cpe-1 was not released again")
 
-    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o: None, None)
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o, d: None, None)
 
     def __startup__():
         controller = ctl
@@ -4557,7 +4703,10 @@ actor TestCampaignHoldsAMemberWithAVetoOfAnotherHolderActor(t: testing.AsyncT, _
             done = True
             t.success()
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None or stage != 0:
             return
         o = oper!
@@ -4640,7 +4789,10 @@ actor TestCampaignStopsReleasingOverItsFailureBudgetActor(t: testing.AsyncT, nam
             done = True
             t.success()
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None or stage != 1:
             return
         o = oper!
@@ -4850,7 +5002,10 @@ actor _HeldInPlan(t: testing.AsyncT, down: list[str], dead: list[str], unanswere
     held-by", then the held counter, that want gives."""
     var publications = 0
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is None:
             return
         publications += 1
@@ -4956,7 +5111,10 @@ actor _test_campaign_holds_members_without_an_estimate(t: testing.AsyncT):
     members = ["cpe-001", "cpe-002", "cpe-007", "cpe-009"]
     var publications = 0
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is None:
             return
         publications += 1
@@ -5025,7 +5183,10 @@ actor _OsReports(t: testing.AsyncT, label: str, early: list[str], late: list[str
                 return h
         return "nowhere"
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is None or finished:
             return
         # The first publication comes from on_conf, before the reports.
@@ -5148,7 +5309,10 @@ actor BackUpActor(t: testing.AsyncT, flotilla: bool, back: ?bool, _initial_done,
             cc.on_flotilla((device_name="flotilla-8", adapter_type=cfs.FLOTILLA_TYPE),
                            entry, None)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None:
             held = _held_rows(oper!, HELD_MEMBERS)
 
@@ -5275,7 +5439,10 @@ actor FlotillaLostActor(t: testing.AsyncT, status: str, linked):
         elif "cpe-002" in free or "cpe-007" in free:
             fail("at stage {stage}, released {free}")
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -5338,7 +5505,10 @@ actor _test_campaign_member_in_flight_that_reboots_publishes_nothing(t: testing.
             cc.on_rfs((rfs_name=cfs.flotilla_of("cpe-001"), device_name="cpe-001"),
                       _connected("in-progress", "now", connected), None)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         publications += 1
 
     def quiet(seen: int) -> None:
@@ -5422,7 +5592,10 @@ actor TestCampaignHearsWhetherTheTopIsConnectedToAFlotillaActor(
             done = True
             t.failure(ValueError(message))
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None and not done:
             last = _held_rows(oper!, names)
             if last == want:
@@ -5507,7 +5680,10 @@ actor _test_campaign_holds_a_member_still_upgrading(t: testing.AsyncT):
         elif stage == 1 and free != []:
             fail("once cpe-1 is done: not vetoed {free}")
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None or stage != 0:
             return
         started: list[str] = []
@@ -5596,7 +5772,10 @@ actor TestCampaignInPlanShowsTheRunThatCarriesOnActor(t: testing.AsyncT, names, 
         elif stage == 3 and free == ["cpe-2"]:
             again = True
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         one = _plan_row(oper!, "cpe-1")
@@ -5688,7 +5867,7 @@ actor TestCampaignKeepsTheVetoOfAMemberThatFinishedInAPauseActor(t: testing.Asyn
     def timeout() -> None:
         fail("at stage {stage}, cpe-2 was not released")
 
-    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o: None, None)
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("now"), on_output, lambda d: None, None, lambda o, d: None, None)
 
     def __startup__():
         controller = ctl
@@ -5768,7 +5947,10 @@ actor PrepareThroughPauseActor(t: testing.AsyncT, prepared: bool, names, soon, p
                 else:
                     staged_ok = True
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         start = _plan_row(oper!, "cpe-1").3
@@ -5900,7 +6082,10 @@ actor FailedPrepareAgainActor(t: testing.AsyncT, restarted: bool, names, failing
                 fail("after the ask: let prepare {staged}, prepare attempts "
                      + "{_prepare_attempts(out)}")
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -5989,7 +6174,10 @@ actor RetryingMemberActor(t: testing.AsyncT, names, soon):
                       _tagged_prepare("upgrade-needed", "soon", "17.18.03a", "retrying",
                                       "17.18.03a"), None)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None or not reported:
             return
         r = oper!.state.device_status.get("cpe-1")
@@ -6059,7 +6247,10 @@ actor RunsAgainActor(t: testing.AsyncT, names, soon):
             stage = 1
             report("retrying")
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -6119,7 +6310,10 @@ actor TestCampaignInPlanReplansOnAnswersActor(t: testing.AsyncT, _initial_answer
             done = True
             t.failure(ValueError(message))
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         # The first publication comes from on_conf, before the platforms.
@@ -6170,7 +6364,10 @@ actor _PlanAfterReplay(t: testing.AsyncT, reports: list[(str, str)], want: list[
     var publications = 0
     names = ["cpe-1", "cpe-2", "cpe-3"]
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is None:
             return
         publications += 1
@@ -6494,7 +6691,10 @@ actor CountsItsPrepareAttemptActor(t: testing.AsyncT, reported: ?u64, counts: bo
             a.prepare.prepare_attempt = reported
             cc.on_rfs((rfs_name=cfs.flotilla_of("cpe-1"), device_name="cpe-1"), s, None)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None or not sent:
             return
         o = oper!
@@ -6622,7 +6822,10 @@ actor PrepareTurnActor(t: testing.AsyncT, event: str, _initial_done, names, now,
         else:
             succeed()
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None or event != "plan to run" or ran:
             return
         answered = 0
@@ -6715,7 +6918,10 @@ actor TestCampaignWithoutAllowStagingPreparesNothingActor(t: testing.AsyncT, _in
         for name in _staged(out):
             staged.append(name)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is None:
             return
         n = 0
@@ -6807,7 +7013,7 @@ actor TestCampaignLetsAMemberAddedLatePrepareActor(t: testing.AsyncT, _initial_d
         else:
             fail("once cpe-2 answered: {got}")
 
-    ctl = cfs.UpgradeCampaignTransform(_campaign_path("soon"), on_output, lambda d: None, None, lambda o: None, None)
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("soon"), on_output, lambda d: None, None, lambda o, d: None, None)
 
     def __startup__():
         controller = ctl
@@ -6879,7 +7085,10 @@ actor TestCampaignInPlanShowsPreparesAndWritesNoneActor(t: testing.AsyncT, names
         for name in _staged(out):
             staged.append(name)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -6975,7 +7184,10 @@ actor TestCampaignShowsThePreparesActor(t: testing.AsyncT, _initial_done, names,
             return "{name} {r.status} prepare {r.prepare.state} {r.prepare.release}"
         return "{name} missing"
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -7034,7 +7246,10 @@ actor PrepareAlarmActor(t: testing.AsyncT, soon, alarm):
             done = True
             t.failure(ValueError(message))
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         o = oper!
@@ -7092,7 +7307,10 @@ actor _NoticePlan(t: testing.AsyncT, paused: bool):
             done = True
             t.failure(ValueError(message))
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         publications += 1
@@ -7177,7 +7395,7 @@ actor _NoticeRelease(t: testing.AsyncT, period: int):
             else:
                 fail("with a notice of {period} day(s), cpe-1 was released after {at} s")
 
-    ctl = cfs.UpgradeCampaignTransform(_campaign_path("paced"), on_output, lambda d: None, None, lambda o: None, None)
+    ctl = cfs.UpgradeCampaignTransform(_campaign_path("paced"), on_output, lambda d: None, None, lambda o, d: None, None)
 
     def __startup__():
         linked = _flat_inventory(["cpe-1"])
@@ -7434,7 +7652,10 @@ actor MarksActor(case: str, conf: InputCampaign, linked: gdata.Node,
     def on_output(out: gdata.Node) -> None:
         marked = _mark_rows(out)
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if oper is not None:
             r = oper.state.device_status.get("cpe-1")
             got = r.status if r is not None else None
@@ -7547,7 +7768,7 @@ actor LocksFromMemoryActor(t: testing.AsyncT, linked, both, without, memory, lef
 
     def __startup__():
         ctl = cfs.UpgradeCampaignTransform(_campaign_path("A"), self.on_output, lambda d: None, None,
-                                           lambda o: None, None)
+                                           lambda o, d: None, None)
         ctl.on_conf(both, linked, memory)
         ctl.on_conf(without, linked, left)
         ctl.on_conf(both, linked, again)
@@ -7596,7 +7817,10 @@ actor AskMarksActor(t: testing.AsyncT, names, soon, asked):
             else:
                 fail("the write after the ask lets prepare {staged}, and marks {marked}")
 
-    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
+    def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry,
+                ack: ?action() -> None=None) -> None:
+        if ack is not None:
+            ack()
         if done or oper is None:
             return
         r = oper!.state.device_status.get("cpe-1")
