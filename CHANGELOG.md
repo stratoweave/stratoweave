@@ -19,34 +19,66 @@
 - The `os` of a device's platform picks its software type, and so its
   software adapter, instead of its device type. A device of a generic type,
   such as one for any NETCONF device, gets the IOS XE adapter when its
-  platform probe reads IOS XE. The app gives its software types by `os` in
-  `software_types` in its `device_types.act`, which `SysSpec.software_types`
-  takes. `software_types.SOFTWARE_TYPES` has IOS XE. `DeviceType` has no
-  `software_type`. The software manager does nothing until the platform
-  probe answers, and keeps its adapter when the platform goes. [#913]
+  platform probe reads IOS XE. A `SoftwareType` holds the adapter's factory
+  and the estimates that planners read without an adapter, `plan_estimate`
+  and `prepare_estimate`, which were static methods of `SoftwareAdapter`.
+  The app gives its software types by `os` in `software_types` in its
+  `device_types.act`, which `SysSpec.software_types` takes.
+  `software_types.SOFTWARE_TYPES` has IOS XE. `DeviceType` has no
+  `software_adapter_type`. The software manager does nothing until the
+  platform probe answers, and keeps its adapter when the platform goes.
+  [#906] [#913]
 - IOS XR, Junos, SR Linux, SR OS and ArcOS have a shell software adapter to
   build on, in `adapters.software_<os>`. Its check gives the release that
   the platform probe read. Its other jobs fail as not implemented. Its
   estimates are those of IOS XE. `software_types.SOFTWARE_TYPES` does not
   have them, so an app adds one to use it. [#939]
+- Fixed a list keeping the entries that later edits removed, until the
+  process restarted, after an edit that touched the list had failed, for
+  example because a transform function rejected it. A failed edit or
+  recompute now aborts its transaction. [#907]
+- A Transform Actor whose transform has `sw:dynstate` gets the transform's
+  dynstate when it is created, in a `dynstate` argument after
+  `update_dynstate`: the dynstate restored from the database at start, or
+  `None`. [#932]
+- Fixed an edit getting no answer when its change could not be applied to
+  the configuration of a transform, because `gdata.patch` raised. The edit
+  now fails with that error. Before, the transform could also stay locked,
+  so that a later edit of it got no answer either. [#956]
 
 ### Northbound APIs
 - The login lines and the `HTTP response` lines of `http.log` have the
   `address` and `port` of the client. [#903]
-- RESTCONF requests read and write as the user who logs in, and NACM
-  (RFC 8341) decides what that user may do. The rules are in `/nacm`, from
-  `ietf-netconf-acm`, which StratoWeave adds to the top layer of every
-  application. StratoWeave checks access to top-level nodes only. When the
-  configuration has no `/nacm`, StratoWeave adds `write-default permit` at
-  start. Users then read and write as before, except that only a NACM rule
-  lets a user change `/users`, or read or change `/nacm`. NACM does not
-  check the bootstrap user. When NACM denies a write, the answer is `403`.
-  [#946]
-- NETCONF sessions read and write as the user who logs in, under NACM, as
-  RESTCONF requests do. When NACM denies an `edit-config`, the answer is the
-  error `access-denied`. A `get` or `get-config` leaves out the top-level
-  nodes that the user may not read. The `NETCONF session accepted` line of
-  `netconf.log` has the `user`, and the `address` and `port` of the client.
+- StratoWeave implements part of NACM, the access control model of NETCONF
+  (RFC 8341), for NETCONF and RESTCONF. NETCONF sessions and RESTCONF
+  requests read and write as the user who logs in, and the rules in `/nacm`
+  decide what that user may do. StratoWeave adds the `ietf-netconf-acm`
+  module to the top layer of every application. NACM checks reads and
+  writes of data at top-level nodes, with groups, rule lists, `enable-nacm`,
+  `read-default`, `write-default`, the `module-name`, `path` and
+  `access-operations` of a rule, and the `nacm:default-deny-all` and
+  `nacm:default-deny-write` extensions. A rule whose `path` points below a
+  top-level node denies the whole node, and is skipped when it permits.
+  Rules with an `rpc-name` or a `notification-name` are skipped, and
+  subscriptions and their notifications are not checked. A denied write
+  gets `403` over RESTCONF and the error `access-denied` over NETCONF. A
+  read leaves out the top-level nodes that the user may not read. The
+  Access control page of the operations guide has the rules. [#946] [#958]
+- When the configuration has no `/nacm`, StratoWeave adds
+  `write-default permit` at start. Users then read and write as before,
+  except that only a NACM rule lets a user change `/users`, or read or
+  change `/nacm`. NACM does not check the bootstrap user, which is the
+  recovery session of RFC 8341, or the startup configuration. [#946]
+- The `NETCONF session accepted` line of `netconf.log` has the `user`, and
+  the `address` and `port` of the client. [#958]
+- An app's web UI can have a login page, a `/login.html` in its
+  `static_assets`. A browser without a login then goes to `/login`, and a
+  login there gives it a session cookie. A session ends at a logout, after
+  an hour without a request, twelve hours after the login, when its user is
+  no longer in `/users`, or when the server restarts.
+  `http.session.idle_timeout_seconds` and
+  `http.session.max_lifetime_seconds` set the two times. API clients log in
+  with HTTP Basic as before. [#955]
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each
@@ -93,19 +125,19 @@
   user and enable secrets of the running configuration into `secrets`. The
   error of a failed install command over the CLI has the reason on the
   line of the member that failed, such as `Install failed during package
-  extraction`, when the output has no `ERROR` line.
+  extraction`, when the output has no `ERROR` line. [#936]
 - The IOS XE software adapter boots the image in bundle mode when the device
   cannot extract the image to add it, as IOS XE 17.15.06 cannot extract an
   image of 16.8.1: over the CLI, `boot system` names the image and then
   `packages.conf`, `write memory` saves that, and the device reloads. That
   release has no commit window. Commit and cleanup do nothing, and a
-  rollback fails.
+  rollback fails. [#936]
 - The IOS XE software adapter also boots the image when the one command
   that installs from bundle mode or on IOS XE 16 cannot extract it, with
   what the device boots now after it. When the one command from bundle
   mode fails for another reason, the adapter sets the boot statements back
   to the image that the device booted. They named `packages.conf` first,
-  so a reload could boot another release.
+  so a reload could boot another release. [#937]
 - The IOS XE software adapter sends an install RPC over NETCONF only when
   the device runs no other install operation. IOS XE 17.15 replies `<ok/>`
   to an install RPC that arrives while another one runs, and then drops it
@@ -120,26 +152,33 @@
   C1111 frees the space of the deleted files up to 30 seconds after the
   remove ends, so prepare failed with `bootflash: has <n> bytes free`
   although the remove had made the room. [#941]
+- `adapters.adapter.DeviceAdapter`, `device.SoftwareAdapter` and
+  `yp.engine.YangPushBackend` are abstract actors instead of classes. Each
+  device adapter, software adapter and YANG-push backend is one actor that
+  inherits from its base. Before, a class held the methods and forwarded
+  most calls to an actor that held the state. [#912]
 
 ### Fleet Manager
 - The flotillas write device logs at `debug`. A device's `debug/log-level`
-  still sets another level.
+  still sets another level. [#953]
 - The web UI removes devices from a campaign: those selected in the
   campaign page's device table, in one write, or one device from its page
-  in the campaign.
+  in the campaign. [#934]
 - The web UI's campaign page has Add devices, which picks devices and an
   image per model as the New campaign page does. Each model starts with
-  the image that the campaign's devices of that model install.
+  the image that the campaign's devices of that model install. [#934]
 - A fleet device's `upgrade-checks/excluded-interface` names interfaces
   that the interfaces check reports but does not wait for: regular
   expressions that match whole interface names, such as `Cellular.*`. An
   expression that is not valid fails the edit. [#928]
 - A campaign estimates a member's upgrade from the software type of the
   `os` that its device reports, as its flotilla picks the software adapter.
-  A member whose device has not reported an `os` is in no window, held as
-  `no-platform`, with an alarm. The campaign keeps the last `os` that each
-  device reported. `no-software-type` holds a member whose `os` has no
-  software type. [#913]
+  Before, it used the IOS XE estimates for every device that is not a mock.
+  A member without an estimate is in no window, and its `device-status` has
+  `held` set to `not-in-fleet`, `no-platform` when its device has not
+  reported an `os`, or `no-software-type` when the `os` has no software
+  type. The plan alarm names these members. The campaign keeps the last
+  `os` that each device reported. [#906] [#909] [#913]
 - The web UI's add and import device forms have IOS XE CLI and SCP boxes
   under Over SSH, on port 22 or the port typed. SCP is on by default and
   gives a device with an address the `scp` extra adapter, which sends it
@@ -169,24 +208,37 @@
   that moves or renames the file of such a member's image fails and
   changes nothing, with "upgrade-campaign NAME keeps the image file of
   DEVICES: it has let each prepare or released it". The images page then
-  moves the file back. A new `url-base` is taken at any time.
+  moves the file back. A new `url-base` is taken at any time. [#915]
 - The flotilla's device-health has a `secrets` pre-check. It refuses an
   upgrade to a release before 17 while the running configuration of the
   device has a type 9 user or enable secret, which such a release cannot
   read. It reads the secrets over the `iosxe-cli` adapter, and passes on a
   device without it. A fleet device's `upgrade-checks/secrets-check` false
-  turns it off.
+  turns it off. [#936]
 - `acton build webui` in `fleetmgr` builds the web UI into `webui/build`,
   through a generator in `fleetmgr/Build.act` [acton#3510]. `just gen-webui`
   is removed. npm writes straight to the output of `acton build`, so its
-  output shows as it runs [acton#3516].
+  output shows as it runs [acton#3516]. [#942] [#949]
+- Fixed flotillas that kept running after fleetmgr was killed or crashed.
+  Each flotilla exits when its standard input ends, and fleetmgr holds the
+  other end. [#948]
+- The web UI has a login page, and shows the user who is logged in with a
+  Log out button. [#955]
+- Fixed the state of a large running campaign falling further behind in
+  the web UI while fleetmgr's memory grew. The campaign published its whole
+  state about once a second, faster than one state of 80,000 members could
+  be converted. A campaign now publishes its next state only after the last
+  one has arrived. [#951]
 
 ### Dependencies
 
 #### Acton
 - Requires Acton newer than 0.32.0, for the `Show` and `Bool` protocols
-  [acton#3449] and the client address and port of `http.Request`
-  [acton#3495].
+  [acton#3449], the client address and port of `http.Request`
+  [acton#3495], the `cptr` type of acton-ssh and acton-lmdb [acton#3509],
+  the `None` that stdin handlers get at the end of stdin [acton#3508], and
+  the generators that build the Fleet Manager web UI [acton#3510]
+  [acton#3516].
 
 #### acton-yang
 - Fixed `Statement.pryang()` printing an empty argument without quotes, as
@@ -196,10 +248,30 @@
   gave an empty key name. [acton-yang#575]
 - Builds with Acton's `Show` and `Bool` protocols [acton#3449].
   [acton-yang#578] [#899]
+- `from_data` keeps one path list as it walks the data, instead of
+  allocating a new list at each node and list entry. Resolving the keys of
+  a RESTCONF path builds the path of the list once. [acton-yang#583]
+  [acton-yang#584] [#947]
+- `ToGdataPrevWrapper.update` takes an optional `done`, which it calls once
+  the receiver has returned for the tree, also when the conversion or the
+  receiver fails. A transform actor that passes `done` to `update_oper` can
+  send its next tree only after the last one has arrived. `update` also
+  takes a `gdata` tree, which it passes on without a conversion.
+  [acton-yang#582] [#951]
 
 #### acton-ssh
 - Builds with Acton's `Show` and `Bool` protocols [acton#3449].
   [acton-ssh#32] [#899]
+- Fixed the `scp` extra adapter failing with `Write failed` on IOS XE
+  16.8.1, which takes the quotes around the remote path as part of the
+  path. A path that needs no quotes in a POSIX shell goes without them.
+  [acton-ssh#36] [#940]
+- Fixed a crash when an SSH client or server that failed to start is
+  closed, and a race in which a new session of an SSH server read the
+  server's list of sessions from another worker. [acton-ssh#34] [#940]
+- An accepted SSH pipe gives the user that logged in and the addresses and
+  ports of both ends, with `user()` and `endpoints()`. The NETCONF server
+  reads them for NACM and its log. [acton-ssh#37] [#958]
 
 #### acton-lmdb
 - Builds with Acton's `Show` and `Bool` protocols [acton#3449].
@@ -209,20 +281,42 @@
 - Updated for Acton's `Show` and `Bool` protocols [acton#3449]. [actmf#82]
   [#899]
 
+#### actsnmp
+- Builds with Acton's `Show` and `Bool` protocols [acton#3449].
+  [actsnmp#10] [#899]
+
 #### http-router
 - `access_log_middleware()` logs the `address` and `port` of the client in
   each `HTTP response` line. [#903]
 
+#### pipe
+- Closing one end of an actor pipe tells the peer. The peer's reader gets
+  an error after the data written before the close, and a restart from
+  either end opens both ends again. [pipe#1] [#947]
+
+### Documentation
+- The transforms guide shows how to write a Transform Actor, with an
+  example RFS transform whose actor watches an interface's link and reports
+  it in `sw:dynstate`. The transform function enables routing the first
+  time the link comes up and remembers that in `sw:memory`. [#911]
+
+### Testing & CI
+- CI and the REUSE check run for pull requests into any branch, such as
+  one stacked on another pull request. Pushes run CI only on main. [#938]
+- The `fleetmgr-webui` CI job runs `acton build webui` and fails when the
+  result differs from the committed `webui/build`. [#942]
+
 ### Compatibility Notes
 - Requires Acton newer than 0.32.0. [#899]
 - An app's `device_types.act` must define `software_types`, as
-  `stratoweave.build.device_types_source()` shows. An app that gave a
-  device type a `software_type` gives that software type for the `os` of
-  its devices instead. [#913]
+  `stratoweave.build.device_types_source()` shows. [#913]
 - `ncurl cli` shows text output nested by indentation. Pass `--format curly`
   for the curly-brace format. [#916]
 - The callback of `netconf.Client.list_schemas()` gets the text of the
   YANG library as a third argument, before the error. [#931]
+- Over RESTCONF and NETCONF, only the bootstrap user, or a user that a NACM
+  rule in `/nacm` permits, changes `/users`. Add a rule for the users who
+  manage users. [#946] [#958]
 
 ## [26.11] - 2026-11-30
 
@@ -412,12 +506,9 @@ Read the Compatibility Notes below.
   `declare_subscriptions()` of `DeviceMgr`, `ttt.Layer` and
   `adapters.adapter.DeviceAdapter` takes the data callback, and the layer's
   `delta`, as an action instead of a proc. [#763]
-- A device type names its software adapter with `software_type`, a
-  `SoftwareType`, instead of `software_adapter_type`. It holds the adapter's
-  factory and the estimates that planners read without an adapter:
-  `plan_estimate`, the seconds a whole upgrade takes, and `prepare_estimate`,
-  the seconds the copy of the image takes. The IOS XE type gives 395 and 130.
-  The unused `estimate(staged)` is removed. [#784]
+- A software adapter has a static `prepare_estimate()`: the seconds the copy
+  of the image takes, for planners. The IOS XE adapter gives 130. The unused
+  `estimate(staged)` is removed. [#784]
 - Reads of a transform's data no longer copy each list entry to add its keys
   when the entry already has them. In Fleet Manager with 10,000 devices, a
   read of the fleet configuration takes 37 ms instead of 45 ms. [#815]
@@ -2171,6 +2262,38 @@ next. Give it a spin. We’d love to hear what you think.
 [#900]: https://github.com/stratoweave/stratoweave/pull/900
 [#901]: https://github.com/stratoweave/stratoweave/pull/901
 [#903]: https://github.com/stratoweave/stratoweave/pull/903
+[#906]: https://github.com/stratoweave/stratoweave/pull/906
+[#907]: https://github.com/stratoweave/stratoweave/pull/907
+[#909]: https://github.com/stratoweave/stratoweave/pull/909
+[#911]: https://github.com/stratoweave/stratoweave/pull/911
+[#912]: https://github.com/stratoweave/stratoweave/pull/912
+[#913]: https://github.com/stratoweave/stratoweave/pull/913
+[#915]: https://github.com/stratoweave/stratoweave/pull/915
+[#916]: https://github.com/stratoweave/stratoweave/pull/916
+[#928]: https://github.com/stratoweave/stratoweave/pull/928
+[#929]: https://github.com/stratoweave/stratoweave/pull/929
+[#930]: https://github.com/stratoweave/stratoweave/pull/930
+[#931]: https://github.com/stratoweave/stratoweave/pull/931
+[#932]: https://github.com/stratoweave/stratoweave/pull/932
+[#934]: https://github.com/stratoweave/stratoweave/pull/934
+[#935]: https://github.com/stratoweave/stratoweave/pull/935
+[#936]: https://github.com/stratoweave/stratoweave/pull/936
+[#937]: https://github.com/stratoweave/stratoweave/pull/937
+[#938]: https://github.com/stratoweave/stratoweave/pull/938
+[#939]: https://github.com/stratoweave/stratoweave/pull/939
+[#940]: https://github.com/stratoweave/stratoweave/pull/940
+[#941]: https://github.com/stratoweave/stratoweave/pull/941
+[#942]: https://github.com/stratoweave/stratoweave/pull/942
+[#945]: https://github.com/stratoweave/stratoweave/pull/945
+[#946]: https://github.com/stratoweave/stratoweave/pull/946
+[#947]: https://github.com/stratoweave/stratoweave/pull/947
+[#948]: https://github.com/stratoweave/stratoweave/pull/948
+[#949]: https://github.com/stratoweave/stratoweave/pull/949
+[#951]: https://github.com/stratoweave/stratoweave/pull/951
+[#953]: https://github.com/stratoweave/stratoweave/pull/953
+[#955]: https://github.com/stratoweave/stratoweave/pull/955
+[#956]: https://github.com/stratoweave/stratoweave/pull/956
+[#958]: https://github.com/stratoweave/stratoweave/pull/958
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
@@ -2195,6 +2318,8 @@ next. Give it a spin. We’d love to hear what you think.
 [acton#3468]: https://github.com/actonlang/acton/pull/3468
 [acton#3471]: https://github.com/actonlang/acton/pull/3471
 [acton#3495]: https://github.com/actonlang/acton/pull/3495
+[acton#3508]: https://github.com/actonlang/acton/pull/3508
+[acton#3509]: https://github.com/actonlang/acton/pull/3509
 [acton#3510]: https://github.com/actonlang/acton/pull/3510
 [acton#3516]: https://github.com/actonlang/acton/pull/3516
 [acton-lmdb#6]: https://github.com/stratoweave/acton-lmdb/pull/6
@@ -2215,6 +2340,9 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-ssh#30]: https://github.com/actonlang/acton-ssh/pull/30
 [acton-ssh#31]: https://github.com/actonlang/acton-ssh/pull/31
 [acton-ssh#32]: https://github.com/actonlang/acton-ssh/pull/32
+[acton-ssh#34]: https://github.com/actonlang/acton-ssh/pull/34
+[acton-ssh#36]: https://github.com/actonlang/acton-ssh/pull/36
+[acton-ssh#37]: https://github.com/actonlang/acton-ssh/pull/37
 [acton-yang#541]: https://github.com/stratoweave/acton-yang/pull/541
 [acton-yang#544]: https://github.com/stratoweave/acton-yang/pull/544
 [acton-yang#545]: https://github.com/stratoweave/acton-yang/pull/545
@@ -2241,4 +2369,9 @@ next. Give it a spin. We’d love to hear what you think.
 [acton-yang#574]: https://github.com/stratoweave/acton-yang/pull/574
 [acton-yang#575]: https://github.com/stratoweave/acton-yang/pull/575
 [acton-yang#578]: https://github.com/stratoweave/acton-yang/pull/578
+[acton-yang#582]: https://github.com/stratoweave/acton-yang/pull/582
+[acton-yang#583]: https://github.com/stratoweave/acton-yang/pull/583
+[acton-yang#584]: https://github.com/stratoweave/acton-yang/pull/584
+[actsnmp#10]: https://github.com/stratoweave/actsnmp/pull/10
+[pipe#1]: https://github.com/actonlang/pipe/pull/1
 [pipe#2]: https://github.com/actonlang/pipe/pull/2
