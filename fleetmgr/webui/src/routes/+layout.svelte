@@ -57,8 +57,10 @@
     '/schedules/': 'Schedules',
     '/groups/': 'Redundancy groups'
   };
-  // A device as a campaign shows it sits under that campaign.
+  // A device as a campaign shows it sits under that campaign, and so does
+  // the page that adds devices to it.
   const CAMPAIGN_DEVICE = /^\/campaigns\/([^/]+)\/devices\/([^/]+)$/;
+  const CAMPAIGN_ADD = /^\/campaigns\/([^/]+)\/add$/;
 
   interface Crumb {
     href: string;
@@ -83,6 +85,17 @@
           { href: campaignHref(campaign), label: campaign, name: true }
         ],
         name: decodeURIComponent(inCampaign[2])
+      };
+    }
+    const adding = CAMPAIGN_ADD.exec(currentPathname);
+    if (adding) {
+      const campaign = decodeURIComponent(adding[1]);
+      return {
+        trail: [
+          { href: '/campaigns', label: 'Campaigns' },
+          { href: campaignHref(campaign), label: campaign, name: true }
+        ],
+        name: 'Add devices'
       };
     }
     for (const [prefix, label] of Object.entries(PARENTS)) {

@@ -62,6 +62,9 @@
   the entry's name. [#931]
 
 ### Fleet Manager
+- The web UI's campaign page has Add devices, which picks devices and an
+  image per model as the New campaign page does. Each model starts with
+  the image that the campaign's devices of that model install.
 - A fleet device's `upgrade-checks/excluded-interface` names interfaces
   that the interfaces check reports but does not wait for: regular
   expressions that match whole interface names, such as `Cellular.*`. An

@@ -123,6 +123,33 @@ export function withPreselected(
   return next;
 }
 
+/** The image the campaign's members of each model install, when they all
+ * install the same one and it lists the model: what devices added to the
+ * campaign start with. members and images are the campaign's, in its
+ * order; modelOf gives a member's model. */
+export function campaignPicks(
+  members: string[],
+  images: string[],
+  modelOf: (name: string) => string,
+  catalog: CatalogImage[]
+): Record<string, string> {
+  const byModel = new Map<string, Set<string>>();
+  members.forEach((name, i) => {
+    const model = modelOf(name);
+    const image = images[i] ?? '';
+    if (!model || !image) return;
+    const set = byModel.get(model);
+    if (set) set.add(image);
+    else byModel.set(model, new Set([image]));
+  });
+  const picks: Record<string, string> = {};
+  for (const [model, set] of byModel) {
+    const [image] = set;
+    if (set.size === 1 && imagesFor(model, catalog).some((i) => i.name === image)) picks[model] = image;
+  }
+  return picks;
+}
+
 /** The campaign members: each grouped device with the image picked for
  * its model, without the devices that leaveOut leaves out. A pick no image
  * of the model's list has counts as none. */

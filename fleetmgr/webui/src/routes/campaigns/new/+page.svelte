@@ -11,6 +11,7 @@
   import Steps from '#lib/core/ui/Steps.svelte';
   import { memberImages, modelGroups, targetCounts, withPreselected } from '#lib/software/campaign-images.ts';
   import { DATA_ROOT, campaignCreatePatch, validateNewCampaign, type Device } from '#lib/software/model.ts';
+  import LeaveOutChecks from '#lib/software/LeaveOutChecks.svelte';
   import ModelImages from '#lib/software/ModelImages.svelte';
   import {
     BANDWIDTH_ERROR,
@@ -193,30 +194,7 @@
           showErrors={touched}
           onpick={(model, image) => (picks = { ...picks, [model]: image })}
         />
-        {#if counts.onTarget > 0 || counts.newer > 0}
-          <div class="target-checks">
-            {#if counts.onTarget > 0}
-              <label class="check">
-                <input type="checkbox" bind:checked={leaveOnTarget} />
-                <span>
-                  Leave out the {devicesText(counts.onTarget)} that already
-                  {counts.onTarget === 1 ? 'runs its image' : 'run their image'}
-                </span>
-              </label>
-            {/if}
-            {#if counts.newer > 0}
-              <p class="downgrade">
-                {devicesText(counts.newer)}
-                {counts.newer === 1 ? 'runs' : 'run'} a newer release than {counts.newer === 1 ? 'its' : 'their'} image:
-                the campaign would downgrade {counts.newer === 1 ? 'it' : 'them'}.
-              </p>
-              <label class="check">
-                <input type="checkbox" bind:checked={leaveNewer} />
-                <span>Leave out the {devicesText(counts.newer)} on a newer release</span>
-              </label>
-            {/if}
-          </div>
-        {/if}
+        <LeaveOutChecks {counts} bind:leaveOnTarget bind:leaveNewer />
       {/if}
     </Section>
   </section>
@@ -318,24 +296,12 @@
     }
   }
 
-  .target-checks {
-    display: grid;
-    gap: 8px;
-    margin-top: 14px;
-  }
-
   .check {
     display: flex;
     align-items: center;
     gap: 8px;
     font-size: var(--sw-text-sm);
     cursor: pointer;
-  }
-
-  .downgrade {
-    margin: 4px 0 0;
-    font-size: var(--sw-text-sm);
-    color: var(--sw-warning);
   }
 
   .all-left-out {

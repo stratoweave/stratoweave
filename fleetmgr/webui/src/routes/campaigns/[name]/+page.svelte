@@ -44,7 +44,7 @@
   import { upgradeCounts } from '#lib/software/campaign-images.ts';
   import type { CatalogImage } from '#lib/software/images.ts';
   import { HELD_KINDS, HELD_KIND_LABEL, heldCounts, heldKind, type HeldKind } from '#lib/software/device-state.ts';
-  import { campaignDeviceHref } from '#lib/software/links.ts';
+  import { campaignDeviceHref, campaignHref } from '#lib/software/links.ts';
   import { nameMatcher } from '#lib/software/selection.ts';
   import { alreadyOnTarget } from '#lib/software/stages.ts';
   import {
@@ -662,6 +662,7 @@
       >
         Delete
       </button>
+      <a class="btn btn-secondary" href={`${campaignHref(campaign.name)}/add`}>Add devices</a>
       {#if campaign.adminState === 'plan'}
         <button
           class="btn btn-primary"

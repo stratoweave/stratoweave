@@ -101,6 +101,11 @@ Type check: `npm run check`. After UI changes: `just gen-webui`, then
   again, on the page of a member whose status for its `attempt` is
   `failed`, `rolled-back` or `not-started`, and for all such members on the
   campaign page, merges each member's `attempt` one higher.
+- Add devices, on the campaign page, merges new `device` entries, each
+  with its `image`, into the campaign. It does not offer the campaign's
+  own members, freed ones too: merged again, a member would only get a
+  new image. Each model starts with the image that the campaign's members
+  of that model install, when they all install the same one.
 - Progress is config-false `state` under each campaign, merged into GET
   responses; each `device-status` row also carries `version`, `model`,
   `stage`, `reason`, the `precheck` and `postcheck` verdicts, the `attempt`
