@@ -247,14 +247,16 @@ How the device gets to the target depends on what it boots and runs:
 | Boots `packages.conf` (install mode) | Adds the image, and activates it with a 30 minute auto-abort timer | Yes | `packages.conf` |
 | Boots `packages.conf` and runs IOS XE 16, over the CLI | Adds, activates and commits the image with one command | No | `packages.conf` |
 | Boots an image file (bundle mode) | Sets the boot statements to `packages.conf` and then the running image, saves them, and adds, activates and commits the image with one command | No | `packages.conf`, else the image it ran before |
-| Cannot add the image, as a C1111 with 17.15 cannot add 16.8.1 | Sets the boot statements to the image and then `packages.conf`, saves them, and reloads | No | The image file, else `packages.conf` of the release it ran before |
+| Cannot add the image, as a C1111 with 17.15 cannot add 16.8.1 | Sets the boot statements to the image and then what the device boots now, saves them, and reloads | No | The image file, else what it booted before |
 
 With a commit window, the adapter aborts the install when a post-check
 refuses or the commit fails. The device reloads to the release that it ran
 before, and the run ends `rolled-back`. A device that gets no commit within
 30 minutes goes back on its own. Without a commit window, nothing takes the
 device back. A post-check that refuses ends the run `failed`, with the
-device on the target.
+device on the target. When the one command of a device in bundle mode fails
+for another reason, the adapter sets the boot statements back to the image
+that the device booted, and saves them.
 
 The first row runs over NETCONF, or over the CLI when the device lacks the
 NETCONF modules. The other rows run over the IOS XE CLI adapter, and fail
@@ -341,11 +343,11 @@ than until a minute before the device goes back on its own.
   back to 16.8.1 failed. So a device on IOS XE 16 installs with the one
   command too. A release that it has added is removed first: the one
   command adds it again from the image file.
-- The adapter boots the image when the add fails with
+- The adapter boots the image when the add or the one command fails with
   `install-pkg-extract-fail` over NETCONF, or with `Install failed during
   package extraction` over the CLI. A C1111 with 17.15.04c or 17.15.06
   cannot extract an image of 16.8.1. Cleanup then removes nothing: ROMMON
-  boots `packages.conf` when the image fails.
+  boots what the device booted before when the image fails.
 
 ### Image transfer
 

@@ -75,6 +75,12 @@
   `packages.conf`, `write memory` saves that, and the device reloads. That
   release has no commit window. Commit and cleanup do nothing, and a
   rollback fails.
+- The IOS XE software adapter also boots the image when the one command
+  that installs from bundle mode or on IOS XE 16 cannot extract it, with
+  what the device boots now after it. When the one command from bundle
+  mode fails for another reason, the adapter sets the boot statements back
+  to the image that the device booted. They named `packages.conf` first,
+  so a reload could boot another release.
 
 ### Fleet Manager
 - The web UI removes devices from a campaign: those selected in the
