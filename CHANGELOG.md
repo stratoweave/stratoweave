@@ -35,6 +35,13 @@
   `set cli format curly` in operational mode, shows it in curly braces as
   before. The format applies to `show`, `show | compare`, `request` replies,
   notifications and monitor panes. [#916]
+- `ncurl cli` on a terminal says what it does while it starts: it connects,
+  says when the device is connected, counts the YANG modules it downloads,
+  compiles the schema and reads the running configuration. `--timeout`
+  limits the wait for each module, so a slow download of many modules no
+  longer fails the start. Compiling has no timeout. `SchemaRegistry` takes
+  `on_progress`, which gets each downloaded module and the start of a
+  compilation. [#929]
 
 ### Fleet Manager
 - A fleet device's `upgrade-checks/excluded-interface` names interfaces
