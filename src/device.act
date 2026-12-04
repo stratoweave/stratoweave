@@ -1697,9 +1697,8 @@ actor SchemaRegistry(on_progress: ?action(str, int, int, str) -> None=None, cach
 
     With a cache, a request that gives the text of the device's YANG library
     gets the modules from the cache entry of that library, without a
-    download. Downloaded modules go to the cache when they compile. When the
-    modules from the cache do not compile, the registry removes the entry and
-    reports a failed download, so that the device downloads the modules.
+    download. Downloaded modules go to the cache before they compile, so the
+    cache keeps them also when they do not compile.
 
     on_progress gets the stage of a fetch as (stage, done, total, detail):
 
@@ -1709,21 +1708,18 @@ actor SchemaRegistry(on_progress: ?action(str, int, int, str) -> None=None, cach
       modules, and ("cache-miss", 0, 0, entry) when there is no such entry
     - ("download", n, total, "") when the downloader has the n-th of total
       modules, or an error for it
-    - ("compile", count, count, "") when the compilation of count modules
-      starts
     - ("cache-save", count, count, entry) when the cache entry has the count
-      downloaded modules, and ("cache-drop", 0, 0, entry) when the registry
-      removed an entry whose modules do not compile
+      downloaded modules
+    - ("compile", count, count, "") when the compilation of count modules
+      starts, and ("compile-error", 0, 0, error) when the modules do not
+      compile
     """
     var store: dict[SchemaKey, yschema.DRoot] = {}
     var errors: dict[SchemaKey, Exception] = {}
     # Callbacks of the requests for schemas that are being fetched or compiled
     var waiting: dict[SchemaKey, list[action(?SchemaKey, ?Exception) -> None]] = {}
-    # The YANG library text of each schema being fetched with the cache, and
-    # whether its modules came from the cache
-    var libraries: dict[SchemaKey, (library: str, cached: bool)] = {}
-    # The downloaded modules of the schemas being compiled, for the cache
-    var downloaded: dict[SchemaKey, list[(module: str, text: str)]] = {}
+    # The YANG library text of each schema being downloaded for the cache
+    var libraries: dict[SchemaKey, str] = {}
 
     def _report(stage: str, done: int, total: int, detail: str=""):
         p = on_progress
@@ -1757,11 +1753,10 @@ actor SchemaRegistry(on_progress: ?action(str, int, int, str) -> None=None, cach
             entry = swyc.library_fingerprint(library)
             texts = c.read(entry, sorted(key.modules))
             if texts is not None:
-                libraries[key] = (library=library, cached=True)
                 _report("cache-hit", len(texts), len(texts), entry)
                 _compile(key, texts, transforms)
                 return False
-            libraries[key] = (library=library, cached=False)
+            libraries[key] = library
             _report("cache-miss", 0, 0, entry)
         return True
 
@@ -1774,10 +1769,16 @@ actor SchemaRegistry(on_progress: ?action(str, int, int, str) -> None=None, cach
         """Compile the fetched schema and add it to the registry
 
         modules gives each text of yang_src as name@revision, in the same
-        order. With them, the texts go to the cache when they compile.
+        order. With them, the texts go to the cache before they compile.
         """
-        if key in libraries and len(modules) == len(yang_src):
-            downloaded[key] = [(module=modules[i], text=yang_src[i]) for i in range(len(modules))]
+        library = libraries.pop_def(key, "")
+        c = cache
+        if c is not None and library != "" and len(modules) == len(yang_src):
+            # The write ends before a device uses the schema, so that a
+            # program that ends soon after keeps the modules.
+            entry = swyc.library_fingerprint(library)
+            if c.write(entry, library, [(module=modules[i], text=yang_src[i]) for i in range(len(modules))]):
+                _report("cache-save", len(modules), len(modules), entry)
         _compile(key, yang_src, transforms)
 
     def _compile(key: SchemaKey, yang_src: list[str], transforms: list[SchemaTreeTransform]) -> None:
@@ -1793,31 +1794,11 @@ actor SchemaRegistry(on_progress: ?action(str, int, int, str) -> None=None, cach
             done(None, SchemaFetchError("Failed to download YANG modules: {error}"))
 
     def _on_compiled(key: SchemaKey, schema: ?yschema.DRoot, error: ?Exception) -> None:
-        lib = libraries.get(key)
-        if key in libraries:
-            del libraries[key]
-        mods = downloaded.pop_def(key, [])
-        c = cache
         if schema is not None:
             store[key] = schema
-            if c is not None and lib is not None:
-                if not lib.cached and len(mods) > 0:
-                    # The cache has the modules before a device uses the
-                    # schema, so that a program that ends soon after keeps them.
-                    entry = swyc.library_fingerprint(lib.library)
-                    if c.write(entry, lib.library, mods):
-                        _report("cache-save", len(mods), len(mods), entry)
         elif error is not None:
-            if c is not None and lib is not None:
-                if lib.cached:
-                    # The device downloads the modules on its next attempt.
-                    entry = swyc.library_fingerprint(lib.library)
-                    c.drop(entry)
-                    _report("cache-drop", 0, 0, entry)
-                    for done in waiting.pop_def(key, []):
-                        done(None, SchemaFetchError("The YANG modules in the cache do not compile: {error}"))
-                    return
             errors[key] = error
+            _report("compile-error", 0, 0, str(error))
         for done in waiting.pop_def(key, []):
             if key in errors:
                 done(None, errors[key])

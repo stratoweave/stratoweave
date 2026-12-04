@@ -184,6 +184,74 @@ actor _test_schema_compile_error_kept(t: testing.EnvT):
 
 
 
+actor _test_schema_compile_error_reported(t: testing.EnvT):
+    """The registry reports a failed compilation with its error"""
+    key = swds.schema_key([(name="broken", revision=None)])
+    var events: list[str] = []
+    var details: list[str] = []
+
+    def on_progress(stage: str, n: int, total: int, detail: str):
+        events.append("{stage} {n}/{total}")
+        details.append(detail)
+
+    def on_ready(k: ?swds.SchemaKey, error: ?Exception):
+        want = ["compile 1/1", "compile-error 0/0"]
+        if error is None:
+            t.failure(ValueError("broken YANG compiled"))
+        elif events != want:
+            t.failure(ValueError("expected {want}, got {events}"))
+        elif details[1] != str(error):
+            t.failure(ValueError("expected the error {str(error)}, got {details[1]}"))
+        else:
+            t.success()
+
+    def __startup__():
+        registry = swdev.SchemaRegistry(on_progress)
+        registry.request_schema(on_ready, key)
+        registry.add_schema(key, [BROKEN_YANG])
+
+
+
+proc def _test_schema_cache_keeps_modules_that_do_not_compile(t: testing.EnvT):
+    """Downloaded modules go to the cache before they compile, also when
+    they do not compile"""
+    fc = file.FileCap(t.env.cap)
+    directory = file.FS(fc).mktmpdir("test_schema_cache_")
+    TestSchemaCacheKeepsActor(t=t, fc=fc, directory=directory)
+
+
+actor TestSchemaCacheKeepsActor(t: testing.EnvT, fc: file.FileCap, directory: str):
+    cache = swyc.YangCache(fc, directory, t.log_handler)
+    fs = file.FS(fc)
+    key = swds.schema_key([(name="broken", revision=None)])
+    library = "<data>the library of broken</data>"
+    var events: list[str] = []
+
+    def on_progress(stage: str, n: int, total: int, detail: str):
+        events.append("{stage} {n}/{total}")
+
+    def on_ready(k: ?swds.SchemaKey, error: ?Exception):
+        want = ["library 0/0", "cache-miss 0/0", "cache-save 1/1", "compile 1/1", "compile-error 0/0"]
+        texts = cache.read(swyc.library_fingerprint(library), ["broken@"])
+        await async fs.rmtree(directory)
+        if error is None:
+            t.failure(ValueError("broken YANG compiled"))
+        elif events != want:
+            t.failure(ValueError("expected {want}, got {events}"))
+        elif texts != [BROKEN_YANG]:
+            t.failure(ValueError("expected the cache to have the module, got {texts}"))
+        else:
+            t.success()
+
+    def __startup__():
+        registry = swdev.SchemaRegistry(on_progress, cache)
+        if registry.request_schema(on_ready, key, library):
+            registry.add_schema(key, [BROKEN_YANG], [], ["broken@"])
+        else:
+            t.failure(ValueError("an empty cache should ask for a download"))
+
+
+
 actor _test_schema_fetch_failure(t: testing.EnvT):
     """A failed download is reported to the waiting requests and is not kept"""
     registry = swdev.SchemaRegistry()
@@ -350,8 +418,8 @@ proc def _test_schema_from_cache(t: testing.EnvT):
 
 
 proc def _test_schema_cache_does_not_compile(t: testing.EnvT):
-    """Modules in the cache that do not compile leave the cache, and the
-    device downloads them"""
+    """Modules in the cache that do not compile stay in the cache, and the
+    device gets the compile error without a download"""
     _cache_test(t, True)
 
 
@@ -372,6 +440,8 @@ actor TestSchemaCacheActor(t: testing.EnvT, ms: ypms.MockSchema, fc: file.FileCa
     var port = 0
     var downloads = 0
     var first_downloads = 0
+    # The number of modules in the schema of the first device
+    var total = 0
     var entry_name = ""
     var events: list[str] = []
     # The entries that the cache events name
@@ -393,30 +463,27 @@ actor TestSchemaCacheActor(t: testing.EnvT, ms: ypms.MockSchema, fc: file.FileCa
         else:
             t.success()
 
-    def verify(s: ypms.YpMockServer, schema: yschema.DRoot):
-        total = len(_modules(schema))
+    def verify(s: ypms.YpMockServer):
         want = ["library 0/0", "cache-hit {total}/{total}", "compile {total}/{total}"]
-        want_downloads = first_downloads
         if broken:
-            want = want + ["cache-drop 0/0", "library 0/0", "cache-miss 0/0"]
-            want = want + ["download {n}/{total}" for n in range(1, total + 1)]
-            want = want + ["compile {total}/{total}", "cache-save {total}/{total}"]
-            want_downloads += total
+            want.append("compile-error 0/0")
+        entries = [e for e in fs.listdir(root) if not e.startswith(".")]
         if events != want:
             finish(s, ValueError("expected {want}, got {events}"))
         elif entries_named != {entry_name}:
             finish(s, ValueError("expected the cache events to name {entry_name}, got {entries_named}"))
-        elif downloads != want_downloads:
-            finish(s, ValueError("expected {want_downloads} module downloads, got {downloads}"))
+        elif entries != [entry_name]:
+            finish(s, ValueError("expected the cache to keep {entry_name}, got {entries}"))
+        elif downloads != first_downloads:
+            finish(s, ValueError("expected {first_downloads} module downloads, got {downloads}"))
         else:
             finish(s, None)
 
     def check_second(s: ypms.YpMockServer, dev: swdev.DeviceMgr):
-        schema = dev.get_fetched_schema()
-        if schema is not None:
+        if dev.get_fetched_schema() is not None or "compile-error 0/0" in events:
             # The last downloads may arrive while check_second() waits for
             # the device. They are handled before a later message.
-            after 0: verify(s, schema)
+            after 0: verify(s)
         else:
             after 0.05: check_second(s, dev)
 
@@ -437,7 +504,9 @@ actor TestSchemaCacheActor(t: testing.EnvT, ms: ypms.MockSchema, fc: file.FileCa
         check_second(s, _device(t, swdev.SchemaRegistry(on_progress, cache), "dev-b", port))
 
     def check_first(s: ypms.YpMockServer, dev: swdev.DeviceMgr):
-        if dev.get_fetched_schema() is not None:
+        schema = dev.get_fetched_schema()
+        if schema is not None:
+            total = len(_modules(schema))
             after 0: start_second(s)
         else:
             after 0.05: check_first(s, dev)

@@ -55,11 +55,15 @@
   device gets the modules from the cache, without a download. The cache is
   in `ncurl/yang` in the user's cache folder; `--yang-cache` names another
   folder, or turns the cache off when empty. `SchemaRegistry` takes the
-  `yang_cache.YangCache`. Modules from the cache that do not compile leave
-  the cache, and the device downloads them. On a terminal, `ncurl cli`
-  shows the `content-id` or `module-set-id` of the device's YANG library,
-  and whether the cache had the entry or saved it, with the first digits of
-  the entry's name. [#931]
+  `yang_cache.YangCache`. On a terminal, `ncurl cli` shows the
+  `content-id` or `module-set-id` of the device's YANG library, and whether
+  the cache had the entry or saved it, with the first digits of the entry's
+  name. [#931]
+- The YANG module cache keeps the modules that a device sends also when
+  they do not compile, so that the next start does not download them
+  again. `ncurl cli` gives the compile error. Before, it said only that it
+  had no schema. `SchemaRegistry` reports the error to `on_progress` as the
+  `compile-error` stage. [#935]
 
 ### Fleet Manager
 - The web UI removes devices from a campaign: those selected in the
