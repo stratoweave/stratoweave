@@ -208,6 +208,7 @@ import yang.gdata as gdata
 
 actor InterfaceTransform(path: ttt.Path,
                          update_dynstate: action(?InterfaceDynstate) -> None,
+                         dynstate: ?InterfaceDynstate,
                          dev: swdev.DeviceMgr):
     subs = gdata.SubscriptionManager(swdev.DeviceTreeProvider(dev), str(path))
     interfaces = ietf_oper.subs.interfaces.interface
