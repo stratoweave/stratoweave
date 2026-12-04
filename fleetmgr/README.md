@@ -169,6 +169,9 @@ member added later, also while the campaign runs, is acquired the same way.
 In `run`, the campaign removes the veto of a member when it releases the
 member in a window, and puts the veto back when the member is done.
 
+What an install does to an IOS XE device, by what the device boots and
+runs, is in the IOS XE section of `docs/reference/software-upgrade.md`.
+
 A member's `device-status` shows the attempt that counts for the member.
 Of the attempts that its device reports for the campaign's name, that is
 the one `in-progress`, and else the member's `attempt` for the member's

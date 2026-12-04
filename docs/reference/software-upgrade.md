@@ -231,6 +231,43 @@ While prepare or install runs, the adapter can tell the device's
 
 ## IOS XE
 
+### What an install does to the device
+
+An install reloads the device once. Before that, prepare copies the image to
+bootflash and checks it, with no outage. When bootflash lacks the room, it
+first removes the software that the device does not run, as cleanup does
+after the commit. With the IOS XE CLI adapter, the install does not start
+while the running configuration has changes that `write memory` has not
+saved.
+
+How the device gets to the target depends on what it boots and runs:
+
+| The device | The install | Commit window | The device then boots |
+| --- | --- | --- | --- |
+| Boots `packages.conf` (install mode) | Adds the image, and activates it with a 30 minute auto-abort timer | Yes | `packages.conf` |
+| Boots `packages.conf` and runs IOS XE 16, over the CLI | Adds, activates and commits the image with one command | No | `packages.conf` |
+| Boots an image file (bundle mode) | Sets the boot statements to `packages.conf` and then the running image, saves them, and adds, activates and commits the image with one command | No | `packages.conf`, else the image it ran before |
+| Cannot add the image, as a C1111 with 17.15 cannot add 16.8.1 | Sets the boot statements to the image and then `packages.conf`, saves them, and reloads | No | The image file, else `packages.conf` of the release it ran before |
+
+With a commit window, the adapter aborts the install when a post-check
+refuses or the commit fails. The device reloads to the release that it ran
+before, and the run ends `rolled-back`. A device that gets no commit within
+30 minutes goes back on its own. Without a commit window, nothing takes the
+device back. A post-check that refuses ends the run `failed`, with the
+device on the target.
+
+The first row runs over NETCONF, or over the CLI when the device lacks the
+NETCONF modules. The other rows run over the IOS XE CLI adapter, and fail
+without it.
+
+So a C1111 that goes from 17.15 down to 16.8.1 ends up in bundle mode. Its
+next install, as back to 17.15, puts it in install mode again. IOS XE 16
+cannot read the type 9 secrets that 17 saves, so after such a downgrade,
+users with those secrets cannot log in. The `secrets` pre-check of fleetmgr
+refuses that downgrade.
+
+### Steps
+
 `IosXeSoftwareAdapter` in `src/adapters/software_iosxe.act` runs each step
 over NETCONF when the device has the module for it, and over the IOS XE CLI
 adapter when the device has that as an extra adapter and lacks the module,
@@ -256,6 +293,7 @@ than until a minute before the device goes back on its own.
 | prepare | `xcopy` from `url-base` + `image-path` to bootflash, or `copy` of `Cisco-IOS-XE-rpc` with a transfer VRF | `copy` |
 | prepare with the SCP adapter | `put` of `image-path` to bootflash | `put` of `image-path` to bootflash |
 | install | `install` (add only), then `activate` with a 30 minute auto-abort timer | `install add`, then `install activate auto-abort-timer 30` |
+| install on IOS XE 16 or from bundle mode | none | `install add file ... activate commit`, after `boot system` and `write memory` in bundle mode |
 | commit | `install-commit` | `install commit` |
 | rollback | `abort` | `install abort` |
 | cleanup | `remove` of the inactive software | `install remove inactive` |
@@ -296,29 +334,18 @@ than until a minute before the device goes back on its own.
 - With the CLI adapter, install refuses to start when the running
   configuration has changes that `write memory` has not saved, because the
   reboot would lose them.
-- A device in bundle mode, which booted a `.bin`, takes no `install add`
-  alone. Over the CLI the adapter converts it: `boot system` names
-  `packages.conf` and then the running image, `write memory` saves that,
-  and `install add file ... activate commit` adds, activates and commits in
-  one command. That release has no commit window and no abort.
-- A device that runs IOS XE 16 in install mode installs with the same one
-  command, over the CLI. On a C1111 with 16.8.1, `install activate` with
-  the auto-abort timer waited until its SSH session closed, and from
-  17.9.5a `install abort` back to 16.8.1 failed, so a commit window cannot
-  take the device back. A release that it has added is removed first: the
-  one command adds it again from the image file.
-- A device that refuses to add the image because it cannot extract it,
-  with `install-pkg-extract-fail` over NETCONF or `Install failed during
-  package extraction` over the CLI, boots the image in bundle mode
-  instead, over the CLI: `boot system` names the image and then
-  `packages.conf`, `write memory` saves that, and `reload` boots the
-  image. A C1111 with IOS XE 17.15.04c or 17.15.06 cannot extract an image
-  of 16.8.1. The release has no
-  commit window: commit and cleanup do nothing, and the rollback fails, so
-  a post-check that refuses ends the run `failed` with the device on the
-  target. Cleanup keeps the packages that `packages.conf` names: ROMMON
-  boots them when the image fails. Without the CLI adapter the install
-  fails.
+- A device in bundle mode takes no `install add` alone, so its install
+  uses the one command.
+- On a C1111 with 16.8.1, `install activate` with the auto-abort timer
+  waited until its SSH session closed, and from 17.9.5a `install abort`
+  back to 16.8.1 failed. So a device on IOS XE 16 installs with the one
+  command too. A release that it has added is removed first: the one
+  command adds it again from the image file.
+- The adapter boots the image when the add fails with
+  `install-pkg-extract-fail` over NETCONF, or with `Install failed during
+  package extraction` over the CLI. A C1111 with 17.15.04c or 17.15.06
+  cannot extract an image of 16.8.1. Cleanup then removes nothing: ROMMON
+  boots `packages.conf` when the image fails.
 
 ### Image transfer
 
