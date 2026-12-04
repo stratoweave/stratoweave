@@ -169,6 +169,9 @@ member added later, also while the campaign runs, is acquired the same way.
 In `run`, the campaign removes the veto of a member when it releases the
 member in a window, and puts the veto back when the member is done.
 
+What an install does to an IOS XE device, by what the device boots and
+runs, is in the IOS XE section of `docs/reference/software-upgrade.md`.
+
 A member's `device-status` shows the attempt that counts for the member.
 Of the attempts that its device reports for the campaign's name, that is
 the one `in-progress`, and else the member's `attempt` for the member's
@@ -645,6 +648,15 @@ device for a check only while it runs, every `poll-period` seconds, default
   neighbor detail` lists. The pre-check passes on the first read and
   records them. The post-check wants the same neighbors, each in the same
   state: none missing, none new.
+
+A fourth check, `secrets`, is a pre-check only. It refuses an upgrade to a
+release before 17 while the running configuration has a type 9 user or
+enable secret, which such a release cannot read: after the reload, no user
+with that secret can log in, as on a C1111 that boots 16.8.1 with the
+configuration that 17 saved. It reads the secrets over the `iosxe-cli`
+adapter (`show running-config`, the types only), at once and again each
+poll period while the read fails, and passes on a device without that
+adapter. A fleet device's `upgrade-checks/secrets-check` false turns it off.
 
 A check judges the reads delivered after it started, so a post-check cannot
 pass on numbers read before the reload; a periodic subscription delivers

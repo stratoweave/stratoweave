@@ -1,17 +1,21 @@
 """Device-health RFS service: three checks read off the device, each one of
-the device's software upgrade pre-checks and post-checks.
+the device's software upgrade pre-checks and post-checks, and a pre-check
+of the secrets of the configuration.
 
 bgp: BGP session state and prefix counts. interfaces: the interfaces that
 are up with their line protocol up, what `show interfaces | inc up, line
 protocol is up` lists; the excluded ones are reported but decide nothing.
 ospf: the OSPF neighbors and their adjacency state, what `show ip ospf
-neighbor detail` lists.
+neighbor detail` lists. secrets: the types of the user and enable
+secrets, which the target release must read.
 """
 
 import yang.gdata as ygdata
 
 import stratoweave.device as swdev
 import stratoweave.ttt as ttt
+import stratoweave.adapters.iosxe_cli_data as xecli_data
+import stratoweave.adapters.iosxe_cli_yang as xecli_yang
 
 import flotilla.excluded_interfaces as excluded_interfaces
 import flotilla.layers.base_0 as base
@@ -26,6 +30,13 @@ INTERFACES = "interfaces"
 OSPF = "ospf"
 # Each check is registered with the software manager under its name.
 CHECKS = [BGP, INTERFACES, OSPF]
+# A pre-check alone.
+SECRETS = "secrets"
+
+# The first release that reads a type 9 secret. On a C1111, 16.8.1 rejects
+# the type 9 user secret that 17 saves, so the user cannot log in after the
+# reload.
+TYPE_9_FIRST_RELEASE = 17
 
 # The interfaces the missing rule leaves out, and the ones the less rule
 # counts.
@@ -36,6 +47,7 @@ type Verdict = (ok: bool, detail: str)
 type Neighbor = (address: str, session_state: str, advertised: int, received: int)
 type Interface = (name: str, admin_status: str, oper_status: str)
 type OspfNeighbor = (neighbor_id: str, interface: str, address: str, state: str)
+type Secret = (name: str, type: u64)
 
 
 def read_neighbors(root: ?iosxe_oper.root) -> list[Neighbor]:
@@ -238,6 +250,48 @@ def ospf_postcheck_rule(ns: list[OspfNeighbor], baseline: list[OspfNeighbor]) ->
     return (ok=True, detail="at the baseline: {len(baseline)} OSPF neighbors")
 
 
+def read_secrets(root: ?ygdata.Node) -> list[Secret]:
+    """Whose secrets the configuration has, and their types, out of a read
+    of the IOS XE CLI adapter."""
+    out: list[Secret] = []
+    for s in xecli_data.root.from_gdata(root).secrets.secret:
+        t = s.type
+        if t is not None:
+            out.append((name=s.name, type=t))
+    return out
+
+
+def release_major(release: str) -> ?int:
+    """The first component of a release, as 16 of 16.08.01, or None."""
+    first = release.split(".")[0]
+    if len(first) == 0 or not all([c in "0123456789" for c in first]):
+        return None
+    return int(first)
+
+
+def secrets_precheck_rule(target: ?str, secrets: list[Secret]) -> Verdict:
+    """Can the target release read the secrets: a release before 17 cannot
+    read a type 9 secret."""
+    nine = [s.name for s in secrets if s.type == u64(9)]
+    if len(nine) == 0:
+        return (ok=True, detail="no type 9 secret")
+    if target is None:
+        return (ok=True, detail="no target release")
+    t = target!
+    major = release_major(t)
+    if major is not None and major < TYPE_9_FIRST_RELEASE:
+        if len(nine) == 1:
+            return (ok=False, detail="{nine[0]} has a type 9 secret, which {t} cannot read")
+        names = " and ".join(nine)
+        return (ok=False, detail="{names} have type 9 secrets, which {t} cannot read")
+    return (ok=True, detail="{t} reads type 9 secrets")
+
+
+def secrets_filter() -> ygdata.FNode:
+    """Select the secrets that the IOS XE CLI adapter reads."""
+    return ygdata.FNode(children=[ygdata.FNode(ygdata.Id(xecli_yang.NS, "secrets"))])
+
+
 class DeviceHealth(base.DeviceHealth):
     def transform(self, i, di, dynstate):
         # An expression that is not valid fails the edit.
@@ -254,7 +308,8 @@ actor DeviceHealthTransform(
 ):
     """Gates the device's software upgrade on its BGP sessions, its
     interfaces and its OSPF neighbors: one pre-check and one post-check
-    each.
+    each. With secrets_check, also on the secrets of its configuration:
+    one pre-check.
 
     update_dynstate is never called and dynstate is never set: the model's
     empty dynstate container exists only so the generator gives this
@@ -264,6 +319,7 @@ actor DeviceHealthTransform(
     var interfaces_dst: ?ygdata.Dst = None
     var ospf_dst: ?ygdata.Dst = None
     var registered = False
+    var secrets_check = False
     var period = 2.0
     # How long each check waits for a read it can pass on.
     var precheck_wait = 45.0
@@ -402,11 +458,34 @@ actor DeviceHealthTransform(
         rounds[name] = r
         after budget: expire(name, r, budget)
         declare()
+        if name == SECRETS:
+            read_device_secrets(r)
 
     def expire(name: str, r: int, budget: float) -> None:
         if rounds.get_def(name, 0) == r and kind_of(name) != "":
             seen = last_seen.get_def(name, "")
             answer(name, False, "{seen} after {int(budget)}s")
+
+    def read_device_secrets(r: int) -> None:
+        """Read the secrets for the pre-check of round r, and again each
+        period while the read fails. The IOS XE CLI adapter reads them, and
+        it alone boots an image that the device cannot add, so a device
+        without it passes. A read answers at once: the secrets do not
+        change on their own."""
+        if rounds.get_def(SECRETS, 0) != r or kind_of(SECRETS) == "":
+            return
+        if xecli_yang.MODULE not in dev.get_modules().0:
+            answer(SECRETS, True, "not read: the device has no IOS XE CLI adapter")
+            return
+        def on_secrets(root: ?ygdata.Node, error: ?Exception) -> None:
+            if rounds.get_def(SECRETS, 0) != r or kind_of(SECRETS) == "":
+                return
+            if read_failed(SECRETS, error):
+                after period: read_device_secrets(r)
+                return
+            v = secrets_precheck_rule(dev.get_dmc().software.target_release, read_secrets(root))
+            answer(SECRETS, v.ok, v.detail)
+        dev.get(on_secrets, secrets_filter())
 
     def check(name: str, kind: str) -> action(action(bool, str) -> None) -> None:
         """The check name of kind, as the software manager calls it."""
@@ -414,13 +493,19 @@ actor DeviceHealthTransform(
             start(name, kind, cb)
         return run
 
-    def register() -> None:
+    def register(secrets: bool) -> None:
         if not registered:
             registered = True
             swmgr = dev.get_swmgr()
             for name in CHECKS:
                 swmgr.add_precheck(name, check(name, "precheck"))
                 swmgr.add_postcheck(name, check(name, "postcheck"))
+        if secrets != secrets_check:
+            secrets_check = secrets
+            if secrets:
+                dev.get_swmgr().add_precheck(SECRETS, check(SECRETS, "precheck"))
+            else:
+                dev.get_swmgr().remove_precheck(SECRETS)
 
     def unregister() -> None:
         if registered:
@@ -429,6 +514,9 @@ actor DeviceHealthTransform(
             for name in CHECKS:
                 swmgr.remove_precheck(name)
                 swmgr.remove_postcheck(name)
+        if secrets_check:
+            secrets_check = False
+            dev.get_swmgr().remove_precheck(SECRETS)
 
     def on_conf(conf: y_0.stratoweave_rfs__rfs__device_health) -> None:
         if subscriptions is None:
@@ -441,7 +529,7 @@ actor DeviceHealthTransform(
         postcheck_wait = float(conf.postcheck_wait)
         excluded = conf.excluded_interface
         if conf.enabled:
-            register()
+            register(conf.secrets_check)
         else:
             unregister()
             # The manager no longer waits for the checks that run.
