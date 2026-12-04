@@ -59,7 +59,7 @@
   the cache, and the device downloads them. On a terminal, `ncurl cli`
   shows the `content-id` or `module-set-id` of the device's YANG library,
   and whether the cache had the entry or saved it, with the first digits of
-  the entry's name.
+  the entry's name. [#931]
 
 ### Fleet Manager
 - A fleet device's `upgrade-checks/excluded-interface` names interfaces
@@ -144,7 +144,7 @@
 - `ncurl cli` shows text output nested by indentation. Pass `--format curly`
   for the curly-brace format. [#916]
 - The callback of `netconf.Client.list_schemas()` gets the text of the
-  YANG library as a third argument, before the error.
+  YANG library as a third argument, before the error. [#931]
 
 ## [26.11] - 2026-11-30
 
