@@ -30,6 +30,13 @@
   `address` and `port` of the client. [#903]
 
 ### Devices & Adapters
+- An empty algorithm list in a device's `ssh` container offers each
+  algorithm that the SSH library supports, except `none`. Before, it
+  offered the library defaults only. The library defaults come first, so a
+  device that has one of them negotiates the same algorithm as before. A
+  device that has only older algorithms, such as `ssh-rsa`, SHA-1 key
+  exchanges or CBC ciphers, connects without SSH settings. `ncurl` offers
+  the same algorithms. [#930]
 - `ncurl cli` shows text output nested by indentation, with a colon at the
   end of a line that starts a block and no semicolons. `--format curly`, or
   `set cli format curly` in operational mode, shows it in curly braces as
