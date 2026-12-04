@@ -8,6 +8,7 @@
 # ietf-yang-library and answers <get-schema>.
 #
 
+import file
 import net
 import testing
 
@@ -18,6 +19,7 @@ import device as swdev
 import device_schema as swds
 import adapters.netconf as swna
 import yp_mockserver as ypms
+import yang_cache as swyc
 from device_meta_config import \
     stratoweave_rfs__device_entry as DeviceMetaConfig, \
     stratoweave_rfs__device__credentials as Credentials
@@ -300,19 +302,23 @@ proc def _test_schema_download_progress(t: testing.EnvT):
 actor TestSchemaDownloadProgressActor(t: testing.EnvT, ms: ypms.MockSchema):
     var server: ?ypms.YpMockServer = None
     var events: list[str] = []
+    var details: list[str] = []
 
     def _on_get_schema():
         pass
 
-    def on_progress(stage: str, n: int, total: int):
+    def on_progress(stage: str, n: int, total: int, detail: str):
         events.append("{stage} {n}/{total}")
+        details.append(detail)
 
     def verify(s: ypms.YpMockServer, schema: yschema.DRoot):
         s.close()
         total = len(_modules(schema))
-        want = ["download {n}/{total}" for n in range(1, total + 1)] + ["compile {total}/{total}"]
+        want = ["library 0/0"] + ["download {n}/{total}" for n in range(1, total + 1)] + ["compile {total}/{total}"]
         if events != want:
             t.failure(ValueError("expected {want}, got {events}"))
+        elif not details[0].startswith("content-id "):
+            t.failure(ValueError("expected the content-id of the library, got {details[0]}"))
         else:
             t.success()
 
@@ -331,6 +337,118 @@ actor TestSchemaDownloadProgressActor(t: testing.EnvT, ms: ypms.MockSchema):
             t.failure(ValueError("mock NETCONF server listen failed: {err}"))
         elif port is not None and s is not None:
             check(s, _device(t, swdev.SchemaRegistry(on_progress), "dev-progress", port))
+
+    def __startup__():
+        server = _mock_server(t, ms, _on_listen, _on_get_schema)
+
+
+
+proc def _test_schema_from_cache(t: testing.EnvT):
+    """A device gets its modules from the cache entry that the download of
+    an earlier device made, without a download"""
+    _cache_test(t, False)
+
+
+proc def _test_schema_cache_does_not_compile(t: testing.EnvT):
+    """Modules in the cache that do not compile leave the cache, and the
+    device downloads them"""
+    _cache_test(t, True)
+
+
+proc def _cache_test(t: testing.EnvT, broken: bool):
+    fc = file.FileCap(t.env.cap)
+    directory = file.FS(fc).mktmpdir("test_schema_cache_")
+    TestSchemaCacheActor(t=t, ms=ypms.build_mock_schema(ypms.MOCK_MODULES), fc=fc, directory=directory, broken=broken)
+
+
+actor TestSchemaCacheActor(t: testing.EnvT, ms: ypms.MockSchema, fc: file.FileCap, directory: str, broken: bool):
+    """The first device downloads the modules with one registry. The second
+    device gets them with another registry, from the same cache. With
+    broken, a module in the cache does not compile."""
+    root = directory + "/cache"
+    cache = swyc.YangCache(fc, root, t.log_handler)
+    fs = file.FS(fc)
+    var server: ?ypms.YpMockServer = None
+    var port = 0
+    var downloads = 0
+    var first_downloads = 0
+    var entry_name = ""
+    var events: list[str] = []
+    # The entries that the cache events name
+    var entries_named: set[str] = set()
+
+    def _on_get_schema():
+        downloads += 1
+
+    def on_progress(stage: str, n: int, total: int, detail: str):
+        events.append("{stage} {n}/{total}")
+        if stage.startswith("cache-"):
+            entries_named.add(detail)
+
+    def finish(s: ypms.YpMockServer, err: ?Exception):
+        s.close()
+        await async fs.rmtree(directory)
+        if err is not None:
+            t.failure(err)
+        else:
+            t.success()
+
+    def verify(s: ypms.YpMockServer, schema: yschema.DRoot):
+        total = len(_modules(schema))
+        want = ["library 0/0", "cache-hit {total}/{total}", "compile {total}/{total}"]
+        want_downloads = first_downloads
+        if broken:
+            want = want + ["cache-drop 0/0", "library 0/0", "cache-miss 0/0"]
+            want = want + ["download {n}/{total}" for n in range(1, total + 1)]
+            want = want + ["compile {total}/{total}", "cache-save {total}/{total}"]
+            want_downloads += total
+        if events != want:
+            finish(s, ValueError("expected {want}, got {events}"))
+        elif entries_named != {entry_name}:
+            finish(s, ValueError("expected the cache events to name {entry_name}, got {entries_named}"))
+        elif downloads != want_downloads:
+            finish(s, ValueError("expected {want_downloads} module downloads, got {downloads}"))
+        else:
+            finish(s, None)
+
+    def check_second(s: ypms.YpMockServer, dev: swdev.DeviceMgr):
+        schema = dev.get_fetched_schema()
+        if schema is not None:
+            # The last downloads may arrive while check_second() waits for
+            # the device. They are handled before a later message.
+            after 0: verify(s, schema)
+        else:
+            after 0.05: check_second(s, dev)
+
+    def start_second(s: ypms.YpMockServer):
+        first_downloads = downloads
+        # The registry writes the entry before the device has the schema.
+        entries = [e for e in fs.listdir(root) if not e.startswith(".")]
+        if len(entries) != 1:
+            finish(s, ValueError("expected one cache entry, got {entries}"))
+            return
+        entry_name = entries[0]
+        if broken:
+            entry = root + "/" + entries[0]
+            name = sorted([f for f in fs.listdir(entry) if f.endswith(".yang")])[0]
+            f = file.WriteFile(file.WriteFileCap(fc), entry + "/" + name)
+            await async f.write(b"not a YANG module")
+            await async f.close()
+        check_second(s, _device(t, swdev.SchemaRegistry(on_progress, cache), "dev-b", port))
+
+    def check_first(s: ypms.YpMockServer, dev: swdev.DeviceMgr):
+        if dev.get_fetched_schema() is not None:
+            after 0: start_second(s)
+        else:
+            after 0.05: check_first(s, dev)
+
+    def _on_listen(p: ?int, err: ?Exception):
+        s = server
+        if err is not None:
+            t.failure(ValueError("mock NETCONF server listen failed: {err}"))
+        elif p is not None and s is not None:
+            port = p
+            check_first(s, _device(t, swdev.SchemaRegistry(cache=cache), "dev-a", p))
 
     def __startup__():
         server = _mock_server(t, ms, _on_listen, _on_get_schema)

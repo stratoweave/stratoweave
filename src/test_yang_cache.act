@@ -1,0 +1,77 @@
+import file
+import logging
+import testing
+
+import yang_cache as swyc
+
+
+def _test_module_file():
+    # (module, file)
+    cases = [
+        ("ietf-interfaces@2018-02-20", "ietf-interfaces@2018-02-20.yang"),
+        ("no-revision@", "no-revision.yang"),
+    ]
+    for module, want in cases:
+        testing.assertEqual(swyc.module_file(module), want, module)
+
+
+def _test_library_fingerprint():
+    a = swyc.library_fingerprint("<yang-library/>")
+    testing.assertEqual(a, swyc.library_fingerprint("<yang-library/>"), "the same text names the same entry")
+    testing.assertNotEqual(a, swyc.library_fingerprint("<yang-library></yang-library>"), "another text names another entry")
+    testing.assertEqual(len(a), 64, "a SHA-256 digest in hexadecimal")
+
+
+def _test_library_id():
+    # (name, library, id)
+    cases = [
+        ("RFC 8525", "<data><yang-library xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-library\"><module-set><name>m</name></module-set><content-id>4211</content-id></yang-library></data>", "content-id 4211"),
+        ("RFC 7895", "<data><modules-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-yang-library\"><module-set-id>a7</module-set-id><module><name>m</name></module></modules-state></data>", "module-set-id a7"),
+        ("netconf-monitoring", "<data><netconf-state xmlns=\"urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring\"><schemas/></netconf-state></data>", ""),
+        ("no library", "", ""),
+    ]
+    for name, library, want in cases:
+        testing.assertEqual(swyc.library_id(library), want, name)
+
+
+def _read_file(fc: file.FileCap, path: str) -> str:
+    f = file.ReadFile(file.ReadFileCap(fc), path)
+    try:
+        return f.read().decode()
+    finally:
+        await async f.close()
+
+
+def _check_entries(fc: file.FileCap, log_handler: logging.Handler):
+    fs = file.FS(fc)
+    directory = fs.mktmpdir("test_yang_cache_")
+    try:
+        # The first entry makes the folders of the cache
+        root = directory + "/ncurl/yang"
+        cache = swyc.YangCache(fc, root, log_handler)
+        fp = swyc.library_fingerprint("library A")
+        testing.assertNone(cache.read(fp, ["a@1"]), "no entry")
+
+        await async cache.write(fp, "library A", [(module="a@1", text="module a"), (module="b@", text="module b")])
+        testing.assertEqual(cache.read(fp, ["b@", "a@1"]), ["module b", "module a"], "the texts in the order asked for")
+        testing.assertNone(cache.read(fp, ["a@1", "c@2"]), "an entry that lacks a module")
+        testing.assertEqual(sorted(fs.listdir(root + "/" + fp)), ["a@1.yang", "b.yang", "yang-library.xml"])
+        testing.assertEqual(_read_file(fc, root + "/" + fp + "/yang-library.xml"), "library A")
+        testing.assertEqual(fs.listdir(root), [fp], "no temporary folder is left")
+        testing.assertNone(cache.read(swyc.library_fingerprint("library B"), ["a@1"]), "another library has no entry")
+
+        await async cache.write(fp, "library A", [(module="a@1", text="module a2")])
+        testing.assertEqual(cache.read(fp, ["a@1"]), ["module a2"], "a new write replaces the entry")
+        testing.assertNone(cache.read(fp, ["b@"]), "the new entry has only its own modules")
+
+        await async cache.drop(fp)
+        testing.assertNone(cache.read(fp, ["a@1"]), "a dropped entry")
+    finally:
+        await async fs.rmtree(directory)
+
+
+actor _test_cache_entries(t: testing.EnvT):
+
+    def __startup__():
+        _check_entries(file.FileCap(t.env.cap), t.log_handler)
+        t.success()
