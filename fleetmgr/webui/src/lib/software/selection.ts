@@ -48,6 +48,9 @@ export interface Expansion {
 export interface SelectionContext {
   /** device name -> owning campaign name, from every campaign's members */
   owners: Map<string, string>;
+  /** The campaign the devices are added to, when it exists: its members
+   * are left out as already in it, not as another campaign's. */
+  campaign?: string;
 }
 
 export function emptySelection(): Selection {
@@ -145,10 +148,15 @@ export function expandSelection(
   // A device another campaign owns is an exclusion worth accounting for,
   // not a silent filter: two campaigns would set it two targets.
   const selected: Device[] = [];
+  const members: string[] = [];
   let ownedOut = 0;
   const ownedBy = new Set<string>();
   for (const d of candidates) {
     const owner = context.owners.get(d.name);
+    if (owner !== undefined && owner === context.campaign) {
+      members.push(d.name);
+      continue;
+    }
     if (owner !== undefined) {
       ownedOut += 1;
       ownedBy.add(owner);
@@ -157,6 +165,7 @@ export function expandSelection(
     selected.push(d);
   }
   selected.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  members.sort();
 
   const byType: Record<string, number> = {};
   const byModel: Record<string, number> = {};
@@ -166,6 +175,14 @@ export function expandSelection(
   }
 
   const excluded: ExclusionRow[] = [];
+  if (members.length > 0) {
+    excluded.push({
+      n: members.length,
+      what: 'already in this campaign',
+      detail: firstFew(members, 3),
+      path: ''
+    });
+  }
   if (ownedOut > 0) {
     excluded.push({
       n: ownedOut,

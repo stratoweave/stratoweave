@@ -62,6 +62,12 @@
   the entry's name. [#931]
 
 ### Fleet Manager
+- The web UI removes devices from a campaign: those selected in the
+  campaign page's device table, in one write, or one device from its page
+  in the campaign.
+- The web UI's campaign page has Add devices, which picks devices and an
+  image per model as the New campaign page does. Each model starts with
+  the image that the campaign's devices of that model install.
 - A fleet device's `upgrade-checks/excluded-interface` names interfaces
   that the interfaces check reports but does not wait for: regular
   expressions that match whole interface names, such as `Cellular.*`. An

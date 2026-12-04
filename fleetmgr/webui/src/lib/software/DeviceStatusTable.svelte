@@ -1,3 +1,18 @@
+<script lang="ts" module>
+  /** The rows' check boxes: the page holds what is selected. */
+  export interface RowSelection {
+    selected: Set<string>;
+    /** Whether a row can be selected: a device that left the campaign
+     * cannot. */
+    can: (device: string) => boolean;
+    /** A row's box was clicked, with shift held or not. */
+    toggle: (device: string, shift: boolean) => void;
+    /** The head's box was clicked. */
+    togglePage: () => void;
+    disabled: boolean;
+  }
+</script>
+
 <script lang="ts">
   import HeldText from '#lib/software/HeldText.svelte';
   import JobProgress from '#lib/software/JobProgress.svelte';
@@ -14,6 +29,9 @@
     /** The campaign the rows are of: a device opens as it shows it. */
     campaign: string;
     rows: DeviceStatusRow[];
+    /** With it, a check box before each row that can be selected, and one
+     * in the head for the rows shown. */
+    select?: RowSelection | null;
     /** With it, a Prepare column after the status: when the device
      * prepares ahead, how far it is, or how it went. It then carries the
      * image copy that Detail shows otherwise. */
@@ -22,7 +40,11 @@
     now?: number;
   }
 
-  let { campaign, rows, prepare = null, now = Date.now() / 1000 }: Props = $props();
+  let { campaign, rows, select = null, prepare = null, now = Date.now() / 1000 }: Props = $props();
+
+  let selectable = $derived(select === null ? [] : rows.filter((r) => select.can(r.device)));
+  let pageChosen = $derived(selectable.filter((r) => select?.selected.has(r.device)).length);
+  let pageAll = $derived(selectable.length > 0 && pageChosen === selectable.length);
 
   /** Whether the Prepare column tells the row's prepare. */
   function inPrepareColumn(row: DeviceStatusRow): boolean {
@@ -48,6 +70,18 @@
   <table class="dense">
     <thead>
       <tr>
+        {#if select}
+          <th class="check">
+            <input
+              type="checkbox"
+              aria-label="Select the devices on this page"
+              checked={pageAll}
+              indeterminate={pageChosen > 0 && !pageAll}
+              disabled={select.disabled || selectable.length === 0}
+              onchange={select.togglePage}
+            />
+          </th>
+        {/if}
         <th class="device">Device</th>
         <th class="status">Status</th>
         {#if prepare}
@@ -63,7 +97,22 @@
       {#each rows as row (row.device)}
         {@const ahead = prepare?.get(row.device) ?? null}
         {@const progress = prepare && ahead ? null : jobProgress(row)}
-        <tr>
+        <tr class:chosen={select?.selected.has(row.device)}>
+          {#if select}
+            <td class="check">
+              {#if select.can(row.device)}
+                <!-- preventDefault on a shift mousedown keeps the browser from selecting text. -->
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${row.device}`}
+                  checked={select.selected.has(row.device)}
+                  disabled={select.disabled}
+                  onmousedown={(e) => e.shiftKey && e.preventDefault()}
+                  onclick={(e) => select.toggle(row.device, e.shiftKey)}
+                />
+              {/if}
+            </td>
+          {/if}
           <td><a class="device-name" href={campaignDeviceHref(campaign, row.device)}>{row.device}</a></td>
           <td><StatusPill status={row.status} raw={row.raw} /></td>
           {#if prepare}
@@ -129,6 +178,20 @@
     width: 120px;
   }
 
+  .check {
+    width: 1%;
+    padding-right: 0;
+  }
+
+  .check input {
+    display: block;
+    cursor: pointer;
+  }
+
+  tbody tr.chosen td {
+    background: var(--sw-accent-glow);
+  }
+
   .prep {
     width: 170px;
   }
@@ -176,11 +239,13 @@
   }
 
   /* Takes the spare width, but never so little that a long check result
-     turns into a column of single words when the table scrolls. At 12rem
-     the table fits a 1280 px screen without scrolling. */
+     turns into a column of single words when the table scrolls. At 10.5rem
+     the table fits a 1280 px screen without scrolling, check boxes too; a
+     long file name breaks rather than widen the column. */
   .detail {
     width: 100%;
-    min-width: 12rem;
+    min-width: 10.5rem;
+    overflow-wrap: anywhere;
     color: var(--sw-text-secondary);
     white-space: normal;
   }

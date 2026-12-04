@@ -1205,6 +1205,16 @@ export function tryAgainPatch(campaign: string, members: { name: string; attempt
   };
 }
 
+/** A PATCH merge that adds each device to the campaign with the image it
+ * installs. A device that is a member already would get the new image. */
+export function addMembersPatch(campaign: string, devices: { name: string; image: string }[]): SoftwarePatchJson {
+  return {
+    'software:software': {
+      'upgrade-campaign': [{ name: campaign, device: devices.map((d) => ({ name: d.name, image: d.image })) }]
+    }
+  };
+}
+
 /** A PATCH merge that raises one member's prepare-attempt, which makes the
  * campaign let it prepare again at once. */
 export function prepareAgainPatch(campaign: string, member: string, prepareAttempt: number): SoftwarePatchJson {

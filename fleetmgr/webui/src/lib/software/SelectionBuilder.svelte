@@ -10,6 +10,8 @@
   interface Props {
     inventory: Device[];
     owners: Map<string, string>;
+    /** The campaign the devices are added to, when it exists. */
+    campaign?: string;
     /** Schedule names, for the schedule filter. */
     schedules: string[];
     /** Held by the page, so that it outlives this component. */
@@ -21,6 +23,7 @@
   let {
     inventory,
     owners,
+    campaign,
     schedules,
     selection = $bindable(emptySelection()),
     error = '',
@@ -34,7 +37,7 @@
   // sorts first.
   let models = $derived([...new Set(inventory.map((d) => d.model))].sort());
   let versions = $derived([...new Set(inventory.map((d) => d.version))].sort());
-  let context = $derived<SelectionContext>({ owners });
+  let context = $derived<SelectionContext>({ owners, campaign });
   let expansion = $derived(expandSelection(selection, inventory, context));
 
   $effect(() => {
