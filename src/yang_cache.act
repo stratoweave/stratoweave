@@ -1,0 +1,149 @@
+"""A cache of the YANG modules that devices serve.
+
+The cache has one entry for each YANG library. The SHA-256 digest of the
+text of the library names the folder of the entry. The folder holds the
+library as yang-library.xml and each module as name@revision.yang, or as
+name.yang for a module without a revision. Devices can serve different
+modules under the same name and revision, so an entry serves only devices
+that send the same library text.
+
+An entry appears whole or not at all: its files go to a hidden folder first,
+which then gets the name of the entry.
+"""
+
+import file
+import logging
+import std.crypto.hash.sha256 as sha256
+import std.random
+import std.xml as xml
+
+
+LIBRARY_FILE = "yang-library.xml"
+
+
+def library_fingerprint(library: str) -> str:
+    """Return the name of the cache entry of a YANG library: the SHA-256 digest of its text, in hexadecimal"""
+    return sha256.hash(library.encode()).hex()
+
+
+def library_id(library: str) -> str:
+    """Return the ID that the device gives its YANG library, as "content-id X" or "module-set-id X", or "" when the library has none"""
+    try:
+        data = xml.decode(library)
+        for top in data.children:
+            for child in top.children:
+                text = child.text
+                if child.tag in {"content-id", "module-set-id"} and text is not None:
+                    return "{child.tag} {text}"
+    except Exception:
+        pass
+    return ""
+
+
+def module_file(module: str) -> str:
+    """Return the file name of a module given as name@revision, with an empty revision for a module without one"""
+    if module.endswith("@"):
+        return module[:-1] + ".yang"
+    return module + ".yang"
+
+
+actor YangCache(cap: file.FileCap, directory: str, log_handler: logging.Handler):
+    """The cache in directory. The first entry makes the directory."""
+    _log = logging.Logger(log_handler)
+    _fs = file.FS(cap)
+    _rcap = file.ReadFileCap(cap)
+    _wcap = file.WriteFileCap(cap)
+
+    def _entry(fingerprint: str) -> str:
+        return file.join_path([directory, fingerprint])
+
+    def _exists(path: str) -> bool:
+        # stat, unlike lstat, raises FileNotFoundError without a log line.
+        # A call whose result is not used would not wait for it.
+        try:
+            st = _fs.stat(path)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def _make_folders(folder: str):
+        """Make folder and the folders on its path that are missing"""
+        parts = folder.split("/")
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            if prefix != "" and not _exists(prefix):
+                try:
+                    await async _fs.mkdir(prefix)
+                except OSError as e:
+                    # Another process can make it first.
+                    if not _exists(prefix):
+                        raise e
+
+    def _write_file(path: str, text: str):
+        f = file.WriteFile(_wcap, path)
+        try:
+            await async f.write(text.encode())
+        finally:
+            await async f.close()
+
+    def read(fingerprint: str, modules: list[str]) -> ?list[str]:
+        """Return the texts of modules, given as name@revision, from the entry of fingerprint, in the same order
+
+        Returns None when there is no entry, or when the entry lacks one of
+        the modules or cannot be read.
+        """
+        entry = _entry(fingerprint)
+        if not _exists(entry):
+            return None
+        texts = []
+        try:
+            present = set(_fs.listdir(entry))
+            for m in modules:
+                name = module_file(m)
+                if name not in present:
+                    _log.info("YANG cache entry lacks a module", {"entry": entry, "module": m})
+                    return None
+                rf = file.ReadFile(_rcap, file.join_path([entry, name]))
+                try:
+                    texts.append(rf.read().decode())
+                finally:
+                    await async rf.close()
+        except Exception as e:
+            _log.warning("Cannot read the YANG cache entry", {"entry": entry, "error": str(e)})
+            return None
+        return texts
+
+    def write(fingerprint: str, library: str, modules: list[(module: str, text: str)]) -> bool:
+        """Make the entry of fingerprint with the library and the modules, given as name@revision, in place of an entry that is there
+
+        Returns False when the entry cannot be written.
+        """
+        entry = _entry(fingerprint)
+        tmp = file.join_path([directory, ".{fingerprint}.{std.random.randstr(8)}"])
+        try:
+            _make_folders(directory)
+            await async _fs.mkdir(tmp)
+            _write_file(file.join_path([tmp, LIBRARY_FILE]), library)
+            for m in modules:
+                _write_file(file.join_path([tmp, module_file(m.module)]), m.text)
+            if _exists(entry):
+                await async _fs.rmtree(entry)
+            await async _fs.rename(tmp, entry)
+            _log.info("Added a YANG cache entry", {"entry": entry, "modules": len(modules)})
+            return True
+        except Exception as e:
+            _log.warning("Cannot add the YANG cache entry", {"entry": entry, "error": str(e)})
+            await async _fs.rmtree(tmp)
+            return False
+
+    def drop(fingerprint: str) -> None:
+        """Remove the entry of fingerprint"""
+        await async _fs.rmtree(_entry(fingerprint))
+        _log.info("Removed a YANG cache entry", {"entry": _entry(fingerprint)})
+
+
+proc def open_cache(cap: file.FileCap, directory: str, log_handler: logging.Handler) -> ?YangCache:
+    """Return the cache in directory, or None when directory is empty"""
+    if directory == "":
+        return None
+    return YangCache(cap, directory, log_handler)

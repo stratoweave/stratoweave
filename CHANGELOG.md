@@ -49,6 +49,17 @@
   longer fails the start. Compiling has no timeout. `SchemaRegistry` takes
   `on_progress`, which gets each downloaded module and the start of a
   compilation. [#929]
+- `ncurl cli`, `monitor`, `notifications` and `platform` keep the YANG
+  modules they download in a cache, one entry for each YANG library that a
+  device sends. A device that sends the same library text as an earlier
+  device gets the modules from the cache, without a download. The cache is
+  in `ncurl/yang` in the user's cache folder; `--yang-cache` names another
+  folder, or turns the cache off when empty. `SchemaRegistry` takes the
+  `yang_cache.YangCache`. Modules from the cache that do not compile leave
+  the cache, and the device downloads them. On a terminal, `ncurl cli`
+  shows the `content-id` or `module-set-id` of the device's YANG library,
+  and whether the cache had the entry or saved it, with the first digits of
+  the entry's name.
 
 ### Fleet Manager
 - A fleet device's `upgrade-checks/excluded-interface` names interfaces
@@ -132,6 +143,8 @@
   its devices instead. [#913]
 - `ncurl cli` shows text output nested by indentation. Pass `--format curly`
   for the curly-brace format. [#916]
+- The callback of `netconf.Client.list_schemas()` gets the text of the
+  YANG library as a third argument, before the error.
 
 ## [26.11] - 2026-11-30
 
