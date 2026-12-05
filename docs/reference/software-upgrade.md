@@ -344,7 +344,10 @@ than until a minute before the device goes back on its own.
   transfer of the image are steps too.
 - Before a transfer, bootflash needs 2.2 times the `image-size` of the
   intent: the image, and the packages that the add makes of it. Without the
-  room, the adapter removes the inactive software once and looks again.
+  room, the adapter removes the inactive software once and lists bootflash
+  again, every 10 seconds for up to a minute, until the room is there. A
+  C1111 frees the space of the deleted files up to 30 seconds after the
+  remove ends.
 - With the CLI adapter, install refuses to start when the running
   configuration has changes that `write memory` has not saved, because the
   reboot would lose them.

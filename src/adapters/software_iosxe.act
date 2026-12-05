@@ -26,7 +26,9 @@
 # it ends, and give the reason of a failure.
 #
 # When bootflash has too little room for the image and the packages that the
-# add makes of it, prepare and install first do what cleanup does, once.
+# add makes of it, prepare and install first do what cleanup does, once. The
+# device frees the space some time after the remove ends, so the adapter
+# lists bootflash again until the room is there, for up to a minute.
 #
 # When the device refuses to add the image because it cannot extract it, as
 # IOS XE 17 refuses an image of IOS XE 16, install boots the image in bundle
@@ -125,6 +127,10 @@ MAX_POLLS = 180
 # record of it. A C1111 lists the operation at once. One that IOS XE 17.15
 # accepts while another install operation runs gets no record.
 RECORD_POLLS = 6
+# Times that the adapter lists bootflash again, a poll period apart, after
+# a remove that made room, until the room is there. A C1111 freed the space
+# of the deleted files up to 30 s after the remove was complete.
+SETTLE_POLLS = 6
 # Minutes after which the device ends an xcopy that has not ended and says
 # so in its status: a minute before the adapter stops waiting for it, after
 # MAX_POLLS polls of POLL_PERIOD.
@@ -1537,7 +1543,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         transfer."""
         need = room_needed(dev.get_dmc().software.image_size)
         free = free_space(root)
-        if need is None or free is None or free! >= need!:
+        if _has_room(root):
             _transfer()
         elif removed:
             _fail("bootflash: has {free} bytes free, the image and its packages need {need}")
@@ -1545,15 +1551,28 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _log.info("software: removing inactive software to make room", {"free": free, "need": need})
             _remove_inactive("stage")
 
-    def _list_again() -> None:
-        """After a remove that made room: list bootflash, then transfer."""
-        _enter("stage")
-        gen = _gen
+    def _has_room(root: ?ygdata.Node) -> bool:
+        """Return True if bootflash in root has room for the image and the
+        packages that the add makes of it, or if the size or the free space
+        is not known."""
+        need = room_needed(dev.get_dmc().software.image_size)
+        free = free_space(root)
+        return need is None or free is None or free! >= need!
+
+    def _list_again(gen: int, reads: int) -> None:
+        """After a remove that made room: list bootflash, then transfer. The
+        device frees the space of the deleted files some time after the
+        remove, so list again every poll period until the room is there, up
+        to SETTLE_POLLS times."""
+        if gen != _gen:
+            return
         def listed(root: ?ygdata.Node, err: ?Exception) -> None:
             if gen != _gen:
                 return
             if err is not None:
                 _fail(swdev.error_text(err!), err)
+            elif not _has_room(root) and reads < SETTLE_POLLS:
+                after now poll_period: _list_again(gen, reads + 1)
             else:
                 _transfer_with_room(root, True)
         dev.get(listed, bootflash_filter(upgrade_plan(_modules()).listing))
@@ -2604,7 +2623,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         elif _phase == "stage":
             _verify(_gen, False)
         elif _phase == "remove" and _after_remove == "stage":
-            _list_again()
+            _enter("stage")
+            _list_again(_gen, 0)
         elif _phase == "remove" and _after_remove == "restage":
             _enter("stage")
             _stage(True)
