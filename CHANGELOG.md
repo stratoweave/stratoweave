@@ -86,6 +86,15 @@
   mode fails for another reason, the adapter sets the boot statements back
   to the image that the device booted. They named `packages.conf` first,
   so a reload could boot another release.
+- The IOS XE software adapter sends an install RPC over NETCONF only when
+  the device runs no other install operation. IOS XE 17.15 replies `<ok/>`
+  to an install RPC that arrives while another one runs, and then drops it
+  without a record, so the adapter waited 30 minutes for it and failed
+  with `remove did not finish in time`. The job now says `waiting for
+  install operation <uuid> (<status>)` until the other operation ends.
+  When no record of an install RPC appears within 6 reads, the adapter
+  sends it once more. When none appears again, the job fails with `<op>
+  failed: the device accepted it and did not start it`. [#941]
 
 ### Fleet Manager
 - The web UI removes devices from a campaign: those selected in the

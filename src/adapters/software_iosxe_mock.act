@@ -136,6 +136,13 @@ XCOPY_DOWNLOAD_ERROR = "derr-http-returned-error"
 HISTORY_MAX = 20
 RPCS_MAX = 50
 
+## The uuid of an install operation that the device runs for someone else,
+## as a C1111 names a CLI install remove inactive.
+OTHER_UUID = "2026_12_04_23_10_20_op_remove"
+## The RPCs that the install manager runs. The device drops one that it
+## gets while another install operation runs.
+INSTALL_RPCS = ["install", "activate", "install-commit", "remove", "abort"]
+
 _DOWNLOAD_STAGES = ["install-txn-dwnld-precheck", "install-txn-download"]
 _ADD_STAGES = ["install-txn-add-prechk", "install-txn-copy", "install-txn-verify",
                "install-txn-extract", "install-txn-add-postchk"]
@@ -555,6 +562,8 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
                         xcopy_status_refused: bool=False,
                         copy_empty: bool=False,
                         last_boot: ?int=None,
+                        other_operation: ?float=None,
+                        drop: list[str]=[],
                         device_config: ?action() -> DeviceMetaConfig=None):
     """Model the staged and added image, running and committed release, and
     install history. Also serve a chassis entry with part-number `model` and
@@ -623,6 +632,12 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
     The copy RPC of Cisco-IOS-XE-rpc replies when the copy ends; with
     copy_empty it replies that it succeeded and leaves an empty file, as a
     copy over scp that cannot connect.
+
+    With `other_operation`, another install operation, OTHER_UUID, runs for
+    that many seconds from the start. Meanwhile the mock replies <ok/> to
+    each install RPC and drops it, without a record, as IOS XE 17.15 does.
+    It also drops one install RPC for each entry of `drop`, such as
+    ["activate"], the first that it gets of that name.
     """
     _log = logging.Logger(log_handler)
 
@@ -654,6 +669,10 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
     var booted: int = last_boot! if last_boot is not None else time.time().unix_s()
     # The device booted an image file, not packages.conf.
     var in_bundle: bool = bundle
+    # Another install operation runs.
+    var other_runs: bool = other_operation is not None
+    # The install RPCs that the mock drops still.
+    var drops: list[str] = drop
 
 
     def _delay(rpc: str) -> float:
@@ -871,6 +890,24 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
             added = None
         _publish()
 
+    def _other_ends() -> None:
+        _ended(OTHER_UUID)
+        other_runs = False
+        _publish()
+
+    def _drops(tag: str) -> bool:
+        """Return True if the device drops the install RPC tag: while
+        another install operation runs, and as `drop` says."""
+        if tag not in INSTALL_RPCS:
+            return False
+        if other_runs:
+            return True
+        for i, d in enumerate(drops):
+            if d == tag:
+                drops = drops[:i] + drops[i + 1:]
+                return True
+        return False
+
     def _on_rpc(request: xml.Node,
                 respond: action(children: ?list[xml.Node], tag: ?str,
                                 message: ?str) -> None) -> None:
@@ -904,6 +941,10 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
         uuid = _uuid_of(request)
         if uuid is None:
             respond(None, "missing-element", "no uuid in request")
+            return
+
+        if _drops(request.tag):
+            respond([], None, None)
             return
 
         if request.tag == "xcopy":
@@ -1002,6 +1043,10 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
                 "IOS XE software mock does not do {request.tag}")
 
     def attach() -> None:
+        o = other_operation
+        if o is not None:
+            running_ops[OTHER_UUID] = running_record(OTHER_UUID, "1", _REMOVE_STAGES[:1])
+            after o: _other_ends()
         _publish()
         mock_server.set_rpc_cb(_on_rpc)
         if xcopy_status_refused:

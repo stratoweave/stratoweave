@@ -305,6 +305,18 @@ than until a minute before the device goes back on its own.
   reads `install-oper-data` for the records with its UUID until the
   operation ends. A CLI command returns when it ends, or when the session
   ends as the device reloads.
+- IOS XE runs one install operation at a time. Over NETCONF it replies
+  `<ok/>` to an install RPC that arrives while another one runs, and then
+  drops it without a record. So the adapter sends an install RPC only when
+  `install-oper` lists no other operation that is `op-not-complete`, such
+  as an `install remove inactive` that waits at its question on the CLI.
+  Until then the job says `waiting for install operation <uuid>
+  (<status>)`, for up to 30 minutes. When no record of an install RPC
+  appears in 6 reads, the adapter sends it once more, under a new UUID.
+  When none appears again, the job fails with `<op> failed: the device
+  accepted it and did not start it`. Over the CLI, the command fails at
+  once: `FAILED: cannot start new install operation, some operation is
+  already running`.
 - `activate` names the image by the version the device gave it during the
   add, for example `17.18.03a.0.5540`.
 - The device reboots after `activate` and after `abort`. Read errors during
@@ -314,8 +326,8 @@ than until a minute before the device goes back on its own.
   back to the old release on its own. 30 is the lowest value IOS XE accepts.
 - Releases are compared part by part, so `17.18.03a` matches `17.18.3a`.
 - Operation records are read every 10 seconds for up to 30 minutes. During a
-  reboot the release is read every 20 seconds for up to 35 minutes. Nothing
-  is retried.
+  reboot the release is read every 20 seconds for up to 35 minutes. Only an
+  install RPC that the device dropped is sent again.
 - Prepare keeps an image that is on bootflash and passes its check, and
   transfers one that is missing or fails it. Install checks it again,
   unless the image passed the same check and `dir bootflash:` shows the

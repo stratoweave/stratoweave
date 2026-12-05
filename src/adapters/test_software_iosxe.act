@@ -309,6 +309,21 @@ def _test_aggregate_fails_on_a_reverted_record():
                        "fail-revert must not wait for op-complete")
 
 
+def _test_other_operation_runs_besides_ours():
+    """Another operation is one that runs with another uuid. One of ours,
+    and one that the device finished, are not."""
+    other = swxemock.running_record(swxemock.OTHER_UUID, "1", ["install-txn-remove-prechk"])
+    ours = swxemock.running_record("job-1", "1", ["install-txn-add-prechk"])
+    finished = _record("job-0", "1", swxe.OP_SUCC, swxe.OP_COMPLETE, ["install-txn-remove"])
+    def root(active: list[ygdata.Node]) -> ygdata.Node:
+        return swxemock.operational_datastore(OLD_REPORTED, [finished], active=active)
+    testing.assertEqual(swxe.other_operation(root([ours, other]), "job-1"),
+                        swxemock.OTHER_UUID + " (install-op-in-progress)")
+    testing.assertEqual(swxe.other_operation(root([ours]), "job-1"), None, "ours")
+    testing.assertEqual(swxe.other_operation(root([finished]), "job-1"), None, "finished")
+    testing.assertEqual(swxe.other_operation(root([]), "job-1"), None, "none")
+
+
 def _test_current_step_is_the_last_transaction_begun():
     """The step of an operation that runs is the txn-cmd of its last
     transaction, without install-txn-. A finished operation, or one that
@@ -903,6 +918,148 @@ actor _RoomWithoutRemoveActor(t: testing.EnvT, schema: yschema.DRoot):
         after 0.01: start()
 
 
+actor _DriverJob(t: testing.EnvT, name: str, job: str,
+                 settled: action(?Exception, list[str]) -> None,
+                 poll_period: float=0.02, other_operation: ?float=None, drop: list[str]=[]):
+    """Run one job of the adapter, cleanup or prepare, on a mock device
+    with NETCONF and no CLI adapter. Then give settled the error of the job
+    and the RPCs that the device got. The adapter polls every poll_period.
+    The software intent has no release. The other parameters are those of
+    IosXeSoftwareMock."""
+    var finished = False
+    var mock: ?swxemock.IosXeSoftwareMock = None
+    var dev: ?swdev.DeviceMgr = None
+
+    def on_reconf(n: str) -> None:
+        pass
+
+    def done(err: ?Exception) -> None:
+        m = mock
+        if m is not None and not finished:
+            finished = True
+            settled(err, m.get_rpcs())
+
+    def dmc() -> DeviceMetaConfig:
+        software = Software(image_path=IMAGE_PATH, url_base=URL_BASE)
+        m = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe", software=software)
+        m.mock.enabled = True
+        return m
+
+    def start() -> None:
+        d = dev
+        if d is not None:
+            if swxe.INSTALL_MODULE not in d.get_modules().0:
+                after 0.01: start()
+                return
+            a = d.get_adapter()
+            if isinstance(a, swna.NetconfAdapter):
+                ms = a.get_mock_server()
+                if ms is not None:
+                    m = swxemock.IosXeSoftwareMock(ms, t.log_handler, other_operation=other_operation,
+                                                   drop=drop)
+                    mock = m
+                    m.attach()
+                    # A call that returns a value waits: the mock has
+                    # published its datastore by then.
+                    if len(m.get_rpcs()) > 0:
+                        finished = True
+                        t.failure(ValueError("RPCs before the job"))
+                        return
+                    drv = swxe.IosXeSoftwareAdapter(d, dmc(), t.log_handler, t.env, poll_period, poll_period, 0.3)
+                    if job == "cleanup":
+                        drv.cleanup(done)
+                    else:
+                        drv.prepare(done, NEW_REQUESTED)
+                    return
+        finished = True
+        t.failure(ValueError("no NETCONF mock server"))
+
+    def __startup__():
+        schema = yang.compile(swxe_yang.models)
+        dev_types = {
+            "iosxe": swdev.DeviceType(name="iosxe", adapter_type=swna.NetconfAdapter, src_dnode=schema,
+                                      oper_src_dnode=schema),
+        }
+        d = swdev.DeviceMgr(dev_types, t.env, name, t.log_handler, on_reconf, swdev.SchemaRegistry())
+        dev = d
+        d.set_dmc(dmc())
+        after 0.01: start()
+
+
+actor _test_iosxe_waits_for_another_install_operation(t: testing.EnvT):
+    """While another install operation runs, the device drops an install
+    RPC. So the adapter sends the remove only when that operation ends."""
+    def settled(err: ?Exception, rpcs: list[str]) -> None:
+        try:
+            if err is not None:
+                raise err!
+            testing.assertEqual(["remove"], rpcs)
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _DriverJob(t, "d-other-op", "cleanup", settled, other_operation=0.3)
+
+
+proc def _test_iosxe_another_install_operation_that_runs_on_fails(t: testing.EnvT):
+    """An install operation of someone else that does not end fails the job
+    after MAX_POLLS polls, and names that operation. The adapter sends
+    nothing."""
+    t.timeout(10.0)
+    _OtherOperationRunsOn(t)
+
+
+actor _OtherOperationRunsOn(t: testing.EnvT):
+    def settled(err: ?Exception, rpcs: list[str]) -> None:
+        try:
+            if err is None:
+                raise ValueError("the cleanup did not fail")
+            testing.assertEqual("remove failed: another install operation runs: " + swxemock.OTHER_UUID +
+                                " (install-op-in-progress)", swdev.error_text(err!))
+            testing.assertEqual([], rpcs)
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _DriverJob(t, "d-other-op-on", "cleanup", settled, poll_period=0.005, other_operation=3600.0)
+
+
+actor _test_iosxe_sends_a_dropped_install_rpc_again(t: testing.EnvT):
+    """The device can accept an install RPC and drop it, without a record.
+    The adapter then sends it once more."""
+    def settled(err: ?Exception, rpcs: list[str]) -> None:
+        try:
+            if err is not None:
+                raise err!
+            testing.assertEqual(["remove", "remove"], rpcs)
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _DriverJob(t, "d-dropped", "cleanup", settled, drop=["remove"])
+
+
+actor _test_iosxe_install_rpc_dropped_twice_fails(t: testing.EnvT):
+    """An install RPC that the device drops twice fails the job, and says
+    so."""
+    def settled(err: ?Exception, rpcs: list[str]) -> None:
+        try:
+            if err is None:
+                raise ValueError("the cleanup did not fail")
+            testing.assertEqual("remove failed: the device accepted it and did not start it",
+                                swdev.error_text(err!))
+            testing.assertEqual(["remove", "remove"], rpcs)
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _DriverJob(t, "d-dropped-twice", "cleanup", settled, drop=["remove", "remove"])
+
+
 actor _test_iosxe_upgrade_through_the_software_manager(t: testing.EnvT):
     """Run an IOS XE upgrade from software intent through the NETCONF mock."""
     var dev_ref: ?swdev.DeviceMgr = None
@@ -1313,12 +1470,13 @@ actor _NetconfOnlyRun(t: testing.EnvT, name: str,
                       settled: action(swxemock.IosXeSoftwareMock, swdev.DeviceMgr, str) -> None,
                       image_size: int, mock_image_size: int=swxemock.IMAGE_SIZE,
                       prestaged: bool=False, prestaged_size: ?int=None,
-                      size_from_intent: bool=False):
+                      size_from_intent: bool=False, drop: list[str]=[]):
     """Drive one mock device with NETCONF and no CLI adapter, so that it can
     compute no checksum, from software intent with image_size to a settled
     status. The mock fetches images of mock_image_size, or with
     size_from_intent of the intent's image size, and with prestaged has the
-    image on bootflash from the start, of prestaged_size."""
+    image on bootflash from the start, of prestaged_size. The mock drops
+    the install RPCs in drop."""
     var dev_ref: ?swdev.DeviceMgr = None
     var mock: ?swxemock.IosXeSoftwareMock = None
     var finished = False
@@ -1354,7 +1512,7 @@ actor _NetconfOnlyRun(t: testing.EnvT, name: str,
                     m = swxemock.IosXeSoftwareMock(ms, t.log_handler, running=OLD_RELEASE,
                                                    prestaged=IMAGE_FILE if prestaged else None,
                                                    image_size=mock_image_size, prestaged_size=prestaged_size,
-                                                   device_config=config)
+                                                   drop=drop, device_config=config)
                     mock = m
                     m.attach()
                     software = Software("camp-1", NEW_REQUESTED, image_path=IMAGE_PATH, url_base=URL_BASE)
@@ -1444,6 +1602,23 @@ actor _test_iosxe_mock_fetches_intent_size(t: testing.EnvT):
     def __startup__():
         _NetconfOnlyRun(t, "d-size-intent", settled, 765460480, size_from_intent=True)
 
+
+
+actor _test_iosxe_sends_a_dropped_activate_again(t: testing.EnvT):
+    """A dropped activate goes out once more, with the version, and the
+    upgrade goes on."""
+    def settled(m: swxemock.IosXeSoftwareMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
+            testing.assertEqual(["xcopy", "install", "activate", "activate", "install-commit", "remove"],
+                                m.get_rpcs())
+            testing.assertEqual(NEW_VERSION, m.get_inputs().act_version)
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _NetconfOnlyRun(t, "d-dropped-activate", settled, swxemock.IMAGE_SIZE, drop=["activate"])
 
 
 actor _test_iosxe_failed_postcheck_aborts(t: testing.EnvT):
