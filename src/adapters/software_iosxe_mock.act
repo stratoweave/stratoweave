@@ -136,6 +136,15 @@ XCOPY_DOWNLOAD_ERROR = "derr-http-returned-error"
 HISTORY_MAX = 20
 RPCS_MAX = 50
 
+## The uuid of an install operation that the device runs for someone else,
+## as a C1111 names a CLI install remove inactive.
+OTHER_UUID = "2026_12_04_23_10_20_op_remove"
+## The RPCs that the install manager runs. The device drops one that it
+## gets while another install operation runs.
+INSTALL_RPCS = ["install", "activate", "install-commit", "remove", "abort"]
+## The size of bootflash: of a C1111 in KiB, as the files list it.
+BOOTFLASH_KIB = 2818084
+
 _DOWNLOAD_STAGES = ["install-txn-dwnld-precheck", "install-txn-download"]
 _ADD_STAGES = ["install-txn-add-prechk", "install-txn-copy", "install-txn-verify",
                "install-txn-extract", "install-txn-add-postchk"]
@@ -458,11 +467,18 @@ def bgp_datastore(up: bool) -> ygdata.Node:
     })
 
 
-def files_datastore(files: list[(name: str, size: int)]) -> ygdata.Node:
+def files_datastore(files: list[(name: str, size: int)], free: ?int=None) -> ygdata.Node:
     """Return the files of bootflash: in Cisco-IOS-XE-platform-software-oper,
-    as a C1111 lists them: /bootflash/ and the name, and the size."""
+    as a C1111 lists them: /bootflash/ and the name, and the size. With free,
+    the partition has the size of a C1111 and free bytes free, in KiB."""
+    total: ?u64 = None
+    used: ?u64 = None
+    if free is not None:
+        total = u64(BOOTFLASH_KIB)
+        used = u64(BOOTFLASH_KIB - free // 1024)
     r = ixoper.root()
-    p = r.cisco_platform_software.q_filesystem.create().partitions.create("bootflash:")
+    p = r.cisco_platform_software.q_filesystem.create().partitions.create("bootflash:", total_size=total,
+                                                                          used_size=used)
     for f in files:
         p.partition_content.create("/bootflash/" + f.name, size=u64(f.size))
     return r.to_gdata()
@@ -477,7 +493,8 @@ def operational_datastore(version: str, history: list[ygdata.Node],
                           bundle: bool=False,
                           interfaces: bool=True,
                           ospf: bool=True,
-                          boot: ?int=None) -> ygdata.Node:
+                          boot: ?int=None,
+                          free: ?int=None) -> ygdata.Node:
     """Return the complete operational datastore served by the mock; bgp says
     whether its BGP session is up, interfaces whether all its interfaces
     that are not shut are up, ospf whether all its OSPF adjacencies are
@@ -486,7 +503,8 @@ def operational_datastore(version: str, history: list[ygdata.Node],
     device-inventory entries, none by default. files are the files on
     bootflash:. bundle says that the device booted in bundle mode. boot is
     when the device booted, in seconds since the Unix epoch; without it the
-    datastore has no boot time."""
+    datastore has no boot time. free is the free bytes of bootflash:, which
+    are not listed without it."""
     def q(n: str) -> ygdata.Id:
         return ygdata.Id(ixoper.NS_Cisco_IOS_XE_install_oper, n)
     ns = ixoper.NS_Cisco_IOS_XE_install_oper
@@ -507,7 +525,7 @@ def operational_datastore(version: str, history: list[ygdata.Node],
     out = ygdata.merge(out, bgp_datastore(bgp))
     out = ygdata.merge(out, interfaces_datastore(interfaces))
     out = ygdata.merge(out, ospf_datastore(ospf))
-    return ygdata.merge(out, files_datastore(files))
+    return ygdata.merge(out, files_datastore(files, free))
 
 
 def _uuid_of(request: xml.Node) -> ?str:
@@ -555,6 +573,11 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
                         xcopy_status_refused: bool=False,
                         copy_empty: bool=False,
                         last_boot: ?int=None,
+                        other_operation: ?float=None,
+                        drop: list[str]=[],
+                        free: ?int=None,
+                        freed: int=0,
+                        free_delay: float=0.0,
                         device_config: ?action() -> DeviceMetaConfig=None):
     """Model the staged and added image, running and committed release, and
     install history. Also serve a chassis entry with part-number `model` and
@@ -623,6 +646,14 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
     The copy RPC of Cisco-IOS-XE-rpc replies when the copy ends; with
     copy_empty it replies that it succeeded and leaves an empty file, as a
     copy over scp that cannot connect.
+
+    With `other_operation`, another install operation, OTHER_UUID, runs for
+    that many seconds from the start. Meanwhile the mock replies <ok/> to
+    each install RPC and drops it, without a record, as IOS XE 17.15 does.
+    It also drops one install RPC for each entry of `drop`, such as
+    ["activate"], the first that it gets of that name. With `free`, bootflash
+    has free bytes free; a remove frees `freed` bytes more, `free_delay`
+    seconds after it ends, as on a C1111.
     """
     _log = logging.Logger(log_handler)
 
@@ -654,6 +685,11 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
     var booted: int = last_boot! if last_boot is not None else time.time().unix_s()
     # The device booted an image file, not packages.conf.
     var in_bundle: bool = bundle
+    # Another install operation runs.
+    var other_runs: bool = other_operation is not None
+    # The install RPCs that the mock drops still.
+    var drops: list[str] = drop
+    var free_bytes: ?int = free
 
 
     def _delay(rpc: str) -> float:
@@ -681,7 +717,7 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
             active=list(running_ops.values()),
             inventory=[inventory_entry(swxeplat.HW_TYPE_CHASSIS, 0, model, serial)], files=files,
             bundle=in_bundle, interfaces=interfaces_up(failure, cur, committed),
-            ospf=ospf_full(failure, cur, committed), boot=booted))
+            ospf=ospf_full(failure, cur, committed), boot=booted, free=free_bytes))
 
     def _boot() -> None:
         """The device reloaded; the caller publishes."""
@@ -870,6 +906,33 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
         if a is not None and not swxe.releases_equal(a!, cur):
             added = None
         _publish()
+        if freed > 0:
+            after free_delay: _free()
+
+    def _free() -> None:
+        """The device frees the space of the files that a remove deleted."""
+        f = free_bytes
+        if f is not None:
+            free_bytes = f + freed
+            _publish()
+
+    def _other_ends() -> None:
+        _ended(OTHER_UUID)
+        other_runs = False
+        _publish()
+
+    def _drops(tag: str) -> bool:
+        """Return True if the device drops the install RPC tag: while
+        another install operation runs, and as `drop` says."""
+        if tag not in INSTALL_RPCS:
+            return False
+        if other_runs:
+            return True
+        for i, d in enumerate(drops):
+            if d == tag:
+                drops = drops[:i] + drops[i + 1:]
+                return True
+        return False
 
     def _on_rpc(request: xml.Node,
                 respond: action(children: ?list[xml.Node], tag: ?str,
@@ -904,6 +967,10 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
         uuid = _uuid_of(request)
         if uuid is None:
             respond(None, "missing-element", "no uuid in request")
+            return
+
+        if _drops(request.tag):
+            respond([], None, None)
             return
 
         if request.tag == "xcopy":
@@ -1002,6 +1069,10 @@ actor IosXeSoftwareMock(mock_server: swna.NetconfMockServer,
                 "IOS XE software mock does not do {request.tag}")
 
     def attach() -> None:
+        o = other_operation
+        if o is not None:
+            running_ops[OTHER_UUID] = running_record(OTHER_UUID, "1", _REMOVE_STAGES[:1])
+            after o: _other_ends()
         _publish()
         mock_server.set_rpc_cb(_on_rpc)
         if xcopy_status_refused:

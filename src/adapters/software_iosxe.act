@@ -26,7 +26,9 @@
 # it ends, and give the reason of a failure.
 #
 # When bootflash has too little room for the image and the packages that the
-# add makes of it, prepare and install first do what cleanup does, once.
+# add makes of it, prepare and install first do what cleanup does, once. The
+# device frees the space some time after the remove ends, so the adapter
+# lists bootflash again until the room is there, for up to a minute.
 #
 # When the device refuses to add the image because it cannot extract it, as
 # IOS XE 17 refuses an image of IOS XE 16, install boots the image in bundle
@@ -35,7 +37,11 @@
 # cannot undo it.
 #
 # Install RPCs are asynchronous. An <ok/> reply means accepted, not complete.
-# The adapter polls operational state for completion.
+# The adapter polls operational state for completion. IOS XE runs one install
+# operation at a time. It replies <ok/> to an install RPC that arrives while
+# another one runs, and then drops it without a record. So the adapter sends
+# an install RPC only when the device runs no other install operation, and
+# sends it once more when no record of it appears.
 #
 # Each step plans from the adapters that are connected. Before staging,
 # after a reload, and before commit, rollback and cleanup, the adapter waits
@@ -77,6 +83,7 @@ OP_FAIL_REVERT = "install-op-fail-revert"
 # install-oper op-done.
 OP_COMPLETE = "op-complete"
 OP_REVERTED = "op-reverted"
+OP_NOT_COMPLETE = "op-not-complete"
 # install-oper txn-status of a transaction that did not succeed.
 TXN_FAIL = "install-txn-sts-fail"
 TXN_FAILED = [TXN_FAIL, "install-txn-sts-dep-fail", "install-txn-sts-timeout",
@@ -116,6 +123,14 @@ SUBSCRIBE_WAIT = 30.0
 XCOPY_OWNER = "iosxe-software-xcopy"
 # Generous: the transfer and the add each take minutes.
 MAX_POLLS = 180
+# Reads of the records after an accepted install RPC that may find no
+# record of it. A C1111 lists the operation at once. One that IOS XE 17.15
+# accepts while another install operation runs gets no record.
+RECORD_POLLS = 6
+# Times that the adapter lists bootflash again, a poll period apart, after
+# a remove that made room, until the room is there. A C1111 freed the space
+# of the deleted files up to 30 s after the remove was complete.
+SETTLE_POLLS = 6
 # Minutes after which the device ends an xcopy that has not ended and says
 # so in its status: a minute before the adapter stops waiting for it, after
 # MAX_POLLS polls of POLL_PERIOD.
@@ -337,6 +352,23 @@ def current_step(root: ?ygdata.Node, uuid: str) -> ?str:
     return None
 
 
+def other_operation(root: ?ygdata.Node, uuid: str) -> ?str:
+    """Return the install operation that the device runs, other than uuid,
+    as "<op-uuid> (<op-status>)", or None."""
+    iod = ixoper.root.from_gdata(root).install_oper_data
+    for e in iod.install_oper:
+        if e.op_done == OP_NOT_COMPLETE and e.op_uuid != uuid:
+            u = e.op_uuid
+            s = e.op_status
+            other = u if u is not None else ""
+            status = s if s is not None else ""
+            return "{other} ({status})"
+    return None
+
+
+NO_RECORDS = "no records yet"
+
+
 def aggregate(root: ?ygdata.Node, uuid: str, expect_stage: str,
               allow_noop: bool=True) -> (done: bool, failed: bool, detail: str):
     """Return completion and failure state for an operation UUID.
@@ -349,7 +381,7 @@ def aggregate(root: ?ygdata.Node, uuid: str, expect_stage: str,
     """
     recs = records_for(root, uuid)
     if len(recs) == 0:
-        return (done=False, failed=False, detail="no records yet")
+        return (done=False, failed=False, detail=NO_RECORDS)
     saw_end = False
     for r in recs:
         if r.done == OP_REVERTED or r.status == OP_FAIL_REVERT:
@@ -1079,6 +1111,12 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     var _activate_booting = False
     # The last poll of the records of the phase got no answer.
     var _unreachable = False
+    # Reads of the records since the install RPC of the phase went out that
+    # found no record of it, and whether it went out a second time.
+    var _unseen = 0
+    var _resent = False
+    # The version that activate boots.
+    var _act_version = ""
     # Monotonic seconds when activate was sent; the device timer runs from there.
     var _activated_at: ?int = None
     # The URL that the device fetches the image from: url-base followed by
@@ -1272,6 +1310,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _want = None
         _activate_booting = False
         _unreachable = False
+        _unseen = 0
+        _resent = False
 
     def _on_rpc(gen: int, period: float) -> action(?Exception) -> None:
         """Reply handler for an input-only RPC: start polling once accepted."""
@@ -1283,6 +1323,67 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 return
             after now period: _poll(gen)
         return cb
+
+    def _send_install() -> None:
+        """Send the install RPC of the phase over NETCONF when the device
+        runs no other install operation: the device drops one that it gets
+        meanwhile. Until then, read the records every poll period, up to
+        MAX_POLLS times, and report the other operation as the step. When
+        the records cannot be read, send: the RPC then says what is
+        wrong."""
+        _until_idle(_gen, 0)
+
+    def _until_idle(gen: int, polls: int) -> None:
+        if gen != _gen:
+            return
+        def on_oper(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            other = other_operation(root, _uuid) if err is None else None
+            if other is not None:
+                if polls >= MAX_POLLS:
+                    _fail("another install operation runs: " + other)
+                    return
+                if polls == 0:
+                    _log.info("software: waiting for another install operation",
+                              {"phase": _phase, "operation": other})
+                _step("waiting for install operation " + other)
+                after now poll_period: _until_idle(gen, polls + 1)
+            else:
+                _send_rpc(gen)
+        dev.get(on_oper, records_filter())
+
+    def _send_rpc(gen: int) -> None:
+        """Send the install RPC of the phase under _uuid, and poll when the
+        device accepts it."""
+        if _phase == "remove":
+            _rpcs.remove(_on_rpc(gen, poll_period), remove_inactive_input(_uuid))
+        elif _phase == "add":
+            _rpcs.install(_on_rpc(gen, poll_period), install_input(_uuid, _filename))
+        elif _phase == "activate":
+            _rpcs.activate(_on_rpc(gen, poll_period),
+                           activate_input(_uuid, _act_version, AUTO_ABORT_TIMER_MIN))
+        elif _phase == "commit":
+            _rpcs.install_commit(_on_rpc(gen, poll_period), commit_input(_uuid))
+        elif _phase == "abort":
+            _rpcs.abort(_on_rpc(gen, reload_poll_period), abort_input(_uuid))
+
+    def _not_started() -> None:
+        """The device accepted the install RPC of the phase and wrote no
+        record of it in RECORD_POLLS reads: it dropped the RPC. Send it once
+        more under a new uuid, else fail."""
+        if _resent:
+            _fail("the device accepted it and did not start it")
+            return
+        _log.warning("software: the device did not start the operation, sending it again",
+                     {"phase": _phase, "uuid": _uuid})
+        _gen += 1
+        _uuid = job_uuid(_phase, _release, _new_token())
+        _polls = 0
+        _unseen = 0
+        _unreachable = False
+        _resent = True
+        _send_install()
 
     ####################################################################
     # check
@@ -1442,7 +1543,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         transfer."""
         need = room_needed(dev.get_dmc().software.image_size)
         free = free_space(root)
-        if need is None or free is None or free! >= need!:
+        if _has_room(root):
             _transfer()
         elif removed:
             _fail("bootflash: has {free} bytes free, the image and its packages need {need}")
@@ -1450,15 +1551,28 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _log.info("software: removing inactive software to make room", {"free": free, "need": need})
             _remove_inactive("stage")
 
-    def _list_again() -> None:
-        """After a remove that made room: list bootflash, then transfer."""
-        _enter("stage")
-        gen = _gen
+    def _has_room(root: ?ygdata.Node) -> bool:
+        """Return True if bootflash in root has room for the image and the
+        packages that the add makes of it, or if the size or the free space
+        is not known."""
+        need = room_needed(dev.get_dmc().software.image_size)
+        free = free_space(root)
+        return need is None or free is None or free! >= need!
+
+    def _list_again(gen: int, reads: int) -> None:
+        """After a remove that made room: list bootflash, then transfer. The
+        device frees the space of the deleted files some time after the
+        remove, so list again every poll period until the room is there, up
+        to SETTLE_POLLS times."""
+        if gen != _gen:
+            return
         def listed(root: ?ygdata.Node, err: ?Exception) -> None:
             if gen != _gen:
                 return
             if err is not None:
                 _fail(swdev.error_text(err!), err)
+            elif not _has_room(root) and reads < SETTLE_POLLS:
+                after now poll_period: _list_again(gen, reads + 1)
             else:
                 _transfer_with_room(root, True)
         dev.get(listed, bootflash_filter(upgrade_plan(_modules()).listing))
@@ -1492,7 +1606,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             return
         # Nothing to remove completes as a no-op, which is fine.
         _log.info("software: removing inactive software", {"uuid": _uuid})
-        _rpcs.remove(_on_rpc(_gen, poll_period), remove_inactive_input(_uuid))
+        _send_install()
 
     def _verify(gen: int, before_transfer: bool) -> None:
         c = _check
@@ -2194,7 +2308,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 after now reload_poll_period: _poll(gen)
             _cli_install(aborted, xecli_data.stratoweave_iosxe_cli__install__input(abort=True))
             return
-        _rpcs.abort(_on_rpc(_gen, reload_poll_period), abort_input(_uuid))
+        _send_install()
 
     def _add() -> None:
         _enter("add")
@@ -2219,7 +2333,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             return
         _expect_stage = STAGE_ADD_END
         _log.info("software: adding image", {"file": _filename, "uuid": _uuid})
-        _rpcs.install(_on_rpc(_gen, poll_period), install_input(_uuid, _filename))
+        _send_install()
 
     def _after_add() -> None:
         # An added image is activated by the version the device assigned it,
@@ -2261,8 +2375,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             return
         _log.info("software: activating, device will reload",
                   {"version": version, "uuid": _uuid})
-        _rpcs.activate(_on_rpc(_gen, poll_period),
-                       activate_input(_uuid, version, AUTO_ABORT_TIMER_MIN))
+        _act_version = version
+        _send_install()
 
     ####################################################################
     # commit: keep the activated release, stop the abort timer
@@ -2298,7 +2412,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         # means nothing was uncommitted: the device had already reverted.
         _allow_noop = False
         _log.info("software: committing", {"release": _release, "uuid": _uuid})
-        _rpcs.install_commit(_on_rpc(_gen, poll_period), commit_input(_uuid))
+        _send_install()
 
     def commit_window(done: action(?int) -> None) -> None:
         """The seconds before the device goes back on its own: what its
@@ -2353,7 +2467,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             return
         _log.info("software: aborting, device will reload",
                   {"previous": str(previous), "uuid": _uuid})
-        _rpcs.abort(_on_rpc(_gen, reload_poll_period), abort_input(_uuid))
+        _send_install()
 
     ####################################################################
     # polling -- the only completion signal an accepted RPC gives
@@ -2399,12 +2513,24 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _report_record_step(root)
             v = aggregate(root, _uuid, "", True)
             if not v.done:
+                _unless_dropped(v.detail)
                 return
             if v.failed:
                 _fail(v.detail)
                 return
             _booting()
         dev.get(on_oper, records_filter())
+
+    def _unless_dropped(detail: str) -> None:
+        """Count a read that found no record of the install RPC of the
+        phase, and after RECORD_POLLS such reads take the RPC as dropped. An
+        xcopy is not an install RPC: IOS XE 17.9.5a writes no record of
+        it."""
+        if detail != NO_RECORDS or _phase == "stage":
+            return
+        _unseen += 1
+        if _unseen >= RECORD_POLLS:
+            _not_started()
 
     def _poll_records(gen: int) -> None:
         # Schedule the next poll before starting the read so a missing callback
@@ -2426,6 +2552,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 _report_record_step(root)
             v = aggregate(root, _uuid, _expect_stage, _allow_noop)
             if not v.done:
+                _unless_dropped(v.detail)
                 return
             if v.failed:
                 if _phase == "add" and v.detail in BAD_IMAGE_CAUSES:
@@ -2496,7 +2623,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         elif _phase == "stage":
             _verify(_gen, False)
         elif _phase == "remove" and _after_remove == "stage":
-            _list_again()
+            _enter("stage")
+            _list_again(_gen, 0)
         elif _phase == "remove" and _after_remove == "restage":
             _enter("stage")
             _stage(True)
