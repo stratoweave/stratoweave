@@ -14,30 +14,76 @@ from device_schema import SchemaTreeTransform
 
 _SW_NS = "http://stratoweave.org/yang/stratoweave"
 _SW_EXCLUDE_EXT = [("dynstate", _SW_NS), ("memory", _SW_NS)]
+_NACM_NS = "urn:ietf:params:xml:ns:yang:ietf-netconf-acm"
+
+# The modules that StratoWeave adds to the top layer of every application,
+# by module name
+_TOP_MODULES: list[(name: str, text: str)] = [
+    (name="stratoweave", text=swyang.stratoweave),
+    (name="stratoweave-users", text=swyang.users),
+    (name="ietf-netconf-acm", text=swyang.ietf_netconf_acm),
+    (name="ietf-yang-types", text=swyang.ietf_yang_types),
+]
 
 def _top_models(models: list[str]) -> list[str]:
     """Return a new list with models and the modules that StratoWeave adds to
     the top layer of every application.
 
     An application can give one list to a layer and to a device type, so the
-    list that it gives stays as it is.
+    list that it gives stays as it is. A module that models already holds,
+    by name, is not added: the application can give another revision of it.
     """
-    return models + [m for m in [swyang.stratoweave, swyang.users] if m not in models]
+    names: list[str] = []
+    for m in models:
+        name = yparser.parse(m).arg
+        if name is not None:
+            names.append(name)
+    return models + [m.text for m in _TOP_MODULES if m.name not in names]
 
 def _test_top_models():
-    a = "app module"
+    a = r'module app { namespace "urn:app"; prefix app; }'
+    types = r'module ietf-yang-types { namespace "urn:ietf:params:xml:ns:yang:ietf-yang-types"; prefix yang; revision 2013-07-15; }'
     sw = swyang.stratoweave
     users = swyang.users
+    nacm = swyang.ietf_netconf_acm
+    yt = swyang.ietf_yang_types
     cases: list[(name: str, given: list[str], expected: list[str])] = [
-        (name="empty", given=[], expected=[sw, users]),
-        (name="app module", given=[a], expected=[a, sw, users]),
-        (name="has stratoweave", given=[a, sw], expected=[a, sw, users]),
-        (name="has both", given=[users, a, sw], expected=[users, a, sw]),
+        (name="empty", given=[], expected=[sw, users, nacm, yt]),
+        (name="app module", given=[a], expected=[a, sw, users, nacm, yt]),
+        (name="has stratoweave", given=[a, sw], expected=[a, sw, users, nacm, yt]),
+        (name="has all", given=[users, yt, a, nacm, sw], expected=[users, yt, a, nacm, sw]),
+        (name="other revision", given=[a, types], expected=[a, types, sw, users, nacm]),
     ]
     for c in cases:
         given = list(c.given)
         testing.assertEqual(_top_models(given), c.expected, c.name)
         testing.assertEqual(given, c.given, c.name + ": the given list changed")
+
+def _nacm_transform(root: yschema.DRoot) -> None:
+    """Make /nacm a transform of the top layer that produces no
+    configuration. A layer keeps only the configuration under a transform.
+
+    The module text stays as the IETF publishes it, so the mark goes on the
+    compiled tree. The config false counters of /nacm go away: StratoWeave
+    does not count, and a transform with config false nodes needs a
+    transform actor.
+    """
+    for node in root.children:
+        if isinstance(node, yschema.DContainer) and node.namespace == _NACM_NS and node.name == "nacm":
+            node.exts = node.exts + [yschema.DExt("stratoweave", _SW_NS, "sw", "transform", "stratoweave.nacm_config.NacmConfig")]
+            node.children = [c for c in node.children if c.config]
+
+def _test_nacm_transform():
+    root = yang.compile(_top_models([]))
+    _nacm_transform(root)
+    nacm = root.get("nacm")
+    if isinstance(nacm, yschema.DContainer):
+        marks = [(e.namespace, e.name, e.arg) for e in nacm.exts if e.namespace == _SW_NS]
+        testing.assertEqual(marks, [(_SW_NS, "transform", "stratoweave.nacm_config.NacmConfig")])
+        testing.assertEqual([c.name for c in nacm.children if not c.config], [])
+        testing.assertEqual([c.name for c in nacm.children], ["enable-nacm", "read-default", "write-default", "exec-default", "enable-external-groups", "groups", "rule-list"])
+    else:
+        testing.error("Expected /nacm to be a container")
 
 class SysSpec(object):
     def __init__(self, name: str, layers: list[Layer], device_types: list[DeviceType]):
@@ -53,6 +99,8 @@ class SysSpec(object):
             sw = time.Stopwatch()
             models = _top_models(l.models) if idx == 0 else l.models
             c = yang.compile_with_sources(models, allow_failure=allow_failure)
+            if idx == 0:
+                _nacm_transform(c.root)
             r = CompiledLayer(c.root, c.sources, l.name)
             print(" {sw.elapsed().to_float():.3f}s")
             return r
