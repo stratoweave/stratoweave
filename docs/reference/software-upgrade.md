@@ -413,12 +413,32 @@ The YANG for these RPCs and oper nodes is a trimmed copy in
 makes them from that YANG and writes their source to
 `out/derived/src/adapters/`.
 
+## Other OSes
+
+IOS XR, Junos, SR Linux, SR OS and ArcOS have a shell: a software adapter to
+build on, in `src/adapters/software_<os>.act`. Its `check` gives the release
+that the platform probe read, so the manager can say `up-to-date` or
+`upgrade-needed`. Its other jobs fail, and say that they are not
+implemented. Its estimates are those of IOS XE, 395 s and 130 s, as nothing
+is measured yet.
+
+`software_types.SOFTWARE_TYPES` has none of them. To work on one, give its
+software type for its `os`:
+
+```acton title="src/myapp/device_types.act"
+software_types: dict[str, swdev.SoftwareType] = {
+    platform_iosxe.OS: swxe.software_type(swxe.adapter),
+    platform_iosxr.OS: swxr.software_type(swxr.adapter),
+}
+```
+
 ## Testing
 
 | File | Tests |
 | --- | --- |
 | `src/test_swmgr.act` | The manager, with the in-memory adapter from `src/adapters/software_mock.act` |
 | `src/adapters/test_software_iosxe.act` | The IOS XE adapter, against `IosXeSoftwareMock` |
+| `src/adapters/test_software_shells.act` | The shells of the other OSes |
 
 `IosXeSoftwareMock` in `src/adapters/software_iosxe_mock.act` runs behind the
 in-process NETCONF mock server. Like a real device, it answers an RPC before

@@ -1,0 +1,152 @@
+#
+# The software adapters that are shells: the os of the platform picks the
+# shell, its check gives the release that the probe read, and its other
+# jobs fail as not implemented. A fake probe stands in for the real one; the
+# devices are mocked, so a device connects when it gets its modules.
+#
+
+import logging
+import testing
+import yang.gdata as ygdata
+import yang.schema as yschema
+
+import device as swdev
+import device_oper as swdevoper
+import adapters.platform_arcos as platform_arcos
+import adapters.platform_iosxr as platform_iosxr
+import adapters.platform_junos as platform_junos
+import adapters.platform_srlinux as platform_srlinux
+import adapters.platform_sros as platform_sros
+import adapters.software_arcos as software_arcos
+import adapters.software_iosxr as software_iosxr
+import adapters.software_junos as software_junos
+import adapters.software_srlinux as software_srlinux
+import adapters.software_sros as software_sros
+from adapters.adapter import DeviceAdapter, NoAdapter, ModCap
+from device_schema import DeviceSchema
+
+from device_meta_config import \
+    stratoweave_rfs__device_entry as DeviceMetaConfig, \
+    stratoweave_rfs__device__credentials as Credentials, \
+    stratoweave_rfs__device__mock as Mock, \
+    stratoweave_rfs__device__mock__module_entry as MockModule, \
+    stratoweave_rfs__device__software as Software
+
+
+class _Probe(swdev.PlatformProbe):
+    """Gives every device the platform os and version, without a read."""
+    os: str
+    version: ?str
+
+    def __init__(self, os: str, version: ?str):
+        self.name = "fake"
+        self.os = os
+        self.version = version
+
+    def applies(self, modset: dict[str, ModCap]) -> bool:
+        return True
+
+    def read(self, dev: swdev.DeviceMgr, done: action(?swdev.Platform, ?Exception) -> None) -> None:
+        done(swdev.Platform(self.os, self.version), None)
+
+
+def _no_adapter(dev: swdev.DeviceMgr, schema: DeviceSchema, dmc: DeviceMetaConfig,
+                registry: swdev.SchemaRegistry, log_handler: logging.Handler,
+                env: ?Env) -> DeviceAdapter:
+    """No real adapter: the device is mocked, so DeviceMgr uses MockAdapter."""
+    return NoAdapter(schema, log_handler, env)
+
+
+def _software_types() -> dict[str, swdev.SoftwareType]:
+    """The shells, each for the os of its platform probe."""
+    return {
+        platform_iosxr.OS: software_iosxr.software_type(software_iosxr.adapter),
+        platform_junos.OS: software_junos.software_type(software_junos.adapter),
+        platform_srlinux.OS: software_srlinux.software_type(software_srlinux.adapter),
+        platform_sros.OS: software_sros.software_type(software_sros.adapter),
+        platform_arcos.OS: software_arcos.software_type(software_arcos.adapter),
+    }
+
+
+actor _ShellCase(t: testing.EnvT, label: str, os: str, version: ?str, target: str, veto: bool,
+                 want: str, report: action(str, ?str) -> None):
+    """Connect one mocked device whose platform is os and version, with the
+    target release target in the campaign camp-1, under the campaign's veto
+    when veto is True. Report label and None once its attempt shows want,
+    as "status" or "status: reason". Report what it showed last after two
+    seconds."""
+    var shown = ""
+    var finished = False
+
+    def on_reconf(n: str) -> None:
+        pass
+
+    dev_types = {"t": swdev.DeviceType("t", _no_adapter, yschema.DRoot())}
+    dev = swdev.DeviceMgr(dev_types, None, label, t.log_handler, on_reconf,
+                          swdev.SchemaRegistry(), platform_probes=[_Probe(os, version)],
+                          software_types=_software_types())
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if finished or oper is None:
+            return
+        for a in swdevoper.stratoweave_rfs__device_entry.from_gdata(oper!).software.state.attempt:
+            r = a.reason
+            shown = "{a.status}: {r}" if r is not None else "{a.status}"
+            if shown == want:
+                finished = True
+                report(label, None)
+
+    def give_up() -> None:
+        if not finished:
+            finished = True
+            report(label, shown)
+
+    def __startup__():
+        dmc = DeviceMetaConfig(label, Credentials("admin", "admin"), type="t",
+                               mock=Mock(module=[MockModule("mod-a", "urn:mod-a")]),
+                               software=Software("camp-1", target))
+        if veto:
+            dmc.software.veto.create("camp-1", reason="waiting for its window")
+        dev.set_update_oper(on_state)
+        dev.set_dmc(dmc)
+        after now 2.0: give_up()
+
+
+actor _test_shells_check_the_platform_release(t: testing.EnvT):
+    """For each OS that has a shell, a device of that os gets its shell.
+    The check gives the release that the platform probe read: the same
+    release as the target is up to date, another one needs an upgrade. Its
+    prepare fails as not implemented, so a run without a veto fails. While
+    the probe has read no release, the check fails, and under a veto the
+    release is unknown."""
+    var left = 0
+    var bad: list[str] = []
+
+    def report(label: str, shown: ?str) -> None:
+        if shown is not None:
+            bad.append("{label}: shows {shown}")
+        left -= 1
+        if left == 0:
+            if len(bad) > 0:
+                t.failure(ValueError("; ".join(bad)))
+            else:
+                t.success()
+
+    def __startup__():
+        oses = [platform_iosxr.OS, platform_junos.OS, platform_srlinux.OS, platform_sros.OS,
+                platform_arcos.OS]
+        for os in oses:
+            # (case, the release that the probe reads, the target, under a
+            # veto, what the attempt shows)
+            cases: list[(str, ?str, str, bool, str)] = [
+                ("same release", "1.0", "1.0", False, "up-to-date"),
+                ("another release under a veto", "1.0", "2.0", True, "upgrade-needed"),
+                ("another release", "1.0", "2.0", False,
+                 "failed: {os} software: prepare is not implemented"),
+                ("no release yet under a veto", None, "2.0", True,
+                 "unknown: could not read the running release: "
+                 + "{os} software: the platform probe has read no release yet"),
+            ]
+            left += len(cases)
+            for c in cases:
+                _ShellCase(t, "{os} {c.0}", os, c.1, c.2, c.3, c.4, report)
