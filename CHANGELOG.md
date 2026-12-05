@@ -154,6 +154,9 @@
   read. It reads the secrets over the `iosxe-cli` adapter, and passes on a
   device without it. A fleet device's `upgrade-checks/secrets-check` false
   turns it off.
+- `acton build webui` in `fleetmgr` builds the web UI into `webui/build`,
+  through a generator in `fleetmgr/Build.act` [acton#3510]. `just gen-webui`
+  is removed.
 
 ### Dependencies
 
@@ -2169,6 +2172,7 @@ next. Give it a spin. We’d love to hear what you think.
 [acton#3468]: https://github.com/actonlang/acton/pull/3468
 [acton#3471]: https://github.com/actonlang/acton/pull/3471
 [acton#3495]: https://github.com/actonlang/acton/pull/3495
+[acton#3510]: https://github.com/actonlang/acton/pull/3510
 [acton-lmdb#6]: https://github.com/stratoweave/acton-lmdb/pull/6
 [acton-lmdb#7]: https://github.com/stratoweave/acton-lmdb/pull/7
 [acton-lmdb#9]: https://github.com/stratoweave/acton-lmdb/pull/9

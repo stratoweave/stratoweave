@@ -532,7 +532,7 @@ in the `fleetmgr` binary (`derived_modules` in `Build.act`), so with
 `just demo` running the UI is at http://127.0.0.1:18200/. The browser asks
 for a login: `admin`/`admin`, the bootstrap user that `just demo` starts the
 top with; see [Users and logins](../docs/operations/users.md). After a UI
-change, `just gen-webui` rebuilds `webui/build` (needs Node), then
+change, `acton build webui` rebuilds `webui/build` (needs Node), then
 `just build` picks it up. For UI work,
 
     just webui
