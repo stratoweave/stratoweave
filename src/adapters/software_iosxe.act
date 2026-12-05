@@ -905,18 +905,10 @@ def bundle_image(root: ?ygdata.Node) -> ?str:
     return None
 
 
-def conversion_boot_lines(image: str) -> list[str]:
-    """The boot statements for a conversion to install mode: packages.conf,
-    which install mode boots, then the image that the device runs, which
-    ROMMON boots when packages.conf is missing or fails."""
-    return ["no boot system", "boot system flash bootflash:packages.conf", "boot system flash " + image]
-
-
-def image_boot_lines(filename: str) -> list[str]:
-    """The boot statements that boot the image file filename in bundle
-    mode: the image, then packages.conf, which ROMMON boots when the image
-    is missing or fails."""
-    return ["no boot system", "boot system flash bootflash:" + filename, "boot system flash bootflash:packages.conf"]
+def boot_lines(files: list[str]) -> list[str]:
+    """The boot statements that name files, as bootflash:packages.conf, in
+    order. ROMMON boots the first file that it can boot."""
+    return ["no boot system"] + ["boot system flash " + f for f in files]
 
 
 def image_filename(path: str) -> str:
@@ -1118,6 +1110,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     # commit, abort cannot undo it, and cleanup keeps the packages that
     # packages.conf names, which ROMMON boots when the image fails.
     var _booted_image = False
+    # The image file that the device booted in bundle mode, when the
+    # install converts it to install mode.
+    var _bundle_image: ?str = None
     # What a remove goes on with: "stage" lists bootflash again and
     # transfers, "restage" stages again, "cleanup" ends the job.
     # An abort of another release pending commit, which the install goes
@@ -1891,6 +1886,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _one_shot = False
         _committed = False
         _booted_image = False
+        _bundle_image = None
         _abort_then_install = False
         _leaving = ""
         _room_removed = False
@@ -1986,8 +1982,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         is no commit window."""
         _enter("activate")
         _step("converting to install mode")
+        _bundle_image = image
         gen = _gen
-        lines = conversion_boot_lines(image)
+        lines = boot_lines(["bootflash:packages.conf", image])
         _log.info("software: converting to install mode, device will reload",
                   {"running": image, "file": _filename, "boot": lines})
         def saved(err: ?Exception) -> None:
@@ -2009,7 +2006,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     def _install_one_shot() -> None:
         """Add, activate and commit the image with one command, over the CLI.
         The device reloads, and the release is committed with the
-        activation, so there is no commit window and no abort."""
+        activation, so there is no commit window and no abort. When the
+        device cannot add the image, boot it instead. When the device fails
+        the command otherwise after a conversion, point the boot statements
+        back at the image that it booted. A lost session or a timeout says
+        nothing of the device, which may still install."""
         _enter("activate")
         _step("add, activate and commit")
         _want = _release
@@ -2019,7 +2020,14 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             if gen != _gen:
                 return
             if err is not None:
-                _fail(swdev.error_text(err!), err)
+                cause = swdev.error_text(err!)
+                image = _bundle_image
+                if cause in BOOT_IMAGE_CAUSES:
+                    _boot_image(cause)
+                elif image is not None and not isinstance(err!, TransientError):
+                    _boot_back(image, cause, err!)
+                else:
+                    _fail(cause, err)
                 return
             _booting()
             after now reload_poll_period: _poll(gen)
@@ -2029,12 +2037,39 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             add=xecli_data.stratoweave_iosxe_cli__install__input__add(
                 "bootflash:" + _filename, activate=True, commit=True, prompt_level="none")))
 
+    def _boot_back(image: str, cause: str, err: Exception) -> None:
+        """The one command of a conversion failed with cause, and the saved
+        boot statements name packages.conf first. Point them at image, the
+        image file that the device booted, and save them, so a reload boots
+        the release that the device runs. Then fail with cause."""
+        gen = _gen
+        lines = boot_lines([image])
+        _log.info("software: the install failed, setting the boot statements back",
+                  {"cause": cause, "boot": lines})
+        def saved(e: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if e is not None:
+                _fail(cause + "; write memory: " + swdev.error_text(e!), err)
+            else:
+                _fail(cause, err)
+        def configured(e: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if e is not None:
+                _fail(cause + "; boot system: " + swdev.error_text(e!), err)
+            else:
+                _cli.write_memory(saved)
+        _cli.configure(configured, xecli_data.stratoweave_iosxe_cli__configure__input(lines))
+
     def _boot_image(cause: str) -> None:
         """Boot the staged image in bundle mode, after the device refused
         to add it with cause. Point the boot statements at the image, with
-        packages.conf after it, save them, and reload. The device then runs
-        the release with no commit window, and abort cannot undo it. Only
-        the CLI adapter sets the boot statements."""
+        what the device boots now after it: packages.conf, or the image file
+        that it booted in bundle mode. ROMMON boots that when the image
+        fails. Save them and reload. The device then runs the release with
+        no commit window, and abort cannot undo it. Only the CLI adapter
+        sets the boot statements."""
         if xecli_yang.MODULE not in _modules():
             _fail(cause + "; booting the image needs the IOS XE CLI adapter")
             return
@@ -2043,7 +2078,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _want = _release
         _booted_image = True
         gen = _gen
-        lines = image_boot_lines(_filename)
+        image = _bundle_image
+        lines = boot_lines(["bootflash:" + _filename, image if image is not None else "bootflash:packages.conf"])
         _log.info("software: the device cannot add the image, booting it instead, device will reload",
                   {"cause": cause, "boot": lines})
         def reloaded(err: ?Exception) -> None:
