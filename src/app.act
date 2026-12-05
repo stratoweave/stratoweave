@@ -171,6 +171,7 @@ class SystemSettings(value):
     log: swlogs.LogSettings
     software_image_dir: ?str
     auth_bootstrap: ?(user: str, password: str)
+    secrets_key_file: ?str
 
     def __init__(self, startup_config_files: list[str], db_spec: ?str,
                  http_port: int, netconf_port: int,
@@ -178,7 +179,8 @@ class SystemSettings(value):
                  netconf_ssh: SshTransportSettings,
                  exit_on_done: bool, log: swlogs.LogSettings,
                  software_image_dir: ?str,
-                 auth_bootstrap: ?(user: str, password: str)=None):
+                 auth_bootstrap: ?(user: str, password: str)=None,
+                 secrets_key_file: ?str=None):
         self.startup_config_files = startup_config_files
         self.db_spec = db_spec
         self.http_port = http_port
@@ -189,6 +191,7 @@ class SystemSettings(value):
         self.log = log
         self.software_image_dir = software_image_dir
         self.auth_bootstrap = auth_bootstrap
+        self.secrets_key_file = secrets_key_file
 
     @staticmethod
     def parser() -> argconf.Parser:
@@ -210,6 +213,10 @@ class SystemSettings(value):
         p.add_str("software.image_dir", help="Folder with software image files; none if unset")
         p.add_str("auth.bootstrap_user", help="User that the startup configuration gets, with auth.bootstrap_password")
         p.add_str("auth.bootstrap_password", help="Password of auth.bootstrap_user")
+        p.add_str(
+            "secrets.key_file",
+            help="Key file for encrypted values, created if missing; default: next to an LMDB database, stratoweave.key for etcd"
+        )
         swlogs.LogSettings.declare(p)
         return p
 
@@ -236,7 +243,8 @@ class SystemSettings(value):
             args.get_bool("exit_on_done"),
             swlogs.LogSettings.read(args),
             args.get_opt_str("software.image_dir"),
-            bootstrap)
+            bootstrap,
+            args.get_opt_str("secrets.key_file"))
 
 
 NS_SW_RFS = "http://stratoweave.org/yang/stratoweave-rfs"
@@ -355,10 +363,19 @@ actor StartupConfigApplier(startup_config_files: list[str], bootstrap: ?(user: s
 
 
 
-actor StartupBootstrap(cfs: ttt.Layer, restore_from_db: bool, netconf_host_key_path: ?str, rfcap: file.ReadFileCap, start_runtime: com(?str) -> None, exit: action(int) -> None, log_handler: logging.Handler):
+actor StartupBootstrap(cfs: ttt.Layer, restore_from_db: bool, netconf_host_key_path: ?str, rfcap: file.ReadFileCap, start_runtime: com(?str) -> None, exit: action(int) -> None, log_handler: logging.Handler, load_secrets: ?com(action(?Exception) -> None) -> None=None):
+    """Start StratoWeave: load the encryption keys, restore the persisted
+    state, then start the runtime"""
 
     def __startup__():
         log = logging.Logger(log_handler)
+
+        def _secrets_loaded(error: ?Exception) -> None:
+            if error is not None:
+                log.error("Error loading encryption keys", {"error": error})
+                exit(1)
+                return
+            _run()
 
         def _run():
             _netconf_host_key: ?str = None
@@ -398,4 +415,8 @@ actor StartupBootstrap(cfs: ttt.Layer, restore_from_db: bool, netconf_host_key_p
             log.info("Loading persisted TTT state")
             cfs.load_from_db(_restore_done)
 
-        after 0: _run()
+        ls = load_secrets
+        if ls is not None:
+            after 0: ls(_secrets_loaded)
+        else:
+            after 0: _run()

@@ -24,6 +24,21 @@
   takes. `software_types.SOFTWARE_TYPES` has IOS XE. `DeviceType` has no
   `software_type`. The software manager does nothing until the platform
   probe answers, and keeps its adapter when the platform goes. [#913]
+- Leaves of the new type `sw:encrypted-string` are stored encrypted, and the
+  northbound returns them only in encrypted form. A write in plaintext is
+  encrypted with AES-256-GCM; a write of the stored value, in plaintext or in
+  any encrypted form, keeps it. The device passwords and private keys of
+  `stratoweave-rfs` use the type, and devices decrypt them to log in. Data
+  keys are kept in the database, encrypted under a local key in the key file
+  set by `--secrets.key-file`, which is generated on first start. See
+  [Encrypted values](docs/reference/encrypted-values.md).
+- Leaves of the new type `sw:hashed-password` store a crypt(3) hash of a
+  password, never the password. A password written to one is hashed with
+  yescrypt; a write of the same password keeps the stored hash. A yescrypt
+  hash, or a bcrypt hash at a cost of 10 to 12, is stored as it is, and
+  other hashes are rejected. `/users/user/password` has the type, so a
+  client can write the password of a user instead of a hash. See
+  [Hashed passwords](docs/reference/hashed-passwords.md).
 
 ### Northbound APIs
 - The login lines and the `HTTP response` lines of `http.log` have the
@@ -178,6 +193,10 @@
   for the curly-brace format. [#916]
 - The callback of `netconf.Client.list_schemas()` gets the text of the
   YANG library as a third argument, before the error. [#931]
+- StratoWeave keeps the key of its encrypted values in a key file,
+  `--secrets.key-file`. Back it up with the database: without it, the
+  encrypted values cannot be read. Each StratoWeave that shares an etcd
+  database needs the same key file.
 
 ## [26.11] - 2026-11-30
 

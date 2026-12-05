@@ -8,6 +8,7 @@ import testing
 import xcrypt
 
 import yang
+import yang.gdata as ygdata
 import yang.schema as yschema
 import yang.xml as yxml
 
@@ -17,6 +18,11 @@ import auth as swauth
 import device as swdev
 import http_server as swhttp
 import netconf_server as swnetconf
+import pwhash
+import secret
+import secret_edit
+import secret_store
+import secret_tree
 import swyang
 import test_devicemgr_netconf as devtest
 import ttt
@@ -49,21 +55,10 @@ def users_layer() -> ttt.Layer:
 
 
 def _test_users_schema():
-    """The users schema takes the hash kinds and key lines that logins
-    accept, and refuses the others."""
+    """The users schema takes the key lines that logins accept, and refuses
+    the others."""
     schema = yang.compile([swyang.stratoweave, swyang.users])
     cases: list[(name: str, user: str, accepted: bool)] = [
-        (name="yescrypt", user="<name>a</name><password>" + Y_ABC + "</password>", accepted=True),
-        (name="bcrypt 2b cost 10", user="<name>a</name><password>" + B10_ABC + "</password>", accepted=True),
-        (name="bcrypt 2y cost 12", user="<name>a</name><password>" + B12_ABC + "</password>", accepted=True),
-        (name="bcrypt cost 5", user="<name>a</name><password>" + B10_ABC.replace("$10$", "$05$") + "</password>", accepted=False),
-        (name="bcrypt cost 13", user="<name>a</name><password>" + B10_ABC.replace("$10$", "$13$") + "</password>", accepted=False),
-        (name="bcrypt 2a", user="<name>a</name><password>" + B10_ABC.replace("$2b$", "$2a$") + "</password>", accepted=False),
-        (name="sha512crypt", user="<name>a</name><password>$6$saltsalt$qFmFH.bQmmtXzyBY0s9v7Oicd2z4XSIecDzlB5KiA2/jctKu9YterLp8wwnSq.qc.eoxqOmSuNp2xS0ktL3nh/</password>", accepted=False),
-        (name="md5crypt", user="<name>a</name><password>$1$saltsalt$qjXMvbEw8oaL.CzflDugX/</password>", accepted=False),
-        (name="cleartext with $0$", user="<name>a</name><password>$0$secret</password>", accepted=False),
-        (name="cleartext", user="<name>a</name><password>secret</password>", accepted=False),
-        (name="yescrypt with a short hash", user="<name>a</name><password>" + Y_ABC[:-1] + "</password>", accepted=False),
         (name="key with a comment", user="<name>a</name><authorized-key>" + KEY + " alice@laptop</authorized-key>", accepted=True),
         (name="ssh-rsa key", user="<name>a</name><authorized-key>ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ==</authorized-key>", accepted=True),
         (name="ecdsa key", user="<name>a</name><authorized-key>ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY=</authorized-key>", accepted=True),
@@ -81,6 +76,110 @@ def _test_users_schema():
         except ValueError:
             accepted = False
         testing.assertEqual(accepted, c.accepted, c.name)
+
+
+def _test_users_password():
+    """The password of a user is a hashed-password leaf. The schema takes any
+    string, and the edit hook stores a password as a hash, and a hash of the
+    kinds that logins accept as it is. It refuses other hashes."""
+    schema = yang.compile([swyang.stratoweave, swyang.users])
+    found = False
+    s = secret_tree.secret_schema(schema)
+    if s is not None:
+        users = s.children.get(swauth.USERS)
+        if users is not None:
+            user = users.children.get(ygdata.Id(swauth.NS, "user"))
+            if user is not None:
+                found = ygdata.Id(swauth.NS, "password") in user.hashed
+    testing.assertTrue(found, "/users/user/password is a hashed leaf")
+    cases: list[(name: str, value: str, kind: str)] = [
+        (name="yescrypt", value=Y_ABC, kind="hash"),
+        (name="bcrypt 2b cost 10", value=B10_ABC, kind="hash"),
+        (name="bcrypt 2y cost 12", value=B12_ABC, kind="hash"),
+        (name="bcrypt cost 5", value=B10_ABC.replace("$10$", "$05$"), kind="refused"),
+        (name="bcrypt cost 13", value=B10_ABC.replace("$10$", "$13$"), kind="refused"),
+        (name="bcrypt 2a", value=B10_ABC.replace("$2b$", "$2a$"), kind="refused"),
+        (name="sha512crypt", value="$6$saltsalt$qFmFH.bQmmtXzyBY0s9v7Oicd2z4XSIecDzlB5KiA2/jctKu9YterLp8wwnSq.qc.eoxqOmSuNp2xS0ktL3nh/", kind="refused"),
+        (name="md5crypt", value="$1$saltsalt$qjXMvbEw8oaL.CzflDugX/", kind="refused"),
+        (name="yescrypt with a short hash", value=Y_ABC[:-1], kind="refused"),
+        (name="cleartext with $0$", value="$0$secret", kind="password"),
+        (name="cleartext", value="secret", kind="password"),
+    ]
+    for c in cases:
+        yxml.from_xml(schema, xml.decode(users_doc("<user><name>a</name><password>" + c.value + "</password></user>")), loose=True)
+        kind = "refused"
+        if pwhash.password_of(c.value) is not None:
+            kind = "password"
+        elif pwhash.accepted_hash(c.value):
+            kind = "hash"
+        testing.assertEqual(kind, c.kind, c.name)
+
+
+proc def _test_cleartext_password(t: testing.EnvT):
+    """A password written in clear text to /users, as over NETCONF, is stored
+    as a yescrypt hash, which logs the user in. Writing the password again
+    keeps the hash. A hash of another kind is refused."""
+    # A debug build computes a yescrypt hash at the default cost in about
+    # 0.5 s
+    t.timeout(15.0)
+    _CleartextPasswordActor(t=t, schema=yang.compile([swyang.stratoweave, swyang.users]), layer=users_layer())
+
+
+actor _CleartextPasswordActor(t: testing.EnvT, schema: yschema.DRoot, layer: ttt.Layer):
+    store = secret_store.SecretStore(t.env.random, t.log_handler)
+    checker = swauth.LocalAuth(layer, t.log_handler)
+    var first = ""
+
+    def alice_password() -> str:
+        data = layer.get_data(ygdata.FNode(swauth.USERS), ttt.CONTENT_CONFIG)
+        hashed = data?.get_opt_cnt(swauth.USERS)?.get_opt_list(ygdata.Id(swauth.NS, "user"))?.get_opt_list_entry(ygdata.key_str_part("alice"))?.get_opt_str(ygdata.Id(swauth.NS, "password"))
+        return hashed if hashed is not None else ""
+
+    def write(password: str, then: action(value) -> None):
+        layer.edit_config(yxml.from_xml(schema, xml.decode(users_doc("<user><name>alice</name><password>" + password + "</password></user>")), loose=True), then)
+
+    def written(r: value):
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        first = alice_password()
+        try:
+            testing.assertTrue(first.startswith("$y$j9T$"), first)
+            testing.assertTrue(checker.accepts("alice", "abc", None, "127.0.0.1", 40000), "the password logs in")
+            testing.assertFalse(checker.accepts("alice", "abd", None, "127.0.0.1", 40000), "another password logs in")
+        except Exception as e:
+            t.failure(e)
+            return
+        write("abc", written_again)
+
+    def written_again(r: value):
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        try:
+            testing.assertEqual(alice_password(), first, "writing the password again changed the hash")
+        except Exception as e:
+            t.failure(e)
+            return
+        write("$1$saltsalt$qjXMvbEw8oaL.CzflDugX/", refused)
+
+    def refused(r: value):
+        if not isinstance(r, pwhash.PasswordHashError):
+            t.failure(AssertionError("Expected an MD5 crypt hash to be refused, got {r}"))
+        elif alice_password() != first:
+            t.failure(AssertionError("A refused edit changed the hash"))
+        else:
+            t.success()
+
+    def __startup__():
+        dk = secret.new_data_key(t.env.random)
+        store.use(secret.new_local_key(t.env.random), secret.Keyring([dk], dk.id))
+        hook = secret_edit.edit_hook(schema, store, t.env.random)
+        if hook is None:
+            t.failure(AssertionError("Expected a hook for the users schema"))
+            return
+        layer.set_edit_hook(hook)
+        write("abc", written)
 
 
 proc def _test_local_auth(t: testing.AsyncT):

@@ -13,6 +13,9 @@ import yang.xml as yxml
 import logs as swlogs
 import image_dir as swimg
 import yang_cache as swyc
+import device_meta_config
+import secret_store
+import secret_tree
 
 from device_meta_config import \
     stratoweave_rfs__device_entry as DeviceMetaConfig, \
@@ -1598,9 +1601,12 @@ class DeviceType(object):
         self.bundled_schema = DeviceSchema(name, src_dnode, oper_src_dnode, schema_transforms)
         self.platform_probes = platform_probes
 
-actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_handler: logging.Handler, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None, software_types: dict[str, SoftwareType]={}):
+actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_handler: logging.Handler, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None, software_types: dict[str, SoftwareType]={}, secrets: ?secret_store.SecretStore=None):
     """Device Registry keeps track of all devices and hands out references to
     them based on name.
+
+    With secrets, devices decrypt the encrypted leaves of their meta
+    configuration, like passwords, with its keys.
 
     There must only be a single Device instance per device, i.e. the same device
     name must always return the same Device instance.
@@ -1627,7 +1633,7 @@ actor DeviceRegistry(dev_types: dict[str, DeviceType]={}, env: ?Env=None, log_ha
 
     def get_or_create(name: str) -> DeviceMgr:
         if name not in devices:
-            devices[name] = DeviceMgr(dev_types, env, name, log_handler, reconf_cb, schema_registry, self, device_logs, platform_probes, track_config, images, software_types)
+            devices[name] = DeviceMgr(dev_types, env, name, log_handler, reconf_cb, schema_registry, self, device_logs, platform_probes, track_config, images, software_types, secrets)
         dev = devices[name]
         return dev
 
@@ -1914,6 +1920,14 @@ def connection_settings(dmc: DeviceMetaConfig) -> ?ygdata.Node:
     return ygdata.filter(dmc.to_gdata(), selected)
 
 
+def dmc_secret_schema() -> ?secret_tree.SecretSchema:
+    """Where the encrypted leaves are in a device meta configuration"""
+    root = secret_tree.secret_schema(device_meta_config.SRC_DNODE)
+    if root is not None:
+        return root.children.get(ygdata.Id("http://stratoweave.org/yang/stratoweave-rfs", "device"))
+    return None
+
+
 def extra_adapter_dmc(dmc: DeviceMetaConfig, extra: ExtraAdapterConfig) -> DeviceMetaConfig:
     """Give the device meta configuration that an extra adapter gets.
 
@@ -2040,7 +2054,7 @@ class DeviceTreeProvider(ygdata.TreeProvider):
         self.dev.remove_subscriptions(owner_id)
 
 
-actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, log_handler: logging.Handler, on_reconf: action(str) -> None, schema_registry: SchemaRegistry, device_registry: ?DeviceRegistry=None, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None, software_types: dict[str, SoftwareType]={}):
+actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, log_handler: logging.Handler, on_reconf: action(str) -> None, schema_registry: SchemaRegistry, device_registry: ?DeviceRegistry=None, device_logs: ?swlogs.DeviceLogs=None, platform_probes: list[PlatformProbe]=[], track_config: bool=False, images: ?swimg.ImageReader=None, software_types: dict[str, SoftwareType]={}, secrets: ?secret_store.SecretStore=None):
     """Device Manager manages a device and represents that device, as an
     abstract device, in the system. Platform specific handling is implemented in
     the DeviceAdapter, i.e.  in subclasses of DeviceAdapter, like NetconfAdapter
@@ -2213,8 +2227,25 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
         _update_oper = cb
         update_oper()
 
-    # The device's meta configuration, like address, credentials, etc.
+    # The device's meta configuration, like address, credentials, etc. Its
+    # encrypted leaves are decrypted: this is what the adapters get.
     var dmc: DeviceMetaConfig = _initial_device_config(name)
+
+    def _decrypted_dmc(stored: DeviceMetaConfig) -> DeviceMetaConfig:
+        """stored with its encrypted leaves, like passwords, decrypted"""
+        store = secrets
+        if store is None:
+            return stored
+        s = dmc_secret_schema()
+        if s is not None and store is not None:
+            keyring = store.keyring()
+            if keyring is not None:
+                d = secret_tree.decrypt(keyring, s, stored.to_gdata())
+                for e in d.errors:
+                    _log.error("Cannot decrypt device credentials", {"error": e})
+                return DeviceMetaConfig.from_gdata(d.node)
+            _log.error("Cannot decrypt the device credentials: the encryption keys are not loaded")
+        return stored
 
     # The bundled schema is compiled at build time and bundled with stratoweave
     initial_schema = DeviceSchema.mock()
@@ -2892,7 +2923,8 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
             bundled_schema = primary.bundled_schema
         schema_types = types
 
-    def set_dmc(new_dmc: DeviceMetaConfig) -> None:
+    def set_dmc(stored_dmc: DeviceMetaConfig) -> None:
+        new_dmc = _decrypted_dmc(stored_dmc)
         level = _device_log_level(new_dmc, _default_log_level)
         _log_handler.set_output_level(level)
         for h in extra_log_handlers.values():

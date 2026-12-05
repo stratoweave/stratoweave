@@ -173,6 +173,10 @@ The most important settings are:
 - `--auth.bootstrap-user` and `--auth.bootstrap-password` add a user to the
   startup configuration, for tests and development; see
   [Users and logins](users.md#the-first-user).
+- `--secrets.key-file` points to the key file for
+  [encrypted values](../reference/encrypted-values.md). It is created at
+  startup if it is missing and the database has no keys yet. It defaults to
+  `<database path>.key` for LMDB and `stratoweave.key` for etcd.
 - `--exit-on-done` applies the supplied startup configuration and then exits
   instead of continuing to serve traffic. This is useful for CI validation or
   one-shot initialization jobs.

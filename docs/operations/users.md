@@ -16,7 +16,7 @@ Each entry of `/users/user` has:
 | Leaf | Content |
 |---|---|
 | `name` | The name that the user logs in with: 1 to 64 letters, digits, `_`, `.`, `@` and `-`, not starting with `.`, `@` or `-` |
-| `password` | The hash of the password; see [Passwords](#passwords) |
+| `password` | The password, which StratoWeave stores as a hash; see [Passwords](#passwords) |
 | `authorized-key` | SSH public keys; see [SSH keys](#ssh-keys) |
 
 A startup configuration file that adds a user:
@@ -33,36 +33,43 @@ A startup configuration file that adds a user:
 </data>
 ```
 
-Over RESTCONF, logged in as `admin`, add `alice`:
+Over RESTCONF, logged in as `admin`, add `alice` with a password, which
+StratoWeave hashes:
 
 ```sh
 curl -u admin:admin -f -X PATCH \
   -H "Content-Type: application/yang-data+json" \
-  -d '{"stratoweave-users:users": {"user": [{"name": "alice", "password": "$y$j9T$..."}]}}' \
+  -d '{"stratoweave-users:users": {"user": [{"name": "alice", "password": "correct horse"}]}}' \
   "$STRATOWEAVE_API_ORIGIN/restconf/data"
 ```
 
 ## Passwords
-`password` holds the hash of the password in the crypt(3) format of
-`/etc/shadow`, never the password itself. Two kinds of hash are accepted:
+`password` holds a hash of the password in the crypt(3) format of
+`/etc/shadow`, never the password itself. It is a
+[hashed password](../reference/hashed-passwords.md). Write the password, or
+a hash of it:
 
-- yescrypt (`$y$`), at any cost
-- bcrypt (`$2b$` or `$2y$`), at a cost of 10 to 12
+- A password is hashed with yescrypt, at the default cost of `mkpasswd`.
+  Writing the password of the stored hash again keeps the stored hash.
+- A yescrypt hash (`$y$`), at any cost, or a bcrypt hash (`$2b$` or `$2y$`)
+  at a cost of 10 to 12, is stored as it is.
+- Any other hash, a value of the form `$<id>$...`, is refused. Write a
+  password of that form as `$0$<password>`.
 
-Any other value is refused, a password in clear text too. The error message
-repeats the value, and for a startup file `core.log` keeps it, so choose
-another password after such a mistake.
+Reads return the hash. The error message of a refused value does not repeat
+it.
 
-Make a hash with one of these commands. Each asks for the password and
-prints the hash. `mkpasswd` is on Linux, in the `whois` package; `htpasswd`
-is on macOS and Linux.
+To keep the password out of the configuration that you send or keep in a
+file, write a hash. Make one with one of these commands. Each asks for the
+password and prints the hash. `mkpasswd` is on Linux, in the `whois`
+package; `htpasswd` is on macOS and Linux.
 
 ```console
 mkpasswd -m yescrypt
 htpasswd -nBC 12 alice | cut -d: -f2
 ```
 
-A password changes when you write a new hash.
+A password changes when you write a new password or hash.
 
 A check takes about 9 ms for a yescrypt hash at the default cost of
 `mkpasswd`, 43 ms for bcrypt at cost 10 and 170 ms at cost 12, on an
@@ -106,16 +113,16 @@ out/bin/sorespo --auth.bootstrap-user admin --auth.bootstrap-password admin
 ```
 
 Startup files and the bootstrap user apply at every start. A user from a
-startup file therefore gets the hash of the file back at each start, and the
-bootstrap user its password, also after a change over NETCONF or RESTCONF. To
-seed the database instead, apply the file once and exit:
+startup file therefore gets the password of the file back at each start, and
+the bootstrap user its password, also after a change over NETCONF or
+RESTCONF. To seed the database instead, apply the file once and exit:
 
 ```console
 out/bin/sorespo --db /var/lib/sorespo --exit-on-done users.xml
 ```
 
 When no user can log in, restart StratoWeave with a startup file that has a
-new hash for a user.
+new password or hash for a user.
 
 ## HTTP
 Every HTTP request needs the name and password of a user, sent with HTTP

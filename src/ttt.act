@@ -1342,6 +1342,20 @@ actor LayerRestore(
 
 
 
+class EditHook(object):
+    """Rewrites the edits of a layer before they are applied
+
+    touches tells whether an edit concerns the hook. If it does, prepare gets
+    the edit and the layer's current configuration and returns the edit to
+    apply, or raises to reject it.
+    """
+    def touches(self, diff: gdata.Node) -> bool:
+        return False
+
+    proc def prepare(self, diff: gdata.Node, current: gdata.Node) -> gdata.Node:
+        return diff
+
+
 proc def layer(name: str, rootgen: proc(Path, ?Layer)->Node, lower: ?Layer, db_arg: ?swdb.Store=None) -> Layer:
     """Compatibility factory for generators that still require synchronous setup."""
     root = rootgen(PathRoot(name), lower)
@@ -1354,6 +1368,11 @@ actor Layer(name: str, rootgen: com(Path, ?Layer)->Node, lower: ?Layer, db_arg: 
     root = rootgen(PathRoot(name), lower)
     var subscribers: dict[str, Subscription] = {}
     var roots: dict[str, ?gdata.FNode] = {}
+    var edit_hook: ?EditHook = None
+
+    def set_edit_hook(hook: ?EditHook) -> None:
+        """Pass every edit of this layer through hook first"""
+        edit_hook = hook
 
     def load_from_db(done: action(?Exception) -> None, top_only=False) -> None:
         db = db_arg
@@ -1366,7 +1385,7 @@ actor Layer(name: str, rootgen: com(Path, ?Layer)->Node, lower: ?Layer, db_arg: 
         transaction = root.newtrans()
         buffer = dbuf if dbuf is not None else swdb.Buffer() if db_arg is not None else None
         lower_session = lower.newsession(buffer) if lower is not None else None
-        return Session(name, transaction, lower_session, db_arg, buffer)
+        return Session(name, transaction, lower_session, db_arg, buffer, edit_hook)
 
     def below():
         return lower if lower is not None else self
@@ -1426,7 +1445,7 @@ actor Layer(name: str, rootgen: com(Path, ?Layer)->Node, lower: ?Layer, db_arg: 
 
 
 
-actor Session(name: str, root: Transaction, lower: ?Session, db: ?swdb.Store, dbuf: ?swdb.Buffer):
+actor Session(name: str, root: Transaction, lower: ?Session, db: ?swdb.Store, dbuf: ?swdb.Buffer, edit_hook: ?EditHook=None):
 
     var buf: dict[str, gdata.Node] = {}
     var lock_cont: ?action(CfgResult) -> None = None
@@ -1457,7 +1476,18 @@ actor Session(name: str, root: Transaction, lower: ?Session, db: ?swdb.Store, db
     def edit_config(diff: gdata.Node, done: ?action(value) -> None=None, complete: ?action(value) -> None=None):
         tid = 'tr' + actorid()
         #print('####', tid, '(Layer)', name, 'edit_config', actorid(), err=True)
-        res = root.configure(tid, {'_': diff}, lower, dbuf, differential=True)
+        edit = diff
+        hook = edit_hook
+        if hook is not None and hook.touches(diff):
+            try:
+                edit = hook.prepare(diff, root.get())
+            except Exception as e:
+                if done is not None:
+                    done(e)
+                if complete is not None:
+                    complete(e)
+                return
+        res = root.configure(tid, {'_': edit}, lower, dbuf, differential=True)
         res = _apply(tid, res)
         #print('   #', tid, '(Layer)', name, 'EDIT_CONFIG', 'PREP RESULT', res, err=True)
         if not res.errors:

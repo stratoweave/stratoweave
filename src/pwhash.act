@@ -1,0 +1,170 @@
+"""Password hashes for stratoweave:hashed-password leaves
+
+The hashes are crypt(3) hashes, as in /etc/shadow, computed with libxcrypt.
+
+store_value decides what a hashed-password leaf stores when it is written:
+
+- A hash in a format that StratoWeave accepts is stored as it is: yescrypt
+  ($y$), or bcrypt ($2b$ or $2y$) with a cost of 10 to 12.
+- A password is hashed with yescrypt, unless it is the password of the stored
+  hash, which is then kept. A value is a password if it does not have the
+  form of a hash, $<id>$..., or if it is written as $0$<password>.
+- Any other hash is rejected, such as a SHA-512 crypt hash ($6$).
+
+check_password checks a password given at login against a stored hash.
+"""
+
+import xcrypt
+
+# The id of a value written as $0$<password>, from IETF's crypt-hash type
+CLEARTEXT_ID = "0"
+
+# The yescrypt parameters of a new hash: libxcrypt's default, which mkpasswd
+# and passwd use too
+YESCRYPT_PARAMS = "j9T"
+
+# The random bytes in the salt of a new hash, as libxcrypt takes them
+_SALT_BYTES = 16
+
+# The characters of crypt(3) hashes, in the order of their values
+_CRYPT64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+_BCRYPT_IDS = ["2b", "2y"]
+_BCRYPT_COSTS = ["10", "11", "12"]
+
+
+class PasswordHashError(ValueError):
+    """A value that a hashed-password leaf does not accept"""
+    pass
+
+
+def _hash_id(value: str) -> ?str:
+    """The id of a value of the form $<id>$..., or None for any other value"""
+    if value.startswith("$"):
+        end = value.find("$", 1)
+        if end > 1:
+            id = value[1:end]
+            if all([c.isalnum() or c == "-" for c in id]):
+                return id
+    return None
+
+
+def _crypt64(s: str) -> bool:
+    """True if s is not empty and has only crypt(3) characters"""
+    return s != "" and all([c in _CRYPT64 for c in s])
+
+
+def accepted_hash(value: str) -> bool:
+    """True if value is a hash in a format that StratoWeave accepts
+
+    yescrypt is $y$<params>$<salt>$<hash>, the hash 43 characters. bcrypt
+    is $2b$<cost>$<salt and hash>, or $2y$, the salt and hash 53 characters.
+    """
+    parts = value.split("$")
+    if len(parts) == 5 and parts[0] == "" and parts[1] == "y":
+        return _crypt64(parts[2]) and _crypt64(parts[3]) and len(parts[4]) == 43 and _crypt64(parts[4])
+    if len(parts) == 4 and parts[0] == "" and parts[1] in _BCRYPT_IDS:
+        return parts[2] in _BCRYPT_COSTS and len(parts[3]) == 53 and _crypt64(parts[3])
+    return False
+
+
+def password_of(value: str) -> ?str:
+    """The password that value holds, or None if value is a hash"""
+    id = _hash_id(value)
+    if id is None:
+        return value
+    if id == CLEARTEXT_ID:
+        return value[len(CLEARTEXT_ID) + 2:]
+    return None
+
+
+def check_hash(value: str) -> None:
+    """Raise PasswordHashError unless value is a hash in a format that
+    StratoWeave accepts
+
+    The message never quotes the value, which may be a password.
+    """
+    if not accepted_hash(value):
+        raise PasswordHashError("Not a password hash that StratoWeave accepts. Write the password, or a yescrypt hash ($y$), or a bcrypt hash ($2b$ or $2y$) with a cost of 10 to 12. Write a password of the form $<id>$... as $0$<password>.")
+
+
+def check_password(stored: str, password: str) -> bool:
+    """True if stored is a hash in a format that StratoWeave accepts, of
+    password
+
+    The time it takes does not show where the hash of a wrong password
+    differs from stored.
+    """
+    # crypt(3) reads the password only up to a NUL
+    if "\x00" in password or not accepted_hash(stored):
+        return False
+    try:
+        return equal(xcrypt.crypt(password, stored).encode(), stored.encode())
+    except ValueError:
+        return False
+
+
+mut def hash_password(rand: EnvRandom, password: str) -> str:
+    """A new yescrypt hash of password, with a random salt"""
+    if "\x00" in password:
+        raise PasswordHashError("A password cannot hold a NUL character")
+    return xcrypt.crypt(password, yescrypt_setting(rand.rand_bytes(_SALT_BYTES)))
+
+
+mut def store_value(rand: EnvRandom, incoming: str, stored: ?str) -> str:
+    """What a hashed-password leaf stores when incoming is written to it
+
+    stored is the value the leaf holds, if any. Raises PasswordHashError for a
+    hash that StratoWeave does not accept. The stored value, written again,
+    is kept as it is, whatever it is.
+    """
+    password = password_of(incoming)
+    if password is not None:
+        if stored is not None:
+            if check_password(stored, password):
+                return stored
+        return hash_password(rand, password)
+    if stored is not None:
+        if stored == incoming:
+            return incoming
+    check_hash(incoming)
+    return incoming
+
+
+def yescrypt_setting(salt: bytes, params: str=YESCRYPT_PARAMS) -> str:
+    """The crypt(3) setting of a yescrypt hash with salt and params, as
+    libxcrypt's crypt_gensalt makes it from random bytes"""
+    return "$y$" + params + "$" + _encode64(salt)
+
+
+# TODO: upstream to Acton's stdlib: it has no compare in constant time, such
+# as Python's hmac.compare_digest.
+def equal(a: bytes, b: bytes) -> bool:
+    """True if a equals b. The time does not show where they differ."""
+    if len(a) != len(b):
+        return False
+    diff = 0
+    for i in range(len(a)):
+        diff |= a[i] ^ b[i]
+    return diff == 0
+
+
+def _encode64(data: bytes) -> str:
+    """data in the base 64 of yescrypt salts: each 3 bytes, the first byte
+    lowest, as 4 characters, the lowest 6 bits first. The last 1 or 2 bytes
+    are 2 or 3 characters."""
+    out: list[str] = []
+    i = 0
+    while i < len(data):
+        value = 0
+        bits = 0
+        while bits < 24 and i < len(data):
+            value |= data[i] << bits
+            bits += 8
+            i += 1
+        done = 0
+        while done < bits:
+            out.append(_CRYPT64[value & 0x3f])
+            value >>= 6
+            done += 6
+    return "".join(out)
