@@ -579,11 +579,12 @@ class CampaignMembers(object):
 
 def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
                      inventory: y_0.root, os_of: dict[str, str],
-                     freed: set[str]=set()) -> CampaignMembers:
+                     done: set[str]=set()) -> CampaignMembers:
     """Return the members of campaign i as its controller takes them, from
     the campaign, the inventory, os_of, the os of each device's platform,
-    which gives its software type and so its estimates, and freed, the
-    members that the campaign has freed.
+    which gives its software type and so its estimates, and done, the
+    members that are done without their device: the members that the
+    campaign has freed, and the members with a failure.
 
     A member device goes in the schedule it is bound to, or else in the
     campaign's default schedule. The members' redundancy groups and
@@ -594,9 +595,9 @@ def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
     not-in-fleet when it is not in the fleet, as no-platform when os_of
     has no os for it, and as no-software-type when its os has no software
     type. Such a member that is in the fleet stays in its redundancy
-    groups, so that it holds them while it is down. A freed member in the
-    fleet needs no estimate of its own, as it is done: without one, it
-    takes the campaign's."""
+    groups, so that it holds them while it is down. A member in done that
+    is in the fleet needs no estimate of its own: without one, it takes the
+    campaign's."""
     default: ?str = i.default_schedule
 
     members = sorted([member.name for member in i.device])
@@ -615,7 +616,7 @@ def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
                     groups[g] = []
                 groups[g].append(name)
             os = os_of.get(name)
-            if device_estimate(dev, os) is not None or name in freed:
+            if device_estimate(dev, os) is not None or name in done:
                 binding: ?str = dev.schedule
                 if binding is None:
                     binding = default
@@ -639,7 +640,7 @@ def campaign_members(i: y_0.software__software__upgrade_campaign_entry,
         os = os_of.get(name)
         est = device_estimate(dev, os)
         prep = device_prepare_estimate(dev, os)
-        if est is None and dev is not None and name in freed:
+        if est is None and dev is not None and name in done:
             est = estimate
         if est is not None:
             sname = "default"
@@ -1128,18 +1129,22 @@ def edit_error(campaign: str, memory: ?CampaignMemory,
                marks: dict[str, (target: ?str, attempt: u64, held: bool, prepare: bool,
                                  locked: bool, failed: bool)],
                chosen: dict[str, (image: ?str, target: ?str, path: ?str, attempt: u64)],
-               locked: set[str]) -> str:
+               locked: set[str],
+               failures: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
+                                    finished: int, freed: int)]) -> str:
     """Return why an edit that gives the members of campaign what chosen
     gives them fails, or "" when it does not. memory has the members as the
     last edit took them, marks what the output written last gives each
-    device, and locked the members whose image the campaign keeps. The
-    edit fails when it gives a member in locked another image or another
-    version of its image than the memory has. It fails too when it gives
-    such a member its image with another path than the memory has, when the
-    memory has a path. And it fails when it gives a member another attempt
-    than the memory has, unless that attempt failed: marks gives the member
-    attempt-failed with it, or the memory has a result for it that failed
-    (failed_result())."""
+    device, locked the members whose image the campaign keeps, and failures
+    the failures that the actor saved for the members that the campaign
+    has not freed (restored_failures()). The edit fails when it gives a
+    member in locked another image or another version of its image than
+    the memory has. It fails too when it gives such a member its image with
+    another path than the memory has, when the memory has a path. And it
+    fails when it gives a member another attempt than the memory has,
+    unless that attempt failed: marks gives the member attempt-failed with
+    it, failures has a failure of the member with it, or the memory has a
+    result for it that failed (failed_result())."""
     moved: list[str] = []
     new_paths: list[str] = []
     retried: list[str] = []
@@ -1154,9 +1159,11 @@ def edit_error(campaign: str, memory: ?CampaignMemory,
                     elif path is not None and now.path != path:
                         new_paths.append(c.device)
                 m = marks.get(c.device)
+                f = failures.get(c.device)
                 status = c.status
                 if now.attempt != c.attempt \
                    and not (m is not None and m.failed and m.attempt == c.attempt) \
+                   and not (f is not None and f.attempt == c.attempt) \
                    and not (status is not None and failed_result(status)):
                     retried.append(c.device)
     errors: list[str] = []
@@ -1331,9 +1338,10 @@ def run_since_at(admin_state: str, kept: ?int, now: int) -> ?int:
 def result_of(attempt: ?u64, status: ?str, stage: ?str, reason: ?str, finished: ?u64,
               freed: ?u64) -> ?(attempt: u64, status: str, stage: ?str, reason: ?str,
                                 finished: int, freed: int):
-    """Return the result of a freed member from the leaves of its entry in
-    the campaign's memory or dynstate, or None when the entry has no
-    status. A result without an attempt is for attempt 0."""
+    """Return the result of a member from the leaves of its entry in the
+    campaign's memory or dynstate, or None when the entry has no status. A
+    result without an attempt is for attempt 0, and a result without freed,
+    of a member that the campaign has not freed, has freed 0."""
     if status is not None:
         return (attempt=attempt if attempt is not None else u64(0), status=status,
                 stage=stage, reason=reason,
@@ -1364,13 +1372,31 @@ def memory_results(memory: ?CampaignMemory) -> dict[str, (attempt: u64, status: 
 def requested_results(dynstate: ?CampaignDynstate) -> dict[str, (attempt: u64, status: str,
                                                                  stage: ?str, reason: ?str,
                                                                  finished: int, freed: int)]:
-    """Return the results in dynstate, the results that the campaign's
-    actor asks its transform to keep, by device."""
+    """Return the results of the freed members in dynstate, the results
+    that the campaign's actor asks its transform to keep, by device. An
+    entry without freed is no such result (restored_failures())."""
     out = {}
     if dynstate is not None:
         for e in dynstate.result:
             r = result_of(e.attempt, e.status, e.stage, e.reason, e.finished, e.freed)
-            if r is not None:
+            if r is not None and r.freed > 0:
+                out[e.device] = r
+    return out
+
+
+pure def restored_failures(dynstate: ?CampaignDynstate
+                           ) -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
+                                           finished: int, freed: int)]:
+    """Return the failures in dynstate of the members that the campaign has
+    not freed, by device: the entries without freed whose status is a
+    failure (failed_result()), each with freed 0. The campaign's actor saves
+    them there (save()), and a new actor, as after a restart of fleetmgr,
+    takes them as the results of those members."""
+    out = {}
+    if dynstate is not None:
+        for e in dynstate.result:
+            r = result_of(e.attempt, e.status, e.stage, e.reason, e.finished, e.freed)
+            if r is not None and r.freed == 0 and failed_result(r.status):
                 out[e.device] = r
     return out
 
@@ -1423,16 +1449,24 @@ def asked_request(dynstate: ?CampaignDynstate) -> int:
 def campaign_dynstate(i: y_0.software__software__upgrade_campaign_entry,
                       results: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
                                           finished: int, freed: int)],
+                      failures: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
+                                           finished: int, freed: int)],
                       request: int) -> CampaignDynstate:
     """Return the dynstate that asks the transform of campaign i to keep
-    results, in the order of the members, as the request with the number
-    request."""
+    results, the results of the freed members, as the request with the
+    number request, and that keeps failures, the failures of the members
+    that the campaign has not freed, without freed. Each member gets its
+    result, or else its failure, in the order of the members."""
     d = CampaignDynstate(request=u64(request))
     for member in i.device:
         r = results.get(member.name)
+        f = failures.get(member.name)
         if r is not None:
             d.result.create(member.name, attempt=r.attempt, status=r.status, stage=r.stage,
                             reason=r.reason, finished=u64(r.finished), freed=u64(r.freed))
+        elif f is not None:
+            d.result.create(member.name, attempt=f.attempt, status=f.status, stage=f.stage,
+                            reason=f.reason, finished=u64(f.finished))
     return d
 
 
@@ -1474,12 +1508,14 @@ class UpgradeCampaign(base.UpgradeCampaign):
         than the number of the last request that memory took. Memory then
         keeps that number. So the output and the results change in one
         commit, and a request that stays in dynstate changes nothing once
-        memory took it."""
+        memory took it. The failures that the actor saves in dynstate for
+        the members that the campaign has not freed are no results: only
+        edit_error() reads them."""
         inventory = y_0.root.from_gdata(linked)
         marks = written_marks(prev_output, i.name)
         chosen = chosen_members(i, inventory)
         locked = locked_members(memory, marks)
-        error = edit_error(i.name, memory, marks, chosen, locked)
+        error = edit_error(i.name, memory, marks, chosen, locked, restored_failures(dynstate))
         if error != "":
             raise ValueError(error)
         w = written_in(i, marks, locked)
@@ -1569,7 +1605,12 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     counters count it. Another target for a member that the campaign has
     not let prepare or released, such as another image or version, or none
     when its device leaves the fleet, takes the result away, unless it is a
-    failed rollback or not-started.
+    failed rollback or not-started. The actor saves the failures of the
+    members that the campaign has not freed in dynstate (save()). A new
+    actor, as after a restart of fleetmgr, takes them from the dynstate
+    that it is made with, and reports them to the controller before their
+    devices report. device-status then shows the attempt, status, stage and
+    reason of each.
 
     The actor marks image-locked each member that it lets prepare or
     releases, in the write that lets or releases it. It also marks the
@@ -1696,9 +1737,16 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                          freed: int)] = {}
     # The result of each member that the campaign has not freed: the last
     # final status that its device reported for the member's attempt, with
-    # when it came.
+    # when it came. A new actor starts with the failures in its dynstate.
     var finals: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
-                           freed: int)] = {}
+                           freed: int)] = restored_failures(dynstate)
+    # The failures in the dynstate written last.
+    var saved: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
+                          freed: int)] = restored_failures(dynstate)
+    # When the actor saved the failures last, in milliseconds since the Unix
+    # epoch, and whether a save waits for its time.
+    var last_save = 0
+    var save_armed = False
     # The attempt of each result in finals, as its device reported it with
     # the result.
     var runs: dict[str, (number: u64, status: ?str, stage: ?str, reason: ?str,
@@ -2056,18 +2104,65 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         """Return the members that the campaign has freed."""
         return set(results.keys())
 
+    def failures() -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
+                                 finished: int, freed: int)]:
+        """Return the results in finals that are failures (failed_result())."""
+        return {name: f for name, f in finals.items() if failed_result(f.status)}
+
+    def done_members() -> set[str]:
+        """Return the members that are done without their device: the
+        members that the campaign has freed, and the members with a failure
+        (failures())."""
+        return freed_members() | set(failures().keys())
+
     def request() -> None:
         """Ask the transform to keep the results, all of them, while memory's
         results differ from them, as after a request that crossed the
         removal and the addition of a member: write them to dynstate as a
         new request, with a number higher than any before, also when there
-        is no result."""
+        is no result. The write also saves the failures (save())."""
         if results == kept:
             return
         current = campaign
         if current is not None:
             numbered += 1
-            update_dynstate(campaign_dynstate(current, results, numbered))
+            saved = failures()
+            update_dynstate(campaign_dynstate(current, results, saved, numbered))
+
+    def save() -> None:
+        """Save the failures of the members that the campaign has not freed
+        (failures()) in dynstate, when they differ from the failures saved
+        last. The write keeps the results and the number of the last
+        request, so the transform takes no request from it, and memory does
+        not change because of it. The actor saves at most once per
+        debounce_s: a save that comes sooner waits until debounce_s after
+        the last save. Each handler that writes the output saves after that
+        write. So a failure that its device reports less than about
+        debounce_s and a commit before fleetmgr stops is lost, and so is a
+        failure whose save waits when fleetmgr stops. In the same way, a
+        failure that an edit took away, such as by another image for a
+        member that the campaign has not let prepare or released, comes back
+        when fleetmgr stops before the save: after the restart, that member
+        stays failed until it gets a new attempt."""
+        if closed or save_armed or failures() == saved:
+            return
+        now = time.time().unix_ms()
+        wait = last_save + int(debounce_s * 1000.0) - now
+        if wait > 0:
+            save_armed = True
+            delay = float(wait) / 1000.0
+            after now delay: save_due()
+            return
+        current = campaign
+        if current is not None:
+            last_save = now
+            saved = failures()
+            update_dynstate(campaign_dynstate(current, results, saved, numbered))
+
+    def save_due() -> None:
+        """Save the failures once the time of a save that waited comes."""
+        save_armed = False
+        save()
 
     def complete_results(t: int) -> dict[str, (attempt: u64, status: str, stage: ?str,
                                                reason: ?str, finished: int, freed: int)]:
@@ -2158,13 +2253,13 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         current = campaign
         if members_stale and current is not None:
             members_stale = False
-            info = campaign_members(current, inventory, os_of, freed_members())
+            info = campaign_members(current, inventory, os_of, done_members())
             member_info = info
             member_alarms = alarms_of(current, info)
             configure_campaign(ctl, current, inventory, now, info, run_since)
             take_all_live()
             for name in members:
-                if name in results or name in latest:
+                if name in results or name in finals or name in latest:
                     report(name, now)
                 ctl.set_vetoed(name, foreign_veto(name))
             if running and not active:
@@ -2193,6 +2288,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         now = time.time().unix_s()
         take_members(now)
         write_changes(unheld, allowed, touched, failed_now())
+        save()
         replan(now)
         publish()
 
@@ -2307,6 +2403,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         else:
             # The replay's statuses came before the sync. Plan with them.
             write_changes(unheld, allowed, touched, failed_now())
+            save()
             replan(time.time().unix_s())
             publish()
 
@@ -2353,6 +2450,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         prep = fctl.copy_set(ctl.allowed)
         if not free(t):
             write_changes(in_flight, prep, touched | in_flight | prep, failed_now())
+        save()
         wake = s.wake
         if not s.finished and (wake < 0 or wake > t + HORIZON_REFRESH):
             # Devices that wait for windows beyond the horizon.
@@ -2416,9 +2514,6 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         campaign = conf
         inventory = y_0.root.from_gdata(linked)
         now = time.time().unix_s()
-        info = campaign_members(conf, inventory, os_of, freed_members())
-        member_info = info
-        members_stale = False
         # The members that stay and get a new target release, such as a new
         # version of their image. A target that appears or goes counts. A
         # freed member keeps its result.
@@ -2437,6 +2532,11 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                    and not controller_status(f.status, f.stage).1:
                     del finals[name]
         runs = {name: r for name, r in runs.items() if name in finals}
+        # After the new targets take results away: only a failure that stays
+        # makes a member done.
+        info = campaign_members(conf, inventory, os_of, done_members())
+        member_info = info
+        members_stale = False
         # A member whose target changes, or that left, is untouched again,
         # and each member that the memory locks is touched: a new actor, as
         # after a restart, takes the touches from the memory.
@@ -2470,10 +2570,10 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         prepare_attempts = new_prepare_attempts
         # A new image makes the answers and the prepares for the old target
         # stale, and no device reports that. So report every member again. A
-        # freed member reports its result, also after a restart, before its
+        # member with a result reports it, also after a restart, before its
         # device reports.
         for name in members:
-            if name in results or name in latest:
+            if name in results or name in finals or name in latest:
                 report(name, now)
             ctl.set_vetoed(name, foreign_veto(name))
         # After the reports, so that a prepare of an earlier prepare attempt
@@ -2502,6 +2602,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         write_output(output)
         member_alarms = alarms_of(conf, info)
         request()
+        save()
         plan_now(now)
 
         # New intent invalidates every armed timer. The first decision after

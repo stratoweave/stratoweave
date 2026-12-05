@@ -265,6 +265,11 @@
   completes with it. Before, a lost status took the result away unless the
   rollback had failed: the member waited again, and one that failed could
   upgrade again.
+- A restart of fleetmgr keeps the failures of the campaign members that the
+  campaign has not freed. Such a member stays done and failed, counts
+  against the failure budget and holds its redundancy groups, and an edit
+  can give it a new attempt. Before, such a member upgraded again in the
+  same attempt, and an edit that gave it a new attempt failed.
 
 ### Dependencies
 
