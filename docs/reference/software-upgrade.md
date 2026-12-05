@@ -286,48 +286,37 @@ step that waits. The wait ends as soon as every adapter is back, and the job
 says `waiting for <adapters> to connect` meanwhile. A commit waits no longer
 than until a minute before the device goes back on its own.
 
-| Step | NETCONF | CLI |
-| --- | --- | --- |
-| read the release | `software-version` in `Cisco-IOS-XE-device-hardware-oper` | `show version` |
-| read the versions | `install-version-state-info` | `show install summary` |
-| list bootflash | `Cisco-IOS-XE-platform-software-oper` | `dir bootflash:` |
-| check the image | none | `verify /sha512`, `verify /md5`, or `verify` for the signature |
-| prepare | `xcopy` from `url-base` + `image-path` to bootflash, or `copy` of `Cisco-IOS-XE-rpc` with a transfer VRF | `copy` |
-| prepare with the SCP adapter | `put` of `image-path` to bootflash | `put` of `image-path` to bootflash |
-| install | `install` (add only), then `activate` with a 30 minute auto-abort timer | `install add`, then `install activate auto-abort-timer 30` |
-| install on IOS XE 16 or from bundle mode | none | `install add file ... activate commit`, after `boot system` and `write memory` in bundle mode |
-| commit | `install-commit` | `install commit` |
-| rollback | `abort` | `install abort` |
-| cleanup | `remove` of the inactive software | `install remove inactive` |
-| boot an image that the device cannot add | none | `boot system`, `write memory`, `reload` |
+Each step runs on one adapter. The NETCONF adapter is the device's own; the
+IOS XE CLI and SCP adapters are extra adapters of the device.
 
-- An `<ok/>` reply only means the device accepted the RPC. The adapter then
-  reads `install-oper-data` for the records with its UUID until the
-  operation ends. A CLI command returns when it ends, or when the session
-  ends as the device reloads.
-- IOS XE runs one install operation at a time. Over NETCONF it replies
-  `<ok/>` to an install RPC that arrives while another one runs, and then
-  drops it without a record. So the adapter sends an install RPC only when
-  `install-oper` lists no other operation that is `op-not-complete`, such
-  as an `install remove inactive` that waits at its question on the CLI.
-  Until then the job says `waiting for install operation <uuid>
-  (<status>)`, for up to 30 minutes. When no record of an install RPC
-  appears in 6 reads, the adapter sends it once more, under a new UUID.
-  When none appears again, the job fails with `<op> failed: the device
-  accepted it and did not start it`. Over the CLI, the command fails at
-  once: `FAILED: cannot start new install operation, some operation is
-  already running`.
+| Step | Adapter | NETCONF | CLI |
+| --- | --- | --- | --- |
+| read the release | NETCONF with `Cisco-IOS-XE-device-hardware-oper`, else IOS XE CLI | `get` of `software-version` in `Cisco-IOS-XE-device-hardware-oper` | `show version` |
+| read the versions | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `get` of `install-location-information` in `Cisco-IOS-XE-install-oper`: the state of each version, the abort timer and the boot mode | `show install summary` |
+| read the records | NETCONF, for its install RPCs | `get` of `install-oper` and `install-oper-hist` in `install-oper-data` | none: a command returns when it ends |
+| list bootflash | NETCONF with `Cisco-IOS-XE-platform-software-oper`, else IOS XE CLI | `get` of `partitions` `bootflash:` in `Cisco-IOS-XE-platform-software-oper` | `dir bootflash:` |
+| check the image | IOS XE CLI | none | `dir bootflash:`, then `verify /sha512 bootflash:<file> <digest>`, `verify /md5 bootflash:<file> <digest>`, or `verify bootflash:<file>` for the signature |
+| read unsaved changes | IOS XE CLI | none | `show running-config` and `show startup-config`, each with `include` of the line that says when the configuration changed last |
+| save the configuration | IOS XE CLI | none | `write memory` |
+| transfer the image | SCP adapter, with `put` of `image-path` to `bootflash:<file>`, when the device has it; else NETCONF or IOS XE CLI, see [Image transfer](#image-transfer) | `xcopy` from `url-base` + `image-path`, or `copy` of `Cisco-IOS-XE-rpc` | `copy <url-base><image-path> bootflash:<file>`, answered Enter to its questions |
+| add | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `install` with `one-shot` false and `path` `bootflash:<file>` | `install add file bootflash:<file>` |
+| activate | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `activate` with the `version` that the add gave and `auto-abort-timer-val` 30 | `install activate auto-abort-timer 30 prompt-level none` |
+| one command | IOS XE CLI | none | `install add file bootflash:<file> activate commit prompt-level none` |
+| commit | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `install-commit` | `install commit` |
+| roll back | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `abort` | `install abort`, answered `y` |
+| remove inactive | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `remove` with `inactive` true | `install remove inactive`, answered `y` |
+| delete the image | NETCONF with `Cisco-IOS-XE-rpc` | `delete` of `bootflash:<file>` | none |
+| set the boot statements | IOS XE CLI | none | `configure terminal`, `no boot system`, `boot system flash <file>` for each file in order, `end` |
+| reload | IOS XE CLI | none | `reload`, answered `no` to saving the configuration and Enter to confirm |
+
+`<file>` is the last part of `image-path`. Each install RPC over NETCONF has a
+new `uuid`, as `swi-remove-17.15.04c-1796426524-940143`.
+
 - `activate` names the image by the version the device gave it during the
   add, for example `17.18.03a.0.5540`.
-- The device reboots after `activate` and after `abort`. Read errors during
-  the reboot are expected. The adapter reads the running release until it is
-  the one it waits for.
 - Without `install-commit` within 30 minutes of `activate`, the device goes
   back to the old release on its own. 30 is the lowest value IOS XE accepts.
 - Releases are compared part by part, so `17.18.03a` matches `17.18.3a`.
-- Operation records are read every 10 seconds for up to 30 minutes. During a
-  reboot the release is read every 20 seconds for up to 35 minutes. Only an
-  install RPC that the device dropped is sent again.
 - Prepare keeps an image that is on bootflash and passes its check, and
   transfers one that is missing or fails it. Install checks it again,
   unless the image passed the same check and `dir bootflash:` shows the
@@ -342,27 +331,158 @@ than until a minute before the device goes back on its own.
   on Active/Standby`, from a read of `install-progress`. During a reboot
   the step is `waiting for the device to boot`. The check and the
   transfer of the image are steps too.
-- Before a transfer, bootflash needs 2.2 times the `image-size` of the
-  intent: the image, and the packages that the add makes of it. Without the
-  room, the adapter removes the inactive software once and lists bootflash
-  again, every 10 seconds for up to a minute, until the room is there. A
-  C1111 frees the space of the deleted files up to 30 seconds after the
-  remove ends.
-- With the CLI adapter, install refuses to start when the running
-  configuration has changes that `write memory` has not saved, because the
-  reboot would lose them.
-- A device in bundle mode takes no `install add` alone, so its install
-  uses the one command.
 - On a C1111 with 16.8.1, `install activate` with the auto-abort timer
   waited until its SSH session closed, and from 17.9.5a `install abort`
   back to 16.8.1 failed. So a device on IOS XE 16 installs with the one
-  command too. A release that it has added is removed first: the one
-  command adds it again from the image file.
-- The adapter boots the image when the add or the one command fails with
-  `install-pkg-extract-fail` over NETCONF, or with `Install failed during
-  package extraction` over the CLI. A C1111 with 17.15.04c or 17.15.06
-  cannot extract an image of 16.8.1. Cleanup then removes nothing: ROMMON
-  boots what the device booted before when the image fails.
+  command too.
+- A C1111 with 17.15.04c or 17.15.06 cannot extract an image of 16.8.1, so
+  the adapter boots that image.
+
+### Call flow
+
+The manager runs the jobs in the order of [Upgrade steps](#upgrade-steps).
+Here is each job of the IOS XE adapter as the steps of the table above. Before
+prepare and install stage, and before commit, rollback and cleanup start, the
+job waits for the adapters that are not connected, as above.
+
+#### check
+
+1. Read the release.
+2. Read the versions. When the device runs that release activated and not
+   committed, check gives the committed release, so that a new run commits
+   the running one.
+
+#### prepare
+
+1. Read the versions.
+    - The target is added: prepare is done. Activate needs no image file.
+      On a device that runs IOS XE 16, remove inactive once and go on at 2:
+      the one command adds the target again from the image file.
+    - Another release is added and not activated: remove inactive once, and
+      go on at 1. The device adds nothing next to it.
+2. Without the IOS XE CLI adapter, and without `image-size` or a listing of
+   bootflash over NETCONF, the adapter cannot check the image. It transfers
+   the image, and prepare is done.
+3. List bootflash.
+    - The image is there: check the image. When it passes, prepare is done.
+      When it fails, go on at 4.
+    - The image is not there, and bootflash has less than 2.2 times
+      `image-size` free: the image, and the packages that the add makes of
+      it. Remove inactive once. Then list bootflash again every 10 seconds,
+      up to 6 times, until the room is there: a C1111 frees the space of the
+      deleted files up to 30 seconds after the remove ends. Without the
+      room, prepare fails with `bootflash: has <n> bytes free, the image and
+      its packages need <m>`.
+4. Transfer the image.
+5. Check the image. When it fails, prepare fails.
+
+The check is `verify` with the checksum of the intent, `sha512` before
+`md5`, as IOS XE has no `sha256`. Without a checksum, `verify` checks the
+signature that the image holds. Without the IOS XE CLI adapter, the size in
+the listing of bootflash must be `image-size`.
+
+#### install
+
+1. Run prepare, then go on at 2. When the adapter cannot check the image,
+   it trusts what prepare staged and transfers nothing.
+2. With the IOS XE CLI adapter, read unsaved changes. A change by a user
+   that `write memory` has not saved refuses the install: the reload would
+   lose it. A change that the device made itself as it booted names no
+   one. When the install runs over the CLI, save the configuration: with
+   `prompt-level none`, install refuses to run while the running and the
+   startup configuration differ.
+3. Find the boot mode. Over NETCONF, read the versions. Over the CLI, read
+   the release: `show version` names the image file that a device in bundle
+   mode booted.
+    - Bundle mode: go on at 7. Without the IOS XE CLI adapter, install fails.
+    - Install mode with IOS XE 16, over the CLI: go on at 7.
+4. Read the versions.
+    - The device runs the target activated and not committed: install is
+      done, and the commit follows.
+    - It runs another release activated and not committed: roll that
+      release back, wait for the reload as in 9, and start again at 1. The
+      device adds nothing while one is.
+    - The target is added: go on at 6.
+    - Else list bootflash. With less than 1.2 times `image-size` free, for
+      the packages, remove inactive once and start again at 1: the remove
+      deleted the image too. When the room is still short then, install
+      fails with `add failed: bootflash: has <n> bytes free, the packages of
+      the image need <m>`. Else add.
+5. Add. Then read the versions for the version that the add gave.
+    - Over NETCONF, an add that fails with `install-verify-pkg-fail` or
+      `install-status-invalid-image-file`: delete the image, so that the
+      next run transfers it again, and fail.
+    - An add that fails with `install-pkg-extract-fail` over NETCONF, or
+      with `Install failed during package extraction` over the CLI: go on
+      at 8.
+6. Activate. Over NETCONF, read the records until the activate fails or
+   ends, or until a read fails as the device reloads. Go on at 9.
+7. The one command. List bootflash for the room first, as in 4. In bundle
+   mode, set the boot statements to `bootflash:packages.conf` and then the
+   image that the device booted, and save the configuration. Then run the
+   one command, and go on at 9.
+    - When it fails as the add in 5 does: go on at 8.
+    - When it fails otherwise in bundle mode: set the boot statements to the
+      image that the device booted, save the configuration, and fail.
+8. Boot the image. Set the boot statements to `bootflash:<file>` and then
+   what the device boots now: `bootflash:packages.conf`, or the image that
+   it booted in bundle mode. Save the configuration, and reload.
+9. Read the release every 20 seconds, for up to 35 minutes, until it is the
+   target. Reads fail while the device reloads. Then wait for the adapters
+   that the device had before the reload.
+
+#### commit
+
+After the one command or a boot of the image, commit does nothing. Else
+commit. The wait for adapters ends a minute before the abort timer. Over
+NETCONF, a commit with nothing to do, `install-op-marked-succ`, fails: the
+device has gone back on its own.
+
+#### rollback
+
+After the one command or a boot of the image, rollback fails: nothing takes
+the device back. Else roll back. Then read the release every 20 seconds, for
+up to 35 minutes, until the device runs the release that it ran before.
+
+#### cleanup
+
+After a boot of the image, cleanup does nothing: ROMMON boots
+`packages.conf` when the image fails. Else remove inactive.
+
+#### An install RPC over NETCONF
+
+IOS XE runs one install operation at a time. Over NETCONF it replies `<ok/>`
+to an install RPC that arrives while another one runs, and then drops it: it
+writes no record. Each add, activate, commit, roll back and remove inactive
+over NETCONF goes:
+
+1. Read the records. While `install-oper` lists an operation of another
+   uuid with `op-done` `op-not-complete`, such as an `install remove
+   inactive` that waits at its question on the CLI, read them again every
+   10 seconds, for up to 30 minutes. The job says `waiting for install
+   operation <uuid> (<op-status>)`. After 30 minutes, it fails with `<op>
+   failed: another install operation runs: <uuid> (<op-status>)`, where
+   `<op>` is `add`, `activate`, `commit`, `abort` or `remove`.
+2. Send the RPC. The reply `<ok/>` says only that the device accepted it.
+3. Read the records every 10 seconds, for up to 30 minutes, until the
+   records with the uuid say that the operation ended. The add ends with
+   `install-txn-add-postchk`. A failed operation fails the step with the
+   `txn-sub-state` of the transaction that failed. Activate goes on as in
+   install step 6, and roll back reads only the release.
+4. When 6 reads find no record with the uuid, send the RPC once more, under
+   a new uuid, from 1. When that one gets no record in 6 reads either, it
+   fails with `<op> failed: the device accepted it and did not start it`. Roll back
+   is not sent again: the device ends an uncommitted release when its abort
+   timer runs out.
+
+#### An install command over the CLI
+
+The IOS XE CLI adapter types the command in its SSH shell, and answers the
+questions as the table says. The command ends when the prompt follows, after
+up to an hour, or when the session ends as the device reloads. While it
+runs, the adapter reads its last step line every 10 seconds. When another
+install operation runs, the command fails at once with `FAILED: cannot start
+new install operation, some operation is already running`.
 
 ### Image transfer
 
