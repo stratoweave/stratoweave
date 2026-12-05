@@ -69,6 +69,12 @@
   again. `ncurl cli` gives the compile error. Before, it said only that it
   had no schema. `SchemaRegistry` reports the error to `on_progress` as the
   `compile-error` stage. [#935]
+- The SSH session of the IOS XE CLI adapter runs over `ssh.pipe.SshPipe`,
+  and in mock mode over an actor pipe to its `CliMock`, so the session
+  reads the same bytes from a mock device as from a real one.
+  `adapters.mock_shell` serves the shell of a mock device on a pipe, in
+  process, or over SSH with `ShellServer`. The error of a session that the
+  device closes says `SSH connection closed`. [#945]
 - The IOS XE CLI adapter has a `reload` RPC, and reads the types of the
   user and enable secrets of the running configuration into `secrets`. The
   error of a failed install command over the CLI has the reason on the

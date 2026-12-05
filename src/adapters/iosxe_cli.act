@@ -107,19 +107,20 @@ Notes:
 
 import logging
 import net
-import ssh
 import std.xml as xml
 import yang.gdata as gdata
 
 import device as swdev
 import adapters.iosxe_cli_data as xecli_data
 import adapters.iosxe_cli_yang as xecli_yang
+import adapters.mock_shell as mock_shell
 import adapters.polling as polling
 import subscriptions
+from pipe import Pipe, actor_pipe_pair
 from device_meta_config import stratoweave_rfs__device_entry as DeviceMetaConfig
 from device_schema import DeviceSchema
 from adapters.adapter import DeviceAdapter, ModCap, ConfigError, NotConnectedError, \
-    PermanentError, TransientError, SubscriptionStatus, SUBSCRIPTION_POLL, ssh_client, tcp_connect_cap
+    PermanentError, TransientError, SubscriptionStatus, SUBSCRIPTION_POLL, ssh_shell, tcp_connect_cap
 
 ## The file systems that a read gets when its filter does not name any.
 DEFAULT_FILE_SYSTEMS = ["bootflash:"]
@@ -1488,17 +1489,18 @@ def _after_echo(text: str) -> str:
     return text[first + 1:] if first >= 0 else ""
 
 
-actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, mock: ?CliMock, login_timeout: float,
+actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, pipe: ?Pipe, login_timeout: float,
                  on_ready: action() -> None, on_end: action(Exception) -> None,
                  log_handler: ?logging.Handler=None):
     """One login to an IOS XE device with a shell that runs one command at a
     time.
 
-    The session logs in over SSH, or types into mock when it has one, and
+    The session reads and writes the shell on pipe when it has one, as the
+    client end of the pipe of a CliMock. Else it logs in over SSH. Then it
     waits for the first prompt. It types SHELL_SETUP and then calls
     on_ready. A command is done when the prompt follows its output.
-    configure types lines with a ConfigDialog. After KEEPALIVE_INTERVAL
-    without a command, the session types an empty line.
+    configure types lines with a ConfigDialog. Over SSH, after
+    KEEPALIVE_INTERVAL without a command, the session types an empty line.
 
     The session ends when the connection closes, or when the login or a
     command does not end within its time, because the state of the shell is
@@ -1507,8 +1509,7 @@ actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, mock: ?CliMock,
     on_end. close ends the session without on_end.
     """
     _log = logging.Logger(log_handler)
-    var client: ?ssh.Client = None
-    var channel: ?ssh.Channel = None
+    var conn: ?Pipe = None
     # The exec prompt, such as Router#.
     var prompt = ""
     var started = False
@@ -1601,7 +1602,7 @@ actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, mock: ?CliMock,
             j.done(output, err)
         if len(queue) > 0:
             _next()
-        elif mock is None:
+        elif pipe is None:
             at = serial
             after KEEPALIVE_INTERVAL: _keepalive(at)
 
@@ -1638,11 +1639,10 @@ actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, mock: ?CliMock,
             j.done(output, err)
         for w in waiting:
             w.done(None, NotConnectedError(swdev.error_text(err)))
-        c = client
-        client = None
-        channel = None
+        c = conn
+        conn = None
         if c is not None:
-            c.close()
+            c.close(None)
         if notify:
             on_end(err)
 
@@ -1699,27 +1699,10 @@ actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, mock: ?CliMock,
                 return
 
     def _type(texts: list[str]):
-        m = mock
-        if m is not None:
-            first = ""
-            replies = ""
-            wait = 0.0
+        c = conn
+        if c is not None:
             for t in texts:
-                reply = m.type_text(t.rstrip())
-                n = m.early_of(t.rstrip())
-                first += reply[:n]
-                replies += reply[n:]
-                d = m.delay_of(t.rstrip())
-                if d > wait:
-                    wait = d
-            if first != "":
-                after 0: _on_text(first)
-            after wait: _on_text(replies)
-            return
-        ch = channel
-        if ch is not None:
-            for t in texts:
-                ch.write(t.encode())
+                c.write(t.encode())
 
     def _decode():
         """Pass on the complete UTF-8 in raw. A character can be split
@@ -1737,53 +1720,35 @@ actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, mock: ?CliMock,
         if len(raw) > 3:
             _end(CommandError("the SSH shell output is not UTF-8"), True, False)
 
-    def _on_stdout(ch: ssh.Channel, data: ?bytes):
-        if data is not None and not ended:
+    def _on_read(err: ?Exception, data: ?bytes):
+        if ended:
+            return
+        if err is not None:
+            if started:
+                _end(TransientError("SSH connection closed: " + swdev.error_text(err)), True, True)
+            else:
+                _end(NotConnectedError("SSH login failed: " + swdev.error_text(err)), True, False)
+        elif data is not None:
             raw += data
             _decode()
 
-    def _on_stderr(ch: ssh.Channel, data: ?bytes):
-        pass
-
-    def _on_exit(ch: ssh.Channel, code: int, signal: ?str):
-        pass
-
-    def _on_channel_close(ch: ssh.Channel, reason: str):
-        _end(TransientError("SSH shell closed: " + reason), True, True)
-
-    def _on_open(ch: ssh.Channel, err: ?str):
-        if err is not None:
-            _end(TransientError("SSH shell failed: " + err), True, False)
-            return
-        # A wide terminal keeps the device from scrolling long commands.
-        ch.request_shell(cols=500)
-
-    def _on_hostkey(c: ssh.Client, state: str, info: ssh.HostKeyInfo):
-        # The NETCONF adapter does not check host keys either.
-        c.accept_hostkey()
-
-    def _on_connect(c: ssh.Client, err: ?Exception):
-        if err is not None:
-            _end(NotConnectedError("SSH login failed: " + swdev.error_text(err)), True, False)
-            return
-        channel = ssh.Channel(c, _on_open, _on_stdout, _on_stderr, _on_exit, _on_channel_close)
-
-    def _on_close(c: ssh.Client, reason: str):
-        _end(TransientError("SSH connection closed: " + reason), True, True)
-
     def _start():
         _watch(login_timeout)
-        m = mock
-        if m is not None:
-            banner = m.login()
-            after 0: _on_text(banner)
+        p = pipe
+        if p is not None:
+            conn = p
+            p.read_cb(_on_read)
             return
         k = cap
         if k is not None:
             try:
-                client = ssh_client(k, dmc, _on_connect, _on_close, _on_hostkey)
+                # A wide terminal keeps the device from scrolling long commands.
+                c = ssh_shell(k, dmc, 500, log_handler)
             except Exception as e:
                 _end(e, True, False)
+            else:
+                conn = c
+                c.read_cb(_on_read)
         else:
             _end(NotConnectedError("the IOS XE CLI adapter cannot open network connections"), True, False)
 
@@ -1792,7 +1757,7 @@ actor CliSession(cap: ?net.TCPConnectCap, dmc: DeviceMetaConfig, mock: ?CliMock,
 
 
 
-actor CliMock():
+actor CliMock() < mock_shell.ShellDevice:
     """A device for the IOS XE CLI adapter in mock mode.
 
     type_text answers a line typed into the shell as IOS XE does: the echo,
@@ -1933,8 +1898,8 @@ actor IosXeCliAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_d
     the device is connected. When the session ends or the login fails, the
     adapter tells DeviceMgr that the device is not connected and logs in
     again later. The adapter reports its device type, so it can run beside
-    the adapter of another device type. In mock mode, the session types into
-    a CliMock: mock, or a new one.
+    the adapter of another device type. In mock mode, each session is a
+    shell of a CliMock on an actor pipe: mock, or a new one.
     """
     _log = logging.Logger(log_handler)
     tcp = tcp_connect_cap(env)
@@ -1964,7 +1929,13 @@ actor IosXeCliAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_d
             return
         d = dmc
         if d is not None:
-            session = CliSession(tcp, d, cli_mock, command_timeout,
+            conn: ?Pipe = None
+            m = cli_mock
+            if m is not None:
+                pipes = actor_pipe_pair()
+                mock_shell.ShellConnection(m, pipes.server, log_handler)
+                conn = pipes.client
+            session = CliSession(tcp, d, conn, command_timeout,
                                  lambda: _session_ready(gen),
                                  lambda err: _session_ended(gen, delay, err), log_handler)
 

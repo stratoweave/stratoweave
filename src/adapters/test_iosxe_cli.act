@@ -6,7 +6,6 @@ SSH exec as the adapter runs it.
 
 import logging
 import net
-import ssh
 import testing
 import yang
 import yang.gdata as gdata
@@ -18,9 +17,11 @@ import device as swdev
 import adapters.iosxe_cli as xecli
 import adapters.iosxe_cli_data as xecli_data
 import adapters.iosxe_cli_yang as xecli_yang
+import adapters.mock_shell as mock_shell
 import adapters.netconf as swna
 import device_oper as swdevoper
 from adapters.adapter import DeviceAdapter, MockAdapter, NotConnectedError
+from pipe import Pipe, actor_pipe_pair
 from device_schema import DeviceSchema
 from device_meta_config import stratoweave_rfs__device_entry as Dmc, \
     stratoweave_rfs__device__credentials as Credentials, \
@@ -801,6 +802,13 @@ def _test_command_output():
         testing.assertEqual(xecli.command_output(text, "Router#"), want, name)
 
 
+proc def _shell(m: xecli.CliMock) -> Pipe:
+    """Return the client end of a pipe to a shell of m."""
+    pipes = actor_pipe_pair()
+    mock_shell.ShellConnection(m, pipes.server)
+    return pipes.client
+
+
 proc def _test_session(t: testing.EnvT):
     """A CliSession against a CliMock: commands run one at a time in the
     order they came, configure types into configure terminal, and a closed
@@ -868,7 +876,7 @@ actor TestSessionActor(t: testing.EnvT, m, _initial_session: ?xecli.CliSession):
 
     def __startup__():
         t.timeout(10.0)
-        session = xecli.CliSession(None, Dmc("xe", Credentials("admin", "admin")), m, 2.0, ready, ended)
+        session = xecli.CliSession(None, Dmc("xe", Credentials("admin", "admin")), _shell(m), 2.0, ready, ended)
 
 
 
@@ -923,7 +931,7 @@ actor _test_session_answers_a_question(t: testing.EnvT):
     def __startup__():
         t.timeout(10.0)
         m.set_question("install remove inactive", REMOVE_BEFORE, "y", REMOVE_AFTER)
-        session = xecli.CliSession(None, Dmc("xe", Credentials("admin", "admin")), m, 2.0, ready, ended)
+        session = xecli.CliSession(None, Dmc("xe", Credentials("admin", "admin")), _shell(m), 2.0, ready, ended)
 
 
 
@@ -2116,83 +2124,6 @@ actor TestAdapterReadsAndChecksumsActor(t: testing.EnvT, m):
 
 
 
-actor _FakeXe(t: testing.EnvT, replies: dict[str, str], on_listen: action(int) -> None):
-    """An SSH server that acts as the shell of an IOS XE device. It prints a
-    prompt, echoes each line that the client types, and answers it with the
-    output in replies, or as IOS XE answers a command that it does not know.
-    It accepts the terminal commands of a session. It takes the password
-    admin of the user admin only.
-    """
-    var commands: list[str] = []
-    var typed = b""
-
-    def _on_listen(s: ssh.Server, err: ?str):
-        if err is not None:
-            on_listen(0)
-        else:
-            on_listen(int(s.bound_port()))
-
-    def _on_server_close(s: ssh.Server, reason: str):
-        pass
-
-    def _on_session(session: ssh.ServerSession):
-        pass
-
-    def _on_auth(session: ssh.ServerSession, request: ssh.AuthRequest):
-        if request.method == "password" and request.user == "admin" and request.password == "admin":
-            session.accept_auth()
-        else:
-            session.reject_auth("invalid credentials")
-
-    def _run(channel: ssh.ServerChannel, line: str):
-        if line == "":
-            channel.write(b"\r\nRouter#")
-            return
-        if line.startswith("terminal "):
-            channel.write((line + "\r\nRouter#").encode())
-            return
-        commands.append(line)
-        output = (" " * (len(line) + 7)) + "^\r\n% Invalid input detected at '^' marker.\r\n"
-        reply = replies.get(line)
-        if reply is not None:
-            output = reply
-        end = "" if output.endswith("\n") else "\r\n"
-        channel.write((line + "\r\n" + output + end + "Router#").encode())
-
-    def _on_data(channel: ssh.ServerChannel, data: ?bytes):
-        if data is not None:
-            typed += data
-        cr = typed.find(b"\r")
-        while cr >= 0:
-            line = typed[:cr].decode().strip()
-            typed = typed[cr + 1:]
-            _run(channel, line)
-            cr = typed.find(b"\r")
-
-    def _on_stderr(channel: ssh.ServerChannel, data: ?bytes):
-        pass
-
-    def _on_channel_close(channel: ssh.ServerChannel, reason: str):
-        pass
-
-    def _on_channel(session: ssh.ServerSession):
-        session.accept_channel(ssh.ServerChannel(session, _on_data, _on_stderr, _on_channel_close))
-
-    def _on_shell(session: ssh.ServerSession, channel: ssh.ServerChannel, pty: ?ssh.PtyRequest):
-        channel.accept_request()
-        channel.write(b"\r\nRouter#")
-
-    def get_commands() -> list[str]:
-        return commands
-
-    server = ssh.Server(net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap))),
-                        "127.0.0.1", u16(0), _on_listen, _on_server_close,
-                        _on_session, _on_auth, _on_channel, on_shell=_on_shell)
-
-    def close():
-        server.close()
-
-
 MODEL_PRIMARY = r"""module xe-primary {
   yang-version 1.1;
   namespace "urn:test:xe-primary";
@@ -2211,7 +2142,7 @@ actor _test_extra_adapter(t: testing.EnvT):
     """The CLI adapter as an extra adapter beside a primary. It connects on its
     own port with its own credentials, serves the reads of its module, and
     shows as disconnected when its login fails."""
-    var server: ?_FakeXe = None
+    var server: ?mock_shell.ShellServer = None
     var dev: ?swdev.DeviceMgr = None
     var port = 0
     var step = "connect"
@@ -2291,7 +2222,8 @@ actor _test_extra_adapter(t: testing.EnvT):
 
     def __startup__():
         t.timeout(10.0)
-        server = _FakeXe(t, {"dir bootflash:": DIR_BOOTFLASH}, listening)
+        server = mock_shell.ShellServer(net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap))),
+                                        _mock({"dir bootflash:": DIR_BOOTFLASH}), listening)
 
 
 
