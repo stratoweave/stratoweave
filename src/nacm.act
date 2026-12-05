@@ -1,0 +1,349 @@
+"""Access control for the northbound servers, after NACM (RFC 8341).
+
+The rules are the configuration of /nacm in the top layer. A check looks at
+the top-level nodes of a request only. A rule matches a top-level node by
+the module name and by the first node of its path. If the path points
+further down, a deny rule denies the whole top-level node, and the check
+skips a permit rule.
+
+A read needs the read operation. A write needs both create and update,
+because a write can add data or change it. A write that deletes, removes or
+replaces data also needs delete.
+"""
+
+import yang.gdata as ygdata
+import yang.schema as yschema
+
+NS ="urn:ietf:params:xml:ns:yang:ietf-netconf-acm"
+NACM = ygdata.Id(NS, "nacm")
+_ENABLE = ygdata.Id(NS, "enable-nacm")
+_READ_DEFAULT = ygdata.Id(NS, "read-default")
+_WRITE_DEFAULT = ygdata.Id(NS, "write-default")
+_GROUPS = ygdata.Id(NS, "groups")
+_GROUP = ygdata.Id(NS, "group")
+_NAME = ygdata.Id(NS, "name")
+_USER_NAME = ygdata.Id(NS, "user-name")
+_RULE_LIST = ygdata.Id(NS, "rule-list")
+_RULE = ygdata.Id(NS, "rule")
+_MODULE_NAME = ygdata.Id(NS, "module-name")
+_RPC_NAME = ygdata.Id(NS, "rpc-name")
+_NOTIFICATION_NAME = ygdata.Id(NS, "notification-name")
+_PATH = ygdata.Id(NS, "path")
+_ACCESS_OPERATIONS = ygdata.Id(NS, "access-operations")
+_ACTION = ygdata.Id(NS, "action")
+
+
+class AccessDenied(Exception):
+    """NACM denies a write."""
+    pass
+
+
+def _any_in(a: list[str], b: list[str]) -> bool:
+    for x in a:
+        if x in b:
+            return True
+    return False
+
+
+def _edit_access(node: ygdata.Node) -> (write: bool, delete: bool):
+    """Return whether an edit node writes, deletes or both."""
+    if isinstance(node, ygdata.Delete) or isinstance(node, ygdata.Absent):
+        return (write=False, delete=True)
+    if isinstance(node, ygdata.Replace):
+        return (write=True, delete=True)
+    if isinstance(node, ygdata.Create):
+        return (write=True, delete=_children_access(node.children).delete)
+    if isinstance(node, ygdata.LeafList):
+        write = False
+        delete = False
+        for e in node.entries:
+            if isinstance(e, ygdata.LeafListEntryRemove) or isinstance(e, ygdata.LeafListEntryDelete):
+                delete = True
+            elif isinstance(e, ygdata.LeafListEntryReplace):
+                write = True
+                delete = True
+            else:
+                write = True
+        return (write=write, delete=delete)
+    if isinstance(node, ygdata.List):
+        return _entries_access(node.entries(), node.keys)
+    if isinstance(node, ygdata.KeylessList):
+        return _entries_access(node.elements, [])
+    if isinstance(node, ygdata.Container):
+        access = _children_access(node.children)
+        if node.presence:
+            return (write=True, delete=access.delete)
+        return access
+    return (write=True, delete=False)
+
+def _entries_access(entries: list[ygdata.Node], keys: list[ygdata.Id]) -> (write: bool, delete: bool):
+    """Return whether the entries of a list in an edit write, delete or
+    both. The keys of an entry only select it. An entry with nothing but
+    keys is a write, because a merge creates it."""
+    write = False
+    delete = False
+    for entry in entries:
+        access = (write=True, delete=False)
+        if isinstance(entry, ygdata.Container):
+            children = {}
+            for name, child in entry.children.items():
+                if name not in keys:
+                    children[name] = child
+            if len(children) > 0:
+                access = _children_access(children)
+        else:
+            access = _edit_access(entry)
+        if access.write:
+            write = True
+        if access.delete:
+            delete = True
+    return (write=write, delete=delete)
+
+def _children_access(children: dict[ygdata.Id, ygdata.Node]) -> (write: bool, delete: bool):
+    """Return whether the children of an edit node write, delete or both."""
+    write = False
+    delete = False
+    for child in children.values():
+        access = _edit_access(child)
+        if access.write:
+            write = True
+        if access.delete:
+            delete = True
+    return (write=write, delete=delete)
+
+
+class _Node(object):
+    """A top-level node of the schema, with the facts that NACM uses"""
+    module: str
+    prefix: str
+    deny_all: bool
+    deny_write: bool
+
+    pure def __init__(self, node: yschema.DNode):
+        self.module = node.module
+        self.prefix = node.prefix
+        self.deny_all = False
+        self.deny_write = False
+        for e in node.exts:
+            if e.namespace == NS and e.name == "default-deny-all":
+                self.deny_all = True
+            elif e.namespace == NS and e.name == "default-deny-write":
+                self.deny_write = True
+
+
+class _Rule(object):
+    """A rule of a rule list"""
+    module: str
+    # The first node of the path, as prefix:name or name. None matches every
+    # top-level node.
+    target: ?str
+    # The path points below its first node, for example at one list entry.
+    narrow: bool
+    # The rule has an rpc-name or a notification-name, so it is not for data.
+    other: bool
+    operations: list[str]
+    permit: bool
+
+    def __init__(self, rule: ygdata.Node):
+        self.module = "*"
+        module = rule.get_opt_str(_MODULE_NAME)
+        if module is not None:
+            self.module = module
+        self.other = False
+        if rule.get_opt_leaf(_RPC_NAME) is not None or rule.get_opt_leaf(_NOTIFICATION_NAME) is not None:
+            self.other = True
+        self.target = None
+        self.narrow = False
+        path = rule.get_opt_str(_PATH)
+        if path is not None:
+            p = path.strip().lstrip("/")
+            end = len(p)
+            for i in range(len(p)):
+                if p[i] == "/" or p[i] == "[":
+                    end = i
+                    break
+            first = p[:end].strip()
+            if first != "":
+                self.target = first
+            if p[end:].strip() != "":
+                self.narrow = True
+        self.operations = ["*"]
+        ops = rule.get_opt_value(_ACCESS_OPERATIONS)
+        if isinstance(ops, str):
+            self.operations = ops.split()
+        elif isinstance(ops, iset):
+            # TODO: upstream to Acton: a value narrowed to iset keeps its
+            # elements as value, so the annotation narrows them to str.
+            names: iset[str] = ops
+            self.operations = list(names)
+        else:
+            bits = ygdata.as_bits(ops)
+            if bits is not None:
+                self.operations = bits
+        self.permit = False
+        action = rule.get_opt_str(_ACTION)
+        if action is not None:
+            self.permit = action == "permit"
+
+    def matches(self, node: ygdata.Id, info: ?_Node, operation: str) -> bool:
+        """Return True if the rule matches operation on the top-level node,
+        after RFC 8341 3.4.5 step 6."""
+        if self.other or (self.narrow and self.permit):
+            return False
+        if "*" not in self.operations and operation not in self.operations:
+            return False
+        module = ""
+        prefix = ""
+        if info is not None:
+            module = info.module
+            prefix = info.prefix
+        if self.module != "*" and self.module != module:
+            return False
+        target = self.target
+        if target is not None:
+            parts = target.split(":", 1)
+            if len(parts) == 2:
+                if parts[1] != node.name or (parts[0] != module and parts[0] != prefix):
+                    return False
+            elif target != node.name:
+                return False
+        return True
+
+
+class _RuleList(object):
+    groups: list[str]
+    rules: list[_Rule]
+
+    def __init__(self, rule_list: ygdata.Node):
+        self.groups = rule_list.get_opt_strs(_GROUP)
+        self.rules = []
+        rules = rule_list.get_opt_list(_RULE)
+        if rules is not None:
+            for r in rules.entries():
+                self.rules.append(_Rule(r))
+
+
+class _Config(object):
+    """The configuration of /nacm, with the defaults of the module"""
+    enabled: bool
+    read_default: bool
+    write_default: bool
+    groups: dict[str, list[str]]
+    rule_lists: list[_RuleList]
+
+    def __init__(self, nacm: ?ygdata.Node):
+        self.enabled = True
+        self.read_default = True
+        self.write_default = False
+        self.groups = {}
+        self.rule_lists = []
+        if nacm is not None:
+            enabled = nacm.get_opt_bool(_ENABLE)
+            if enabled is not None:
+                self.enabled = enabled
+            read_default = nacm.get_opt_str(_READ_DEFAULT)
+            if read_default is not None:
+                self.read_default = read_default == "permit"
+            write_default = nacm.get_opt_str(_WRITE_DEFAULT)
+            if write_default is not None:
+                self.write_default = write_default == "permit"
+            groups = nacm.get_opt_cnt(_GROUPS)?.get_opt_list(_GROUP)
+            if groups is not None:
+                for g in groups.entries():
+                    self.groups[g.get_str(_NAME)] = g.get_opt_strs(_USER_NAME)
+            rule_lists = nacm.get_opt_list(_RULE_LIST)
+            if rule_lists is not None:
+                for rl in rule_lists.entries():
+                    self.rule_lists.append(_RuleList(rl))
+
+    def permits(self, user: str, node: ygdata.Id, info: ?_Node, operation: str) -> bool:
+        """Return True if NACM lets user do operation on the top-level node,
+        after RFC 8341 3.4.5. operation is read, create, update or delete."""
+        if not self.enabled:
+            return True
+        groups = [name for name, users in self.groups.items() if user in users]
+        if len(groups) > 0:
+            for rl in self.rule_lists:
+                if "*" in rl.groups or _any_in(rl.groups, groups):
+                    for rule in rl.rules:
+                        if rule.matches(node, info, operation):
+                            return rule.permit
+        if info is not None:
+            if info.deny_all:
+                return False
+            if operation != "read" and info.deny_write:
+                return False
+        if operation == "read":
+            return self.read_default
+        return self.write_default
+
+
+class Checker(object):
+    """Check the requests of users against the configuration of /nacm.
+
+    schema has the top-level nodes that the requests use. NACM does not
+    check recovery_user.
+    """
+    nodes: dict[ygdata.Id, _Node]
+    recovery_user: ?str
+
+    pure def __init__(self, schema: yschema.DRoot, recovery_user: ?str=None):
+        self.nodes = {n.gname: _Node(n) for n in schema.children}
+        self.recovery_user = recovery_user
+
+    def checks(self, user: str) -> bool:
+        """Return True if NACM checks the requests of user."""
+        recovery = self.recovery_user
+        if recovery is not None:
+            return user != recovery
+        return True
+
+    def denied(self, nacm: ?ygdata.Node, user: str, edit: ygdata.Node) -> ?str:
+        """Return the first top-level node of edit that NACM does not let
+        user change, as module:name. Return None if NACM lets user make the
+        edit. nacm is the /nacm container, or None."""
+        config = _Config(nacm)
+        for node, child in edit.children.items():
+            access = _edit_access(child)
+            operations = []
+            if access.write:
+                operations.extend(["create", "update"])
+            if access.delete:
+                operations.append("delete")
+            info = self.nodes.get(node)
+            for operation in operations:
+                if not config.permits(user, node, info, operation):
+                    if info is not None:
+                        return info.module + ":" + node.name
+                    return node.name
+        return None
+
+    def readable(self, nacm: ?ygdata.Node, user: str, data: ygdata.Node) -> ygdata.Node:
+        """Return data without the top-level nodes that NACM does not let
+        user read. nacm is the /nacm container, or None."""
+        config = _Config(nacm)
+        if isinstance(data, ygdata.Container):
+            children = {}
+            for node, child in data.children.items():
+                if config.permits(user, node, self.nodes.get(node), "read"):
+                    children[node] = child
+            return ygdata.Container(children, presence=data.presence, ns=data.ns, module=data.module, txid=data.txid)
+        return data
+
+
+def configured(data: ?ygdata.Node) -> bool:
+    """Return True if data, a tree from the root, holds configuration under
+    /nacm."""
+    nacm = data?.get_opt_cnt(NACM)
+    if nacm is not None:
+        return len(nacm.children) > 0
+    return False
+
+
+def start_default(current: ?ygdata.Node, startup: ygdata.Node) -> ?ygdata.Node:
+    """Return write-default permit as configuration from the root, when
+    neither current nor startup holds configuration under /nacm. Return None
+    otherwise. With the default, users write as they do without NACM."""
+    if configured(current) or configured(startup):
+        return None
+    return ygdata.Container({NACM: ygdata.Container({_WRITE_DEFAULT: ygdata.Leaf("permit")}, ns=NS, module="ietf-netconf-acm")})

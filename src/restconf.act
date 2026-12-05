@@ -6,6 +6,7 @@ import std.xml as xml
 import ietf_restconf_monitoring as rcmon
 import ietf_yang_library as yl
 import monitoring
+import nacm
 import northbound
 import ttt as ttt
 import yang.data as ydata
@@ -206,6 +207,7 @@ actor RestconfServer(
     top_oper_schema: yschema.DRoot,
     cfs: ttt.Layer,
     restconf_root: str = "/restconf",
+    recovery_user: ?str = None,
 ):
     """A stateless RESTCONF server
 
@@ -213,8 +215,19 @@ actor RestconfServer(
     top_oper_schema merged with ietf-yang-library and
     ietf-restconf-monitoring, so that a path can reach into an oper container
     (like /some/cfs=key/state) or into the data of those two modules.
+
+    Each request reads and writes as the user in the request context, under
+    NACM. NACM does not check recovery_user.
     """
     _inventory = _restconf_inventory(top_oper_schema)
+    _checker = nacm.Checker(_inventory.schema, recovery_user)
+
+    def _session(ctx: http_router.Context) -> northbound.Session:
+        """Return a session for the user that the login put in ctx."""
+        user = ctx.get("user")
+        if isinstance(user, str):
+            return northbound.Session(cfs, _checker, user)
+        return northbound.Session(cfs, _checker, None)
 
     # TODO: the check is not transactional. It reads the datastore in one
     # transaction, and the write that it guards happens in another. A target
@@ -248,7 +261,9 @@ actor RestconfServer(
         if headers is not None:
             response_headers = headers
         def on_done(result):
-            if isinstance(result, Exception):
+            if isinstance(result, nacm.AccessDenied):
+                respond(403, {}, result.error_message.encode())
+            elif isinstance(result, Exception):
                 # TODO: extract more context from error
                 respond(500, {}, str(result).encode())
             else:
@@ -284,16 +299,16 @@ actor RestconfServer(
                     respond(400, {}, str(e).encode())
                     return
 
+            session = _session(ctx)
             if len(path_elements) == 1:
-                data = northbound.read_data(cfs, _monitoring_gdata, None, content)
+                data = session.get_data(_monitoring_gdata, None, content)
                 _respond_restconf_subtree(path_elements, data if data is not None else ygdata.Container(), fields, accept, respond)
             else:
-                _respond_restconf_subtree(path_elements, northbound.read_data(cfs, _monitoring_gdata, _path_elements_to_fnode(path_elements), content), fields, accept, respond)
+                _respond_restconf_subtree(path_elements, session.get_data(_monitoring_gdata, _path_elements_to_fnode(path_elements), content), fields, accept, respond)
 
     def _router_handle_restconf_delete(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         input_config = yang.restconf.from_json_path(top_schema, None, _split_restconf_path(ctx.param("rest_path")), ydata.OP_REMOVE, loose=True)
-        session = cfs.newsession()
-        session.edit_config(input_config, _router_make_edit_done(respond, 204))
+        _session(ctx).edit_config(input_config, _router_make_edit_done(respond, 204))
 
     def _router_parse_write_body(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None, op: str) -> ?ygdata.Container:
         content_type = ctx.request.headers.get("content-type")
@@ -315,7 +330,7 @@ actor RestconfServer(
         return None
 
     def _router_apply_write(ctx: http_router.Context, input_config: ygdata.Node, on_done: action(value) -> None):
-        session = cfs.newsession()
+        session = _session(ctx)
         if ctx.request.headers.get("async") == "true":
             http_log.info("Client requests async behavior")
             session.edit_config(input_config, on_done)

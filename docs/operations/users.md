@@ -8,7 +8,9 @@ two settings.
 The users are configuration in the top layer, from the `stratoweave-users`
 module that StratoWeave adds to every application. Change them like other
 configuration: over NETCONF or RESTCONF, or in a startup configuration file.
-A change applies to the next login. Over HTTP every request logs in; a
+Over RESTCONF, only the bootstrap user, and users that a NACM rule permits,
+can change them; see [Access control](access.md). A change applies to the
+next login. Over HTTP every request logs in; a
 NETCONF session that is open stays open.
 
 Each entry of `/users/user` has:
