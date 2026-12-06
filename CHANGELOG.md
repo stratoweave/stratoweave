@@ -171,7 +171,8 @@
   turns it off.
 - `acton build webui` in `fleetmgr` builds the web UI into `webui/build`,
   through a generator in `fleetmgr/Build.act` [acton#3510]. `just gen-webui`
-  is removed.
+  is removed. npm writes straight to the output of `acton build`, so its
+  output shows as it runs [acton#3516].
 
 ### Dependencies
 
@@ -2188,6 +2189,7 @@ next. Give it a spin. We’d love to hear what you think.
 [acton#3471]: https://github.com/actonlang/acton/pull/3471
 [acton#3495]: https://github.com/actonlang/acton/pull/3495
 [acton#3510]: https://github.com/actonlang/acton/pull/3510
+[acton#3516]: https://github.com/actonlang/acton/pull/3516
 [acton-lmdb#6]: https://github.com/stratoweave/acton-lmdb/pull/6
 [acton-lmdb#7]: https://github.com/stratoweave/acton-lmdb/pull/7
 [acton-lmdb#9]: https://github.com/stratoweave/acton-lmdb/pull/9
