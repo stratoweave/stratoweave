@@ -1,0 +1,219 @@
+"""The device side of a CLI shell, for mock devices.
+
+A ShellDevice answers the lines that a client types, as the CLI of a device
+does. ShellConnection serves its shell on a pipe: in process, on the server
+end of an actor pipe, or on a pipe that ShellServer connects to an SSH shell
+channel. A client reads the same bytes either way: the echo of each
+character, the output, and the prompt.
+"""
+
+import logging
+import net
+import ssh
+
+from pipe import Pipe, actor_pipe_pair
+
+
+actor ShellDevice:
+    """A device that answers the lines typed into its shell."""
+
+    ## Return what the device prints when a shell opens.
+    login: action() -> str
+
+    ## Return what the device prints for a line typed into the shell: the
+    ## echo, the output, then the prompt.
+    type_text: action(str) -> str
+
+    ## Return how many characters of the reply to a line come at once,
+    ## before the delay of the line.
+    early_of: action(str) -> int
+
+    ## Return the seconds before the reply to a line comes.
+    delay_of: action(str) -> float
+
+
+actor ShellConnection(device: ShellDevice, conn: Pipe, log_handler: ?logging.Handler=None):
+    """One shell of device on the pipe conn.
+
+    conn gets what device prints at login. Each character comes back at
+    once, as a terminal echoes it; backspace erases one. At a carriage
+    return, the line goes to device, and the reply of the device follows
+    the echo. A line feed after the carriage return is not typed. When conn
+    ends, so does the shell.
+    """
+    _log = logging.Logger(log_handler)
+    var line = ""
+    var skip_newline = False
+    var ended = False
+
+    def _write(text: str) -> None:
+        if not ended:
+            conn.write(text.encode())
+
+    def _reply(typed: str) -> None:
+        reply = device.type_text(typed)
+        # The echo of the line is on the screen already.
+        if reply.startswith(typed):
+            reply = reply[len(typed):]
+        early = device.early_of(typed) - len(typed)
+        if early > 0:
+            _write(reply[:early])
+            reply = reply[early:]
+        wait = device.delay_of(typed)
+        if wait > 0.0:
+            after wait: _write(reply)
+        else:
+            _write(reply)
+
+    def _on_read(err: ?Exception, data: ?bytes) -> None:
+        if ended:
+            return
+        if err is not None:
+            ended = True
+            return
+        text = data.decode() if data is not None else ""
+        # The echo of the characters of one read goes out in one write.
+        echo = ""
+        for c in text:
+            if c == "\n" and skip_newline:
+                skip_newline = False
+                continue
+            skip_newline = False
+            if c == "\r" or c == "\n":
+                if echo != "":
+                    _write(echo)
+                    echo = ""
+                typed = line
+                line = ""
+                if c == "\r":
+                    skip_newline = True
+                _log.trace("mock shell: line", {"line": typed})
+                _reply(typed)
+            elif c == "\x7f" or c == "\b":
+                if len(line) > 0:
+                    line = line[:-1]
+                    echo += "\b \b"
+            elif c == "\x03":
+                line = ""
+                _write(echo + "^C\r\n")
+                echo = ""
+                _reply("")
+            elif ord(c) >= 32:
+                line += c
+                echo += c
+        if echo != "":
+            _write(echo)
+
+    def __startup__():
+        conn.read_cb(_on_read)
+        _write(device.login())
+
+
+actor _ChannelBridge(channel: ssh.ServerChannel, session: ssh.ServerSession, device: ShellDevice,
+                     log_handler: ?logging.Handler):
+    """Carry the bytes of one SSH shell channel to a ShellConnection and
+    back. When the shell ends its pipe, the SSH session closes."""
+    var conn: ?Pipe = None
+    var closed = False
+
+    def _from_shell(err: ?Exception, data: ?bytes) -> None:
+        if err is not None:
+            if not closed:
+                closed = True
+                session.close()
+        elif data is not None:
+            channel.write(data)
+
+    def from_client(data: bytes) -> None:
+        c = conn
+        if c is not None:
+            c.write(data)
+
+    def client_closed() -> None:
+        c = conn
+        if c is not None and not closed:
+            closed = True
+            c.close(None)
+
+    def __startup__():
+        pipes = actor_pipe_pair()
+        conn = pipes.client
+        pipes.client.read_cb(_from_shell)
+        ShellConnection(device, pipes.server, log_handler)
+
+
+actor _ChannelHandler(device: ShellDevice, log_handler: ?logging.Handler):
+    """Bridge one SSH channel, once its shell request comes."""
+    var bridge: ?_ChannelBridge = None
+
+    def shell(session: ssh.ServerSession, channel: ssh.ServerChannel) -> None:
+        bridge = _ChannelBridge(channel, session, device, log_handler)
+
+    def on_data(channel: ssh.ServerChannel, data: ?bytes) -> None:
+        b = bridge
+        if b is not None and data is not None:
+            b.from_client(data)
+
+    def on_stderr(channel: ssh.ServerChannel, data: ?bytes) -> None:
+        pass
+
+    def on_close(channel: ssh.ServerChannel, reason: str) -> None:
+        b = bridge
+        if b is not None:
+            b.client_closed()
+
+
+actor ShellServer(cap: net.TCPListenCap, device: ShellDevice, on_listen: action(int) -> None,
+                  username: str="admin", password: str="admin", host: str="127.0.0.1", port: int=0,
+                  log_handler: ?logging.Handler=None):
+    """An SSH server that serves the shell of device on host and port.
+
+    Port 0 takes a free port. on_listen gets the port, or 0 when the server
+    does not start. The server takes the password of username only. Each
+    shell is a ShellConnection of device.
+    """
+    _log = logging.Logger(log_handler)
+    var handlers: list[(channel: ssh.ServerChannel, handler: _ChannelHandler)] = []
+
+    def _on_listen(s: ssh.Server, err: ?str):
+        if err is not None:
+            _log.warning("mock shell: the SSH server does not listen", {"error": err})
+            on_listen(0)
+        else:
+            on_listen(int(s.bound_port()))
+
+    def _on_server_close(s: ssh.Server, reason: str):
+        pass
+
+    def _on_session(session: ssh.ServerSession):
+        pass
+
+    def _on_auth(session: ssh.ServerSession, request: ssh.AuthRequest):
+        if request.method == "password" and request.user == username and request.password == password:
+            session.accept_auth()
+        else:
+            session.reject_auth("invalid credentials")
+
+    def _on_channel(session: ssh.ServerSession):
+        h = _ChannelHandler(device, log_handler)
+        channel = ssh.ServerChannel(session, h.on_data, h.on_stderr, h.on_close)
+        handlers.append((channel=channel, handler=h))
+        session.accept_channel(channel)
+
+    def _on_shell(session: ssh.ServerSession, channel: ssh.ServerChannel, pty: ?ssh.PtyRequest):
+        found: ?_ChannelHandler = None
+        for entry in handlers:
+            if entry.channel is channel:
+                found = entry.handler
+        handlers = [e for e in handlers if e.channel is not channel]
+        if found is not None:
+            channel.accept_request()
+            found.shell(session, channel)
+        else:
+            channel.reject_request("unknown channel")
+
+    server = ssh.Server(cap, host, u16(port), _on_listen, _on_server_close,
+                        _on_session, _on_auth, _on_channel, on_shell=_on_shell)
+
+    def close():
+        server.close()

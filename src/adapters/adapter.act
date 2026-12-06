@@ -1,6 +1,7 @@
 import logging
 import net
 import ssh
+import ssh.pipe as sshpipe
 import ssh_config
 import testing
 import std.xml as xml
@@ -10,6 +11,8 @@ import yang.gdata as ygdata
 import subscriptions
 
 import yp
+
+from pipe import Pipe
 
 from device_schema import DeviceSchema, SchemaKey
 
@@ -99,13 +102,10 @@ def tcp_connect_cap(env: ?Env) -> ?net.TCPConnectCap:
     return None
 
 
-def ssh_client(cap: net.TCPConnectCap, dmc: DeviceMetaConfig,
-               on_connect: action(ssh.Client, ?Exception) -> None,
-               on_close: action(ssh.Client, str) -> None,
-               on_hostkey: action(ssh.Client, str, ssh.HostKeyInfo) -> None) -> ssh.Client:
-    """Return an SSH client that logs in to the first address of the device
-    with its credentials and SSH settings, on the port of the address or
-    else port 22. Raise NotConnectedError when the device has no address."""
+def _ssh_login(dmc: DeviceMetaConfig) -> (address: str, port: int, keys: ?list[ssh.PrivateKey]):
+    """Return the first address of the device, the port of the address or
+    else 22, and the private keys of its credentials, None without keys.
+    Raise NotConnectedError when the device has no address."""
     addresses = list(dmc.address)
     if len(addresses) == 0:
         raise NotConnectedError("the device has no address")
@@ -116,12 +116,36 @@ def ssh_client(cap: net.TCPConnectCap, dmc: DeviceMetaConfig,
         material = key.private_key
         if material is not None:
             keys.append(ssh.PrivateKey(material.encode()))
-    return ssh.Client(cap, address.address, dmc.credentials.username,
+    return (address=address.address, port=int(port) if port is not None else 22,
+            keys=keys if len(keys) > 0 else None)
+
+
+def ssh_client(cap: net.TCPConnectCap, dmc: DeviceMetaConfig,
+               on_connect: action(ssh.Client, ?Exception) -> None,
+               on_close: action(ssh.Client, str) -> None,
+               on_hostkey: action(ssh.Client, str, ssh.HostKeyInfo) -> None) -> ssh.Client:
+    """Return an SSH client that logs in to the first address of the device
+    with its credentials and SSH settings, on the port of the address or
+    else port 22. Raise NotConnectedError when the device has no address."""
+    login = _ssh_login(dmc)
+    return ssh.Client(cap, login.address, dmc.credentials.username,
                       on_connect, on_close, on_hostkey,
                       password=dmc.credentials.password,
-                      private_keys=keys if len(keys) > 0 else None,
-                      port=u16(port) if port is not None else u16(22),
+                      private_keys=login.keys,
+                      port=u16(login.port),
                       transport=ssh_transport_config(dmc.ssh))
+
+
+def ssh_shell(cap: net.TCPConnectCap, dmc: DeviceMetaConfig, cols: int,
+              log_handler: ?logging.Handler=None) -> Pipe:
+    """Return a pipe to a shell of the device, with a terminal of cols
+    columns. The pipe logs in as ssh_client does, and does not check the
+    host key. Raise NotConnectedError when the device has no address."""
+    login = _ssh_login(dmc)
+    return sshpipe.SshPipe(cap, login.address, login.port, dmc.credentials.username,
+                           password=dmc.credentials.password, private_keys=login.keys,
+                           shell=True, cols=cols, host_key_check=sshpipe.HOST_KEY_CHECK_NONE,
+                           transport=ssh_transport_config(dmc.ssh), log_handler=log_handler)
 
 
 class MockRoot(yadata.MNode):
