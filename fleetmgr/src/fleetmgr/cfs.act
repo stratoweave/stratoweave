@@ -1,5 +1,4 @@
 import time
-import yang.adata as yadata
 import yang.gdata as ygdata
 from yang.type import Decimal
 import stratoweave.ttt as ttt
@@ -22,6 +21,14 @@ from fleetmgr.layers.y_0 import \
 # TODO: required by the compiler, see acton issue #2390
 import yang.identityref
 import fleetmgr.layers.y_0_oper as y0_oper
+from fleetmgr.layers.y_0_oper import \
+    software__software__upgrade_campaign_entry as CampaignState, \
+    software__software__upgrade_campaign__state as CampaignStateContainer, \
+    software__software__upgrade_campaign__state__device_status as StatusRows, \
+    software__software__upgrade_campaign__state__device_status_entry as StatusRow, \
+    software__software__upgrade_campaign__state__plan__window__device as PlanDevices, \
+    software__software__upgrade_campaign__state__plan__window__device_entry as PlanDevice, \
+    software__software__upgrade_campaign__state__plan__prepare_bandwidth as PrepareBandwidth
 
 
 def flotilla_index(name: str) -> int:
@@ -387,6 +394,89 @@ INT_MAX = 9223372036854775807
 
 # The most entries that a campaign's plan publishes in prepare-bandwidth.
 BANDWIDTH_STEPS = 1000
+
+# The counters of a campaign's state, as indexes into a list of counts. A
+# device-status row adds 0 or 1 to each.
+IN_PROGRESS = 0
+SUCCEEDED = 1
+UP_TO_DATE = 2
+FAILED = 3
+PREPARING = 4
+PREPARED = 5
+HELD = 6
+COUNTERS = 7
+
+# The ids of the nodes of a campaign's state in gdata that a publish puts
+# together, and the keys of the device-status list and of the device list
+# of a plan window. These lists are in the namespace of their parents, so
+# they have no namespace and no module of their own.
+ID_STATE = ygdata.Id(y0_oper.NS_software, "state")
+ID_PLAN = ygdata.Id(y0_oper.NS_software, "plan")
+ID_WINDOW = ygdata.Id(y0_oper.NS_software, "window")
+ID_DEVICE = ygdata.Id(y0_oper.NS_software, "device")
+ID_DEVICE_STATUS = ygdata.Id(y0_oper.NS_software, "device-status")
+STATUS_KEYS = [ygdata.Id(y0_oper.NS_software, "device")]
+PLAN_DEVICE_KEYS = [ygdata.Id(y0_oper.NS_software, "name")]
+
+
+def no_counts() -> list[int]:
+    """Return a list of counts with 0 for each counter."""
+    return [0 for _i in range(COUNTERS)]
+
+
+def row_key(name: str) -> str:
+    """Return the key in gdata of the row of the member name, in the
+    device-status list or in the device list of a plan window."""
+    return ygdata.key_str_part(name)
+
+
+def window_key(schedule: str, start: int) -> str:
+    """Return the key in gdata of the plan window of schedule that opens at
+    start."""
+    return ygdata.key_str_part(schedule) + "," + ygdata.key_str_part(u64(start))
+
+
+def with_children(c: ygdata.Node, more: dict[ygdata.Id, ygdata.Node]) -> ygdata.Container:
+    """Return a new container with the children of the container c and the
+    nodes in more. A node in more takes the place of the child of c with
+    the same id. c does not change."""
+    if isinstance(c, ygdata.Container):
+        children = dict(c.children.items())
+        for k, n in more.items():
+            children[k] = n
+        return ygdata.Container(children, presence=c.presence, ns=c.ns, module=c.module, txid=c.txid)
+    raise ValueError("not a container: {type(c)}")
+
+
+def plan_device(name: str, row: (started: ?int, finished: ?int, estimated_start: ?int,
+                                 estimated_duration: int, prepare_start: ?int)) -> PlanDevice:
+    """Return the plan entry of the member name, with the values of row."""
+    pd = PlanDevice(name)
+    started = row.started
+    if started is not None:
+        pd.started = u64(started)
+    finished = row.finished
+    if finished is not None:
+        pd.finished = u64(finished)
+    estimated = row.estimated_start
+    if estimated is not None:
+        pd.estimated_start = u64(estimated)
+    pd.estimated_duration = u64(row.estimated_duration)
+    prepare_start = row.prepare_start
+    if prepare_start is not None:
+        pd.prepare_start = u64(prepare_start)
+    return pd
+
+
+def plan_row_due(written: (started: ?int, finished: ?int, estimated_start: ?int,
+                           estimated_duration: int, prepare_start: ?int),
+                 row: (started: ?int, finished: ?int, estimated_start: ?int,
+                       estimated_duration: int, prepare_start: ?int)) -> bool:
+    """Return whether a publish writes row, the plan row of a member that
+    stays in its window, in place of the row written. The rule is: write
+    each change at once."""
+    return written != row
+
 
 def campaign_debounce_s(devices: int) -> int:
     """The debounce between a report and the decision it leads to, in
@@ -1507,8 +1597,9 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                                write_output: action(ygdata.Node) -> None,
                                update_dynstate: action(?CampaignDynstate) -> None,
                                dynstate: ?CampaignDynstate,
-                               update_oper: action(?y0_oper.software__software__upgrade_campaign_entry, ?action() -> None) -> None,
-                               lower_tree_provider: ?ygdata.TreeProvider):
+                               update_oper: action(?CampaignState, ?action() -> None, ?ygdata.Node) -> None,
+                               lower_tree_provider: ?ygdata.TreeProvider,
+                               check_publish: ?action(str) -> None=None):
     """Aggregate device telemetry and control the release of the plan.
 
     The actor runs a fctl.Controller on the campaign, the inventory and the
@@ -1593,6 +1684,19 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     controller the windows that the notification period lets the campaign
     use from it, and publishes it.
 
+    The actor keeps the gdata of each device-status row and of each plan
+    row, and builds again only the rows that change. A device-status row is
+    built again when an input of the row changes: what the device reports,
+    whether the device or its flotilla is connected, the member's result,
+    and why the plan holds the member. A plan row is written again when its
+    window or its values change. The actor builds every device-status row
+    again on the first publish, after each on_conf and after a subscription
+    error. A row whose gdata does not change keeps its old gdata. Each publish sends a
+    new tree of gdata, and the actor never changes a tree that it sent
+    (publish()). With check_publish, each publish also compares the tree
+    with the gdata of full_state(), and calls check_publish with a
+    difference. Only tests give check_publish.
+
     In run, the campaign is complete when every member is done: the
     controller is finished, and the attempt that counts for each member has
     a final status, also a failure. Then the actor frees the members
@@ -1636,6 +1740,38 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     # when publish() was called again in that time.
     var publishing = False
     var publish_again = False
+    # Set when the next publish must build every device-status row again.
+    var rebuild = True
+    # The members whose device-status row the next publish builds again.
+    var dirty: set[str] = set()
+    # The gdata of each device-status row, by the key of the row
+    # (row_key()). A new row takes the place of an old row. A row never
+    # changes.
+    var status_rows: dict[str, ygdata.Node] = {}
+    # The device-status list that publish() sent last, until a row changes.
+    var status_sent: ?ygdata.Node = None
+    # What each device-status row adds to each counter, and the sum of them
+    # (no_counts()).
+    var row_counts: dict[str, list[int]] = {}
+    var totals: list[int] = no_counts()
+    # Why the plan held each member, and the members without an estimate,
+    # when the device-status rows were built.
+    var shown_why: dict[str, (str, str)] = {}
+    var shown_unplanned: dict[str, str] = {}
+    # The key of the window of each member in the plan (window_key()), and
+    # the plan row of the member.
+    var plan_rows: dict[str, (window: str,
+                              row: (started: ?int, finished: ?int, estimated_start: ?int,
+                                    estimated_duration: int, prepare_start: ?int))] = {}
+    # The gdata of the plan rows of each window, by the key of the window
+    # and by the key of the row.
+    var window_rows: dict[str, dict[str, ygdata.Node]] = {}
+    # The device list of each window that publish() sent last, until a row
+    # of the window changes.
+    var window_sent: dict[str, ygdata.Node] = {}
+    # The gdata of the leaves and the windows of the state that publish()
+    # converted last. The next conversion starts from it.
+    var small: ?ygdata.Container = None
     var plan_layout: list[(str, int, int, list[(str, int, int)])] = []
     var plan_alarms: list[str] = []
     # Why the plan holds each held member, and the holder.
@@ -1802,168 +1938,424 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         plan_why = p.why
         plan_prepares = shown.prepares(now)
 
-    def publish() -> None:
-        """Publish the state of the campaign. Only one state is on its way
-        to TTT at a time: a call in that time only marks that the state
-        changed, and published() publishes the state as it is then."""
-        if closed:
-            return
-        if publishing:
-            publish_again = True
-            return
-        oper = base.UpgradeCampaign.new_state(path)
-        st = oper.state
+    def mark(name: str) -> None:
+        """Build the device-status row of the member name again at the next
+        publish. A device that is not a member has no row."""
+        if name in member_names:
+            dirty.add(name)
+
+    def status_row(d: str, unplanned: dict[str, str]) -> (StatusRow, list[int]):
+        """Return the device-status row of the member d, and what the row
+        adds to each counter (no_counts()). unplanned gives each member
+        without an estimate, with why the plan holds it."""
+        counts = no_counts()
+        r = results.get(d)
+        if r is not None:
+            # A freed member shows its result, and nothing that its
+            # device reports.
+            fs = StatusRow(d)
+            fs.attempt = r.attempt
+            fs.status = r.status
+            fs.stage = r.stage
+            fs.reason = r.reason
+            fs.freed = u64(r.freed)
+            fs.finished = u64(r.finished)
+            if failed_result(r.status):
+                counts[FAILED] = 1
+            else:
+                counts[SUCCEEDED] = 1
+                if r.status == "up-to-date":
+                    counts[UP_TO_DATE] = 1
+            return (fs, counts)
+        status: ?str = None
+        prepare = own_prepare(d)
+        # A device that has not answered the campaign shows as pending,
+        # and counts nowhere.
+        ds = StatusRow(d)
+        a = counted(d)
+        if a is not None:
+            status = a.status
+            ds.attempt = a.number
+            ds.stage = a.stage
+            ds.reason = a.reason
+            ds.prepare.state = a.prepare.state
+            ds.prepare.release = a.prepare.release
+            ds.prepare.prepare_attempt = a.prepare.prepare_attempt
+            ds.prepare.started = a.prepare.started
+            ds.prepare.ended = a.prepare.ended
+            ds.prepare.message = a.prepare.message
+            ds.prepare.progress = a.prepare.progress
+            ds.install.state = a.install.state
+            ds.install.release = a.install.release
+            ds.install.started = a.install.started
+            ds.install.ended = a.install.ended
+            ds.install.message = a.install.message
+            ds.precheck.verdict = a.precheck.verdict
+            ds.precheck.detail = a.precheck.detail
+            ds.precheck.at = a.precheck.at
+            ds.postcheck.verdict = a.postcheck.verdict
+            ds.postcheck.detail = a.postcheck.detail
+            ds.postcheck.at = a.postcheck.at
+        ds.status = status if status is not None else "pending"
+        observed = latest.get(d)
+        if observed is not None:
+            ds.version = observed.version
+            ds.model = observed.model
+            for v in observed.vetoes:
+                ds.veto.create(v.0, reason=v.1)
+
+        if status == "in-progress":
+            counts[IN_PROGRESS] = 1
+        elif status == "succeeded" or status == "up-to-date":
+            counts[SUCCEEDED] = 1
+            if status == "up-to-date":
+                counts[UP_TO_DATE] = 1
+        elif status == "failed" or status == "rolled-back" or status == "not-started":
+            counts[FAILED] = 1
+        # Only a member that waits for its release counts: the run of a
+        # released member fills the same job.
+        if status == "upgrade-needed":
+            if prepare == "running":
+                counts[PREPARING] = 1
+            elif prepare == "done":
+                counts[PREPARED] = 1
+
+        off = unplanned.get(d)
+        why = plan_why.get(d)
+        if off is not None:
+            ds.held = off
+            counts[HELD] = 1
+        elif why is not None:
+            flotilla = flotilla_of(d)
+            h = held_status(why.0, why.1, flotilla, flotilla_up.get(flotilla),
+                            connected.get(d))
+            ds.held = h.0
+            if h.1 != "":
+                ds.held_by = h.1
+            counts[HELD] = 1
+        return (ds, counts)
+
+    def plan_row(entry: (str, int, int)) -> (started: ?int, finished: ?int, estimated_start: ?int,
+                                             estimated_duration: int, prepare_start: ?int):
+        """Return the plan row of the layout entry (name, start, estimated
+        duration). A member that the controller of the plan released has its
+        real start, and its end when it is done. A member that waits has
+        the start of the plan. The row also has the member's prepare-start
+        when it has one."""
+        name = entry.0
+        started = shown.release_time(name)
+        finished: ?int = None
+        estimated: ?int = None
+        if started is not None:
+            finished = shown.done_time(name)
+        else:
+            estimated = entry.1
+        return (started=started, finished=finished, estimated_start=estimated,
+                estimated_duration=entry.2, prepare_start=plan_prepares.starts.get(name))
+
+    def set_leaves(st: CampaignStateContainer, sums: list[int]) -> None:
+        """Set each leaf of the state st and of its plan from what the actor
+        has now: run-since, completed, the counters from sums, the
+        prepares, the prepare-bandwidth and the alarms. The device-status
+        rows and the plan windows do not change."""
         since = run_since
-        if since is not None:
-            st.run_since = u64(since)
-        in_progress = 0
-        succeeded = 0
-        up_to_date = 0
-        failed = 0
-        preparing = 0
-        prepared = 0
-        held = 0
-        last_freed = 0
-        unplanned: dict[str, str] = {}
-        info = member_info
-        if info is not None:
-            unplanned = info.unplanned
-
-        for d in members:
-            r = results.get(d)
-            if r is not None:
-                # A freed member shows its result, and nothing that its
-                # device reports.
-                fs = st.device_status.create(d)
-                fs.attempt = r.attempt
-                fs.status = r.status
-                fs.stage = r.stage
-                fs.reason = r.reason
-                fs.freed = u64(r.freed)
-                fs.finished = u64(r.finished)
-                if failed_result(r.status):
-                    failed += 1
-                else:
-                    succeeded += 1
-                    if r.status == "up-to-date":
-                        up_to_date += 1
-                last_freed = fctl.imax(last_freed, r.freed)
-                continue
-            status: ?str = None
-            prepare = own_prepare(d)
-            # A device that has not answered the campaign shows as pending,
-            # and counts nowhere.
-            ds = st.device_status.create(d)
-            a = counted(d)
-            if a is not None:
-                status = a.status
-                ds.attempt = a.number
-                ds.stage = a.stage
-                ds.reason = a.reason
-                ds.prepare.state = a.prepare.state
-                ds.prepare.release = a.prepare.release
-                ds.prepare.prepare_attempt = a.prepare.prepare_attempt
-                ds.prepare.started = a.prepare.started
-                ds.prepare.ended = a.prepare.ended
-                ds.prepare.message = a.prepare.message
-                ds.prepare.progress = a.prepare.progress
-                ds.install.state = a.install.state
-                ds.install.release = a.install.release
-                ds.install.started = a.install.started
-                ds.install.ended = a.install.ended
-                ds.install.message = a.install.message
-                ds.precheck.verdict = a.precheck.verdict
-                ds.precheck.detail = a.precheck.detail
-                ds.precheck.at = a.precheck.at
-                ds.postcheck.verdict = a.postcheck.verdict
-                ds.postcheck.detail = a.postcheck.detail
-                ds.postcheck.at = a.postcheck.at
-            ds.status = status if status is not None else "pending"
-            observed = latest.get(d)
-            if observed is not None:
-                ds.version = observed.version
-                ds.model = observed.model
-                for v in observed.vetoes:
-                    ds.veto.create(v.0, reason=v.1)
-
-            if status == "in-progress":
-                in_progress += 1
-            elif status == "succeeded" or status == "up-to-date":
-                succeeded += 1
-                if status == "up-to-date":
-                    up_to_date += 1
-            elif status == "failed" or status == "rolled-back" or status == "not-started":
-                failed += 1
-            # Only a member that waits for its release counts: the run of a
-            # released member fills the same job.
-            if status == "upgrade-needed":
-                if prepare == "running":
-                    preparing += 1
-                elif prepare == "done":
-                    prepared += 1
-
-            off = unplanned.get(d)
-            why = plan_why.get(d)
-            if off is not None:
-                ds.held = off
-                held += 1
-            elif why is not None:
-                flotilla = flotilla_of(d)
-                h = held_status(why.0, why.1, flotilla, flotilla_up.get(flotilla),
-                                connected.get(d))
-                ds.held = h.0
-                if h.1 != "":
-                    ds.held_by = h.1
-                held += 1
-
+        st.run_since = u64(since) if since is not None else None
+        st.completed = None
         if len(members) > 0 and len(results) == len(members):
+            last_freed = 0
+            for d in members:
+                r = results.get(d)
+                if r is not None:
+                    last_freed = fctl.imax(last_freed, r.freed)
             st.completed = u64(last_freed)
         st.total = u64(len(members))
-        st.in_progress = u64(in_progress)
-        st.succeeded = u64(succeeded)
-        st.up_to_date = u64(up_to_date)
-        st.failed = u64(failed)
-        st.preparing = u64(preparing)
-        st.prepared = u64(prepared)
-        st.held = u64(held)
+        st.in_progress = u64(sums[IN_PROGRESS])
+        st.succeeded = u64(sums[SUCCEEDED])
+        st.up_to_date = u64(sums[UP_TO_DATE])
+        st.failed = u64(sums[FAILED])
+        st.preparing = u64(sums[PREPARING])
+        st.prepared = u64(sums[PREPARED])
+        st.held = u64(sums[HELD])
 
+        p = st.plan
+        p.prepare_concurrency = u64(plan_prepares.c) if plan_prepares.c > 0 else None
+        p.prepare_before_first_window = None
+        p.prepare_between_windows = None
+        p.prepare_during_windows = None
+        p.prepare_max_bandwidth = None
+        current = campaign
+        if current is not None and current.allow_staging:
+            p.prepare_before_first_window = shown.prepare_first
+            p.prepare_between_windows = plan_prepares.between
+            p.prepare_during_windows = shown.prepare_during
+            if shown.prepare_cap >= 0:
+                p.prepare_max_bandwidth = u64(shown.prepare_cap)
+        p.prepare_peak_bandwidth = u64(plan_prepares.peak) if plan_prepares.peak > 0 else None
+        bandwidth = PrepareBandwidth([])
+        for step in fctl.coarse(plan_prepares.steps, BANDWIDTH_STEPS):
+            bandwidth.create(u64(step.0), bandwidth=u64(step.1))
+        p.prepare_bandwidth = bandwidth
+        p.alarm = plan_alarms + plan_prepares.alarms + member_alarms
+
+    def full_state() -> CampaignState:
+        """Return the state of the campaign, built as a whole. The gdata that
+        publish() sends must be equal to its gdata."""
+        oper = base.UpgradeCampaign.new_state(path)
+        st = oper.state
+        info = member_info
+        unplanned: dict[str, str] = info.unplanned if info is not None else {}
+        sums = no_counts()
+        rows: list[StatusRow] = []
+        for d in members:
+            row, counts = status_row(d, unplanned)
+            rows.append(row)
+            for i in range(COUNTERS):
+                sums[i] += counts[i]
+        st.device_status = StatusRows(rows)
+        set_leaves(st, sums)
         # The materialized plan: the same computation the transform actuates,
         # published so the layout is inspectable before and during the run.
         for pw in plan_layout:
             win = st.plan.window.create((schedule=pw.0, start=u64(pw.1)))
             if pw.2 != OPEN_END:
                 win.end = u64(pw.2)
+            win.device = PlanDevices([plan_device(entry.0, plan_row(entry)) for entry in pw.3])
+        return oper
+
+    def count_row(name: str, counts: list[int]) -> None:
+        """Make counts what the row of the member name adds to the totals,
+        in place of what it added before."""
+        old = row_counts.get(name)
+        if old is not None:
+            for i in range(COUNTERS):
+                totals[i] -= old[i]
+        for i in range(COUNTERS):
+            totals[i] += counts[i]
+        row_counts[name] = counts
+
+    def put_row(name: str, row: StatusRow) -> None:
+        """Convert row, the device-status row of the member name, to gdata,
+        and put it in status_rows. The conversion starts from the gdata of
+        the old row. When the gdata does not change, the old gdata stays,
+        and so does the list that publish() sent last."""
+        k = row_key(name)
+        old = status_rows.get(k)
+        node = row.to_gdata(old if isinstance(old, ygdata.Container) else None)
+        if old is not None and ttt.same_node(node, old):
+            return
+        status_rows[k] = node
+        status_sent = None
+
+    def build_rows(unplanned: dict[str, str]) -> None:
+        """Build the device-status row of each member again (put_row()), and
+        count the rows again. The row of a device that is not a member
+        goes."""
+        keys = {row_key(d) for d in members}
+        gone = [k for k in status_rows.keys() if k not in keys]
+        for k in gone:
+            del status_rows[k]
+            status_sent = None
+        row_counts = {}
+        totals = no_counts()
+        for d in members:
+            row, counts = status_row(d, unplanned)
+            put_row(d, row)
+            count_row(d, counts)
+        dirty = set()
+
+    def update_rows(unplanned: dict[str, str]) -> None:
+        """Build again the device-status row of each dirty member, and of
+        each member whose reason to be held changed (put_row())."""
+        for name, w in plan_why.items():
+            if shown_why.get(name) != w:
+                dirty.add(name)
+        for name in shown_why.keys():
+            if name not in plan_why:
+                dirty.add(name)
+        for name, off in unplanned.items():
+            if shown_unplanned.get(name) != off:
+                dirty.add(name)
+        for name in shown_unplanned.keys():
+            if name not in unplanned:
+                dirty.add(name)
+        for name in dirty:
+            if name in member_names:
+                row, counts = status_row(name, unplanned)
+                put_row(name, row)
+                count_row(name, counts)
+        dirty = set()
+
+    def write_plan_row(key: str, name: str,
+                       row: (started: ?int, finished: ?int, estimated_start: ?int,
+                             estimated_duration: int, prepare_start: ?int)) -> None:
+        """Write row, the plan row of the member name, in the window key,
+        and record it in plan_rows. The conversion to gdata starts from the
+        gdata that the window has for the member. When the gdata does not
+        change, the old gdata stays, and so does the list that publish()
+        sent last for the window."""
+        if key not in window_rows:
+            window_rows[key] = {}
+        rows = window_rows[key]
+        k = row_key(name)
+        old = rows.get(k)
+        node = plan_device(name, row).to_gdata(old if isinstance(old, ygdata.Container) else None)
+        plan_rows[name] = (window=key, row=row)
+        if old is not None and ttt.same_node(node, old):
+            return
+        rows[k] = node
+        if key in window_sent:
+            del window_sent[key]
+
+    def leave_window(key: str, name: str) -> None:
+        """Take the plan row of the member name out of the window key."""
+        rows = window_rows.get(key)
+        k = row_key(name)
+        if rows is not None and k in rows:
+            del rows[k]
+            if key in window_sent:
+                del window_sent[key]
+
+    def update_plan() -> None:
+        """Bring the plan rows up to date with the layout of the plan. A
+        member that changes window leaves the old window and joins the new
+        one. A member that stays in its window gets its row again when
+        plan_row_due() says so. A member that leaves the plan leaves its
+        window. A window that the layout no longer has goes."""
+        wanted: set[str] = set()
+        # The entries of the layout. After this loop, each entry has a row.
+        count = 0
+        for pw in plan_layout:
+            key = window_key(pw.0, pw.1)
+            wanted.add(key)
             for entry in pw.3:
-                pd = win.device.create(entry.0)
-                started = shown.release_time(entry.0)
-                if started is not None:
-                    pd.started = u64(started)
-                    finished = shown.done_time(entry.0)
-                    if finished is not None:
-                        pd.finished = u64(finished)
+                count += 1
+                name = entry.0
+                row = plan_row(entry)
+                written = plan_rows.get(name)
+                if written is not None:
+                    if written.window != key:
+                        leave_window(written.window, name)
+                        write_plan_row(key, name, row)
+                    elif plan_row_due(written.row, row):
+                        write_plan_row(key, name, row)
                 else:
-                    pd.estimated_start = u64(entry.1)
-                pd.estimated_duration = u64(entry.2)
-                prepare_start = plan_prepares.starts.get(entry.0)
-                if prepare_start is not None:
-                    pd.prepare_start = u64(prepare_start)
-        if plan_prepares.c > 0:
-            st.plan.prepare_concurrency = u64(plan_prepares.c)
-        current = campaign
-        if current is not None and current.allow_staging:
-            st.plan.prepare_before_first_window = shown.prepare_first
-            st.plan.prepare_between_windows = plan_prepares.between
-            st.plan.prepare_during_windows = shown.prepare_during
-            if shown.prepare_cap >= 0:
-                st.plan.prepare_max_bandwidth = u64(shown.prepare_cap)
-        if plan_prepares.peak > 0:
-            st.plan.prepare_peak_bandwidth = u64(plan_prepares.peak)
-        for step in fctl.coarse(plan_prepares.steps, BANDWIDTH_STEPS):
-            st.plan.prepare_bandwidth.create(u64(step.0), bandwidth=u64(step.1))
-        for alarm in plan_alarms + plan_prepares.alarms + member_alarms:
-            st.plan.alarm.append(alarm)
+                    write_plan_row(key, name, row)
+        # More rows than entries: some members left the plan. Only then a
+        # set of the members in the layout is needed.
+        if len(plan_rows) > count:
+            planned: set[str] = set()
+            for pw in plan_layout:
+                for entry in pw.3:
+                    planned.add(entry.0)
+            left = [name for name in plan_rows.keys() if name not in planned]
+            for name in left:
+                leave_window(plan_rows[name].window, name)
+                del plan_rows[name]
+        gone = [key for key in window_rows.keys() if key not in wanted]
+        for key in gone:
+            del window_rows[key]
+            if key in window_sent:
+                del window_sent[key]
+
+    def status_list() -> ?ygdata.Node:
+        """Return the device-status list to publish: the list that publish()
+        sent last when no row changed since, and else a new list over a copy
+        of the rows. None when the campaign has no rows."""
+        if len(status_rows) > 0:
+            sent = status_sent
+            if sent is not None:
+                return sent
+            fresh = ygdata.List(STATUS_KEYS, by_key=dict(status_rows.items()))
+            status_sent = fresh
+            return fresh
+        return None
+
+    def window_list(key: str) -> ?ygdata.Node:
+        """Return the device list of the window key to publish: the list
+        that publish() sent last when no row of the window changed since,
+        and else a new list over a copy of the rows. None when the window
+        has no rows."""
+        rows = window_rows.get(key)
+        if rows is not None and len(rows) > 0:
+            sent = window_sent.get(key)
+            if sent is not None:
+                return sent
+            fresh = ygdata.List(PLAN_DEVICE_KEYS, by_key=dict(rows.items()))
+            window_sent[key] = fresh
+            return fresh
+        return None
+
+    def state_gdata() -> ygdata.Node:
+        """Return the state of the campaign as a new tree of gdata. First
+        build every device-status row again when the actor must (rebuild),
+        and else only the rows that changed. The leaves and the plan windows come from a
+        small adata tree, which the actor converts from the gdata that it
+        converted last (small). The device-status rows and the plan rows of
+        each window join the tree as lists (status_list(), window_list()).
+        The actor never changes a node of the tree after this: a new tree
+        takes the nodes that did not change from the tree before."""
+        info = member_info
+        unplanned: dict[str, str] = info.unplanned if info is not None else {}
+        if rebuild:
+            build_rows(unplanned)
+        else:
+            update_rows(unplanned)
+        update_plan()
+        rebuild = False
+        shown_why = plan_why
+        shown_unplanned = unplanned
+
+        oper = base.UpgradeCampaign.new_state(path)
+        set_leaves(oper.state, totals)
+        for pw in plan_layout:
+            win = oper.state.plan.window.create((schedule=pw.0, start=u64(pw.1)))
+            if pw.2 != OPEN_END:
+                win.end = u64(pw.2)
+        g = oper.to_gdata(small)
+        if isinstance(g, ygdata.Container):
+            small = g
+            st = g.children[ID_STATE]
+            more: dict[ygdata.Id, ygdata.Node] = {}
+            rows = status_list()
+            if rows is not None:
+                more[ID_DEVICE_STATUS] = rows
+            plan = st.children.get(ID_PLAN)
+            if plan is not None:
+                windows = plan.children.get(ID_WINDOW)
+                if isinstance(windows, ygdata.List):
+                    entries: dict[str, ygdata.Node] = {}
+                    for k, w in windows.elements.items():
+                        devices = window_list(k)
+                        if devices is not None:
+                            entries[k] = with_children(w, {ID_DEVICE: devices})
+                        else:
+                            entries[k] = w
+                    more[ID_PLAN] = with_children(plan, {ID_WINDOW: ygdata.List(
+                        windows.keys, ns=windows.ns, module=windows.module, by_key=entries)})
+            return with_children(g, {ID_STATE: with_children(st, more)})
+        raise ValueError("the state of {path} is not a container")
+
+    def publish() -> None:
+        """Publish the state of the campaign as gdata (state_gdata()). Only
+        one state is on its way to TTT at a time: a call in that time only
+        marks that the state changed, and published() publishes the state
+        as it is then. With check_publish, first compare the state with the
+        gdata of full_state(), and call check_publish with a difference."""
+        if closed:
+            return
+        if publishing:
+            publish_again = True
+            return
+        tree = state_gdata()
+        check = check_publish
+        if check is not None:
+            full = full_state().to_gdata()
+            if tree != full:
+                d = ygdata.diff(full, tree)
+                check("the state of {path} differs from a full build: "
+                      + (d.prsrc() if d is not None else "(no diff)"))
         publishing = True
-        update_oper(oper, published)
+        update_oper(None, published, tree)
 
     def published() -> None:
         """TTT has the state that publish() sent last. Publish again if the
@@ -1975,11 +2367,15 @@ actor UpgradeCampaignTransform(path: ttt.Path,
 
     def forget(name: str) -> None:
         """Forget what the device name reports. A freed member keeps its
-        result in the controller."""
+        result in the controller. The plan gives no reason to hold a
+        released member, so for it only the marks here build its row
+        again."""
         if name in latest:
             del latest[name]
+            mark(name)
         if name in connected:
             del connected[name]
+            mark(name)
         if name not in results:
             ctl.lost(name)
             ctl.report_prepare(name, None)
@@ -2056,6 +2452,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             return False
         for name, r in fresh.items():
             results[name] = r
+            mark(name)
         request()
         output = _empty_output()
         return True
@@ -2165,6 +2562,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             print("campaign status subscription failed at {path}: {error}", err=True)
             latest = {}
             connected = {}
+            rebuild = True
             ctl.lost_all()
             # The freed members keep their results.
             now = time.time().unix_s()
@@ -2205,6 +2603,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                 # member is acquired again.
                 if value != latest.get(name):
                     latest[name] = value
+                    mark(name)
                     if not freed:
                         report(name, time.time().unix_s())
                         relevant = name in member_names
@@ -2217,10 +2616,12 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                         members_stale = True
                         relevant = True
                 c = state.connected
-                if c is not None:
-                    connected[name] = c
-                elif name in connected:
-                    del connected[name]
+                if c != connected.get(name):
+                    if c is not None:
+                        connected[name] = c
+                    else:
+                        del connected[name]
+                    mark(name)
             else:
                 forget(name)
                 relevant = name in member_names and not freed
@@ -2237,6 +2638,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         if error is not None:
             print("campaign flotilla subscription failed at {path}: {error}", err=True)
             flotilla_up = {}
+            rebuild = True
             take_all_live()
         elif keys is not None:
             f = keys.device_name
@@ -2245,6 +2647,8 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                 c = entry.connected
             if c != flotilla_up.get(f):
                 on_f = [m for m in members if flotilla_of(m) == f]
+                for m in on_f:
+                    mark(m)
                 was = [live(m) for m in on_f]
                 if c is not None:
                     flotilla_up[f] = c
@@ -2277,8 +2681,15 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         if subscriptions is not None:
             subscriptions!.close()
             subscriptions = None
+        dirty = set()
+        status_rows = {}
+        status_sent = None
+        plan_rows = {}
+        window_rows = {}
+        window_sent = {}
+        small = None
         # After a state still on its way to TTT, so TTT has no state left.
-        update_oper(None, None)
+        update_oper(None, None, None)
 
     def decide(gen: int) -> None:
         """Plan and take the plan's first step, lift the veto of the
@@ -2333,6 +2744,9 @@ actor UpgradeCampaignTransform(path: ttt.Path,
 
     def on_conf(conf: y_0.software__software__upgrade_campaign_entry, linked: ygdata.Node,
                 memory: ?CampaignMemory=None) -> None:
+        # An edit can change any device-status row, so the next publish
+        # builds every device-status row again.
+        rebuild = True
         run_since = kept_run_since(memory)
         # The actor's results are the truth from the first on_conf, which
         # takes them from memory. Each later one filters them with the
