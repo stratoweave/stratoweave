@@ -33,6 +33,15 @@
 ### Northbound APIs
 - The login lines and the `HTTP response` lines of `http.log` have the
   `address` and `port` of the client. [#903]
+- RESTCONF requests read and write as the user who logs in, and NACM
+  (RFC 8341) decides what that user may do. The rules are in `/nacm`, from
+  `ietf-netconf-acm`, which StratoWeave adds to the top layer of every
+  application. StratoWeave checks access to top-level nodes only. When the
+  configuration has no `/nacm`, StratoWeave adds `write-default permit` at
+  start. Users then read and write as before, except that only a NACM rule
+  lets a user change `/users`, or read or change `/nacm`. NACM does not
+  check the bootstrap user. When NACM denies a write, the answer is `403`.
+  [#946]
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each

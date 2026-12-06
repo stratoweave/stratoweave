@@ -1,0 +1,280 @@
+"""Tests of NACM: the checks of nacm.Checker, the start default, and the
+RESTCONF requests of the users who log in."""
+
+import std.http
+import std.json
+import net
+import std.xml as xml
+import testing
+
+import yang
+import yang.data as ydata
+import yang.gdata as ygdata
+import yang.restconf
+import yang.schema as yschema
+import yang.xml as yxml
+
+import auth as swauth
+import device as swdev
+import http_server as swhttp
+import nacm
+import nacm_config
+import swyang
+import test_auth
+import ttt
+import user_list
+
+DEMO_NS = "urn:demo"
+DEMO_YANG = r"""module demo {
+  yang-version "1.1";
+  namespace "urn:demo";
+  prefix d;
+  list device {
+    key name;
+    leaf name { type string; }
+    leaf target { type string; }
+  }
+  container settings {
+    leaf mode { type string; }
+  }
+}"""
+
+# alice is in the group ops, bob is in no group
+OPS = "<groups><group><name>ops</name><user-name>alice</user-name></group></groups>"
+
+
+def _d(name: str) -> ygdata.Id:
+    return ygdata.Id(DEMO_NS, name)
+
+
+def _schema() -> yschema.DRoot:
+    return yang.compile([swyang.stratoweave, swyang.users, swyang.ietf_netconf_acm, swyang.ietf_yang_types, DEMO_YANG])
+
+
+def _nacm_xml(body: str) -> str:
+    return '<nacm xmlns="' + nacm.NS + '">' + body + '</nacm>'
+
+
+def _users_xml(users: str) -> str:
+    return '<users xmlns="' + swauth.NS + '">' + users + '</users>'
+
+
+def _rule_list(name: str, group: str, rules: str) -> str:
+    return "<rule-list><name>" + name + "</name><group>" + group + "</group>" + rules + "</rule-list>"
+
+
+def _rule(name: str, body: str) -> str:
+    return "<rule><name>" + name + "</name>" + body + "</rule>"
+
+
+def _root(schema: yschema.DRoot, body: str) -> ygdata.Node:
+    """Return the data of the XML body as a tree from the root."""
+    return yxml.from_xml(schema, xml.decode("<data>" + body + "</data>"), loose=True)
+
+
+def _nacm(schema: yschema.DRoot, body: str) -> ?ygdata.Node:
+    """Return the /nacm container with the XML body, or None for no body."""
+    if body == "":
+        return None
+    return _root(schema, _nacm_xml(body)).get_opt_cnt(nacm.NACM)
+
+
+def _edit(schema: yschema.DRoot, path: list[str], op: str, body: str) -> ygdata.Node:
+    """Return the edit of a RESTCONF write of the JSON body at path."""
+    if body != "":
+        return yang.restconf.from_json_path(schema, std.json.decode(body), path, op, loose=True)
+    return yang.restconf.from_json_path(schema, None, path, op, loose=True)
+
+
+def _test_denied():
+    """A write needs both create and update. A write that deletes, removes
+    or replaces data also needs delete. The first rule that matches
+    decides, then the default-deny statements, then the defaults
+    (RFC 8341 3.4.5)."""
+    schema = _schema()
+    checker = nacm.Checker(schema)
+    permit = "<write-default>permit</write-default>"
+    ops = OPS + _rule_list("ops", "ops", _rule("devices", "<module-name>demo</module-name><path>/d:device</path><access-operations>create update</access-operations><action>permit</action>"))
+    delete_only = OPS + _rule_list("ops", "ops", _rule("devices", "<path>/d:device</path><access-operations>delete</access-operations><action>permit</action>"))
+    keep = permit + OPS + _rule_list("ops", "ops", _rule("keep", "<module-name>demo</module-name><access-operations>delete</access-operations><action>deny</action>"))
+    block = _rule_list("block", "ops", _rule("no-devices", "<path>/d:device</path><action>deny</action>"))
+    allow = _rule_list("allow", "ops", _rule("all", "<action>permit</action>"))
+    star = OPS + _rule_list("all", "*", _rule("all", "<action>permit</action>"))
+    narrow_deny = permit + OPS + _rule_list("ops", "ops", _rule("one", "<path>/d:device[d:name='a']</path><action>deny</action>"))
+    narrow_permit = OPS + _rule_list("ops", "ops", _rule("mode", "<path>/d:settings/d:mode</path><action>permit</action>"))
+    prefixes = OPS + _rule_list("ops", "ops", _rule("by-module", "<path>/demo:settings</path><action>permit</action>") + _rule("unknown", "<path>/x:device</path><action>permit</action>"))
+    rpc = permit + OPS + _rule_list("ops", "ops", _rule("no-rpcs", "<rpc-name>*</rpc-name><action>deny</action>"))
+
+    merge_device = _edit(schema, [], ydata.OP_MERGE, r'{"demo:device":[{"name":"a","target":"1"}]}')
+    delete_device = _edit(schema, ["demo:device", "a"], ydata.OP_REMOVE, "")
+    merge_settings = _edit(schema, [], ydata.OP_MERGE, r'{"demo:settings":{"mode":"x"}}')
+    put_settings = _edit(schema, ["demo:settings"], ydata.OP_REPLACE, r'{"demo:settings":{"mode":"x"}}')
+    merge_users = _edit(schema, [], ydata.OP_MERGE, r'{"stratoweave-users:users":{"user":[{"name":"carol"}]}}')
+    merge_nacm = _edit(schema, [], ydata.OP_MERGE, r'{"ietf-netconf-acm:nacm":{"write-default":"permit"}}')
+
+    cases: list[(name: str, config: str, user: str, edit: ygdata.Node, denied: ?str)] = [
+        (name="no configuration", config="", user="alice", edit=merge_device, denied="demo:device"),
+        (name="write-default permit", config=permit, user="alice", edit=merge_device, denied=None),
+        (name="write-default permit, delete", config=permit, user="alice", edit=delete_device, denied=None),
+        (name="users are default-deny-write", config=permit, user="alice", edit=merge_users, denied="stratoweave-users:users"),
+        (name="nacm is default-deny-all", config=permit, user="alice", edit=merge_nacm, denied="ietf-netconf-acm:nacm"),
+        (name="rule permits create and update", config=ops, user="alice", edit=merge_device, denied=None),
+        (name="rule has no delete", config=ops, user="alice", edit=delete_device, denied="demo:device"),
+        (name="user in no group", config=ops, user="bob", edit=merge_device, denied="demo:device"),
+        (name="path names another node", config=ops, user="alice", edit=merge_settings, denied="demo:settings"),
+        (name="deleting an entry needs only delete", config=delete_only, user="alice", edit=delete_device, denied=None),
+        (name="a merge does not need delete", config=keep, user="alice", edit=merge_settings, denied=None),
+        (name="a replace needs delete", config=keep, user="alice", edit=put_settings, denied="demo:settings"),
+        (name="first rule list decides, deny", config=OPS + block + allow, user="alice", edit=merge_device, denied="demo:device"),
+        (name="first rule list decides, permit", config=OPS + allow + block, user="alice", edit=merge_device, denied=None),
+        (name="rule before default-deny-write", config=OPS + block + allow, user="alice", edit=merge_users, denied=None),
+        (name="group * applies to a member", config=star, user="alice", edit=merge_device, denied=None),
+        (name="group * needs a group", config=star, user="bob", edit=merge_device, denied="demo:device"),
+        (name="narrow path denies the node", config=narrow_deny, user="alice", edit=merge_device, denied="demo:device"),
+        (name="narrow path does not permit", config=narrow_permit, user="alice", edit=merge_settings, denied="demo:settings"),
+        (name="module name as prefix", config=prefixes, user="alice", edit=merge_settings, denied=None),
+        (name="unknown prefix", config=prefixes, user="alice", edit=merge_device, denied="demo:device"),
+        (name="rpc rule is not for data", config=rpc, user="alice", edit=merge_device, denied=None),
+        (name="NACM off", config="<enable-nacm>false</enable-nacm>", user="alice", edit=merge_nacm, denied=None),
+    ]
+    for c in cases:
+        testing.assertEqual(checker.denied(_nacm(schema, c.config), c.user, c.edit), c.denied, c.name)
+
+
+def _test_readable():
+    """A read leaves out the top-level nodes that NACM does not let the user
+    read. /nacm is default-deny-all."""
+    schema = _schema()
+    checker = nacm.Checker(schema)
+    data = _root(schema, '<device xmlns="urn:demo"><name>a</name></device><settings xmlns="urn:demo"><mode>x</mode></settings>'
+                 + _users_xml("<user><name>alice</name></user>")
+                 + _nacm_xml("<write-default>permit</write-default>"))
+    everything = ["device", "nacm", "settings", "users"]
+    cases: list[(name: str, config: str, nodes: list[str])] = [
+        (name="defaults", config="", nodes=["device", "settings", "users"]),
+        (name="no reads of demo", config=OPS + _rule_list("ops", "ops", _rule("no-demo", "<module-name>demo</module-name><access-operations>read</access-operations><action>deny</action>")), nodes=["users"]),
+        (name="rule lets alice read nacm", config=OPS + _rule_list("ops", "ops", _rule("nacm", "<path>/nacm:nacm</path><access-operations>read</access-operations><action>permit</action>")), nodes=everything),
+        (name="read-default deny", config="<read-default>deny</read-default>", nodes=[]),
+        (name="NACM off", config="<enable-nacm>false</enable-nacm>", nodes=everything),
+    ]
+    for c in cases:
+        res = checker.readable(_nacm(schema, c.config), "alice", data)
+        testing.assertEqual(sorted([n.name for n in res.children.keys()]), c.nodes, c.name)
+
+
+def _test_checks():
+    """NACM checks every user but the recovery user."""
+    schema = _schema()
+    testing.assertEqual(nacm.Checker(schema, "admin").checks("admin"), False)
+    testing.assertEqual(nacm.Checker(schema, "admin").checks("alice"), True)
+    testing.assertEqual(nacm.Checker(schema).checks("admin"), True)
+
+
+def _test_start_default():
+    """A start without configuration under /nacm, in the layer or in the
+    startup files, adds write-default permit."""
+    schema = _schema()
+    empty = _root(schema, "")
+    cases: list[(name: str, current: ?ygdata.Node, startup: ygdata.Node, adds: bool)] = [
+        (name="nothing", current=None, startup=empty, adds=True),
+        (name="users only", current=_root(schema, _users_xml("<user><name>alice</name></user>")), startup=empty, adds=True),
+        (name="in the layer", current=_root(schema, _nacm_xml("<write-default>deny</write-default>")), startup=empty, adds=False),
+        (name="in a startup file", current=None, startup=_root(schema, _nacm_xml(OPS)), adds=False),
+    ]
+    for c in cases:
+        testing.assertEqual(nacm.start_default(c.current, c.startup) is not None, c.adds, c.name)
+    default = nacm.start_default(None, empty)
+    if default is not None:
+        merge_device = _edit(schema, [], ydata.OP_MERGE, r'{"demo:device":[{"name":"a"}]}')
+        testing.assertEqual(nacm.Checker(schema).denied(default.get_opt_cnt(nacm.NACM), "alice", merge_device), None)
+
+
+def _layer() -> ttt.Layer:
+    return ttt.Layer("top", ttt.Container({
+        swauth.USERS: ttt.Transform(user_list.UserList),
+        nacm.NACM: ttt.Transform(nacm_config.NacmConfig),
+        _d("device"): ttt.List(ttt.Transform(ttt.NoOutput), [_d("name")], ns=DEMO_NS, module="demo"),
+        _d("settings"): ttt.Transform(ttt.NoOutput),
+    }), None)
+
+
+proc def _test_restconf_nacm(t: testing.EnvT):
+    """RESTCONF reads and writes as the user who logs in, under NACM. A
+    write that NACM denies answers 403. A top-level node that the user may
+    not read is not in the answer. NACM does not check the recovery user."""
+    schema = _schema()
+    listen_cap = net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap)))
+    _RestconfNacmActor(t=t, schema=schema, layer=_layer(), listen_cap=listen_cap)
+
+
+actor _RestconfNacmActor(t: testing.EnvT, schema: yschema.DRoot, layer: ttt.Layer, listen_cap: net.TCPListenCap):
+    checker = swauth.LocalAuth(layer, t.log_handler)
+    alice = test_auth.ALICE_BASIC
+    bob = swauth.basic_authorization("bob", "xyz")
+    admin = swauth.basic_authorization("admin", "abc")
+    device = r'{"demo:device":[{"name":"a"}]}'
+    # answer is the expected body, or None to not check it. The body holds
+    # holds and lacks lacks, where not empty.
+    cases: list[(name: str, method: str, path: str, auth: str, body: str, status: int, answer: ?str, holds: str, lacks: str)] = [
+        (name="alice adds a device", method="POST", path="/restconf/data", auth=alice, body=device, status=201, answer=None, holds="", lacks=""),
+        (name="bob is in no group", method="POST", path="/restconf/data", auth=bob, body=device, status=403, answer="Access denied to demo:device", holds="", lacks=""),
+        (name="alice may not delete", method="DELETE", path="/restconf/data/demo:device=a", auth=alice, body="", status=403, answer="Access denied to demo:device", holds="", lacks=""),
+        (name="alice may not change the users", method="PATCH", path="/restconf/data/stratoweave-users:users", auth=alice, body=r'{"stratoweave-users:users":{"user":[{"name":"carol"}]}}', status=403, answer="Access denied to stratoweave-users:users", holds="", lacks=""),
+        (name="alice does not see nacm", method="GET", path="/restconf/data/ietf-netconf-acm:nacm", auth=alice, body="", status=404, answer=None, holds="", lacks=""),
+        (name="alice reads the datastore", method="GET", path="/restconf/data?content=config", auth=alice, body="", status=200, answer=None, holds='"demo:device"', lacks="ietf-netconf-acm:nacm"),
+        (name="admin sees nacm", method="GET", path="/restconf/data/ietf-netconf-acm:nacm", auth=admin, body="", status=200, answer=None, holds="write-default", lacks=""),
+        (name="admin deletes the device", method="DELETE", path="/restconf/data/demo:device=a", auth=admin, body="", status=204, answer=None, holds="", lacks=""),
+    ]
+    var current = 0
+    var failed = False
+
+    def fail(e: Exception):
+        if not failed:
+            failed = True
+            t.failure(e)
+
+    server = swhttp.HttpServer(listen_cap, t.log_handler, schema, schema, layer,
+                               swdev.DeviceRegistry(log_handler=t.log_handler), checker.check,
+                               lambda i: schema, lambda i: schema, address="127.0.0.1", port=0,
+                               recovery_user="admin")
+
+    def send():
+        c = cases[current]
+        def answered(status: int, headers: dict[str, str], body: bytes):
+            text = body.decode()
+            answer = c.answer
+            if status != c.status:
+                fail(ValueError("{c.name}: status {status} {text}, expected {c.status}"))
+            elif answer is not None and text != answer:
+                fail(ValueError("{c.name}: body '{text}', expected '{answer}'"))
+            elif c.holds != "" and c.holds not in text:
+                fail(ValueError("{c.name}: body '{text}' does not hold {c.holds}"))
+            elif c.lacks != "" and c.lacks in text:
+                fail(ValueError("{c.name}: body '{text}' holds {c.lacks}"))
+            else:
+                current += 1
+                if current < len(cases):
+                    send()
+                else:
+                    t.success()
+        headers = {"authorization": c.auth}
+        if c.body != "":
+            headers["content-type"] = "application/yang-data+json"
+        server.serve(std.http.Request(c.method, c.path, b"1.1", headers, c.body.encode(), "127.0.0.1", 40000), answered)
+
+    def configured(r: value):
+        if isinstance(r, Exception):
+            fail(r)
+        else:
+            send()
+
+    def timed_out():
+        fail(ValueError("timed out at case {current} of {len(cases)}"))
+
+    def __startup__():
+        users = _users_xml("<user><name>alice</name><password>" + test_auth.Y_ABC + "</password></user>"
+                           + "<user><name>bob</name><password>" + test_auth.Y_XYZ + "</password></user>"
+                           + "<user><name>admin</name><password>" + test_auth.Y_ABC + "</password></user>")
+        rules = OPS + _rule_list("ops", "ops", _rule("devices", "<module-name>demo</module-name><path>/d:device</path><access-operations>create update</access-operations><action>permit</action>"))
+        layer.edit_config(_root(schema, users + _nacm_xml("<write-default>deny</write-default>" + rules)), configured)
+        after 10.0: timed_out()
