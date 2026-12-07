@@ -167,32 +167,23 @@ actor EtcdClient(cap: net.TCPConnectCap, host: str, port: int):
                 close_connection(client)
 
 
-actor EtcdGet(
-    client: EtcdClient,
-    prefix: bytes,
-    key: bytes,
-    done: action(?bytes, ?Exception) -> None
-):
-    def __startup__():
-        def received(data: ?value, error: ?Exception) -> None:
-            if error is not None:
-                done(None, error)
-                return
-            try:
-                result = obj(data, "range response")
-                rows = lst(result.get("kvs"), "range rows")
-                if len(rows) == 0:
-                    done(None, None)
-                    return
-                row = obj(rows[0], "range row")
-                done(as_bytes(row.get("value"), "range value"), None)
-            except Exception as e:
-                done(None, e)
+actor EtcdGet(done: action(?bytes, ?Exception) -> None):
+    """Give done the value in the answer to a range request for one key."""
 
-        client.post("/v3/kv/range", {
-            "key": b64(prefix + key),
-            "limit": "1"
-        }, received)
+    def received(data: ?value, error: ?Exception) -> None:
+        if error is not None:
+            done(None, error)
+            return
+        try:
+            result = obj(data, "range response")
+            rows = lst(result.get("kvs"), "range rows")
+            if len(rows) == 0:
+                done(None, None)
+                return
+            row = obj(rows[0], "range row")
+            done(as_bytes(row.get("value"), "range value"), None)
+        except Exception as e:
+            done(None, e)
 
 
 
@@ -349,37 +340,22 @@ actor EtcdScan(
         done(None)
 
 
-actor EtcdWrite(
-    client: EtcdClient,
-    prefix: bytes,
-    writes: list[(key: bytes, value: ?bytes)],
-    done: action(?Exception) -> None
-):
-    def __startup__():
-        success = [{"request_put": {"key": b64(prefix + row.key), "value": b64(row.value!)}}
-                   if row.value is not None else
-                   {"request_delete_range": {"key": b64(prefix + row.key)}}
-                   for row in writes]
+actor EtcdWrite(done: action(?Exception) -> None):
+    """Give done the outcome in the answer to a txn request."""
 
-        def received(data: ?value, error: ?Exception) -> None:
-            if error is not None:
-                done(error)
-                return
-            try:
-                result = obj(data, "transaction response")
-                succeeded = result.get("succeeded")
-                if isinstance(succeeded, bool) and succeeded:
-                    done(None)
-                else:
-                    done(ValueError("Etcd transaction was not applied"))
-            except Exception as e:
-                done(e)
-
-        client.post("/v3/kv/txn", {
-            "compare": [],
-            "success": success,
-            "failure": []
-        }, received)
+    def received(data: ?value, error: ?Exception) -> None:
+        if error is not None:
+            done(error)
+            return
+        try:
+            result = obj(data, "transaction response")
+            succeeded = result.get("succeeded")
+            if isinstance(succeeded, bool) and succeeded:
+                done(None)
+            else:
+                done(ValueError("Etcd transaction was not applied"))
+        except Exception as e:
+            done(e)
 
 
 
@@ -402,7 +378,11 @@ class EtcdReader(swdb.Reader):
 
 
 class EtcdStore(swdb.Store):
-    """Store backed by an etcd v3 JSON endpoint."""
+    """Store backed by an etcd v3 JSON endpoint.
+
+    get, write and close send their request to EtcdClient from the caller,
+    so a get or write called before close reaches EtcdClient before it.
+    """
 
     client: EtcdClient
     prefix: bytes
@@ -412,7 +392,10 @@ class EtcdStore(swdb.Store):
         self.prefix = prefix + b"/" if len(prefix) > 0 and not prefix.endswith(b"/") else prefix
 
     def get(self, key: bytes, done: action(?bytes, ?Exception) -> None) -> None:
-        EtcdGet(self.client, self.prefix, key, done)
+        self.client.post("/v3/kv/range", {
+            "key": b64(self.prefix + key),
+            "limit": "1"
+        }, EtcdGet(done).received)
 
     def read(self) -> swdb.Reader:
         return EtcdReader(self.client, self.prefix)
@@ -422,7 +405,15 @@ class EtcdStore(swdb.Store):
         writes: list[(key: bytes, value: ?bytes)],
         done: action(?Exception) -> None
     ) -> None:
-        EtcdWrite(self.client, self.prefix, writes, done)
+        success = [{"request_put": {"key": b64(self.prefix + row.key), "value": b64(row.value!)}}
+                   if row.value is not None else
+                   {"request_delete_range": {"key": b64(self.prefix + row.key)}}
+                   for row in writes]
+        self.client.post("/v3/kv/txn", {
+            "compare": [],
+            "success": success,
+            "failure": []
+        }, EtcdWrite(done).received)
 
     def close(self, done: action(?Exception) -> None) -> None:
         self.client.close(done)

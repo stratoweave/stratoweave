@@ -97,10 +97,10 @@ actor http_error_bodies_complete_callbacks(t: testing.EnvT):
 
 
 actor store_close_finishes_writes(t: testing.EnvT):
-    """A write in flight when close is called gets its answer. A write
-    after close fails, and close closes the connection."""
+    """A write and a get that an actor calls before close, in the same
+    handler, reach etcd and get their answers. A write after close fails,
+    and close closes the connection."""
     tcp_cap = net.TCPCap(net.NetCap(t.env.cap))
-    var store: ?swetcd.EtcdStore = None
     var listener: ?net.TCPListener = None
     var connection: ?net.TCPListenConnection = None
     var finished = False
@@ -123,16 +123,18 @@ actor store_close_finishes_writes(t: testing.EnvT):
             t.success()
 
     def check():
-        if len(events) == 3:
+        if len(events) == 4:
             try:
-                # The answers reach this actor through EtcdWrite, and close
-                # calls done directly, so the order of events is not fixed.
+                # The answers reach this actor through EtcdWrite and EtcdGet,
+                # and close calls done directly, so the order of events is
+                # not fixed.
                 testing.assertEqual(sorted(events), [
                     "close: ok",
+                    "get before close: 1",
                     "write after close: Etcd store is closed",
                     "write before close: ok",
                 ])
-                testing.assertEqual(requests, 1)
+                testing.assertEqual(requests, 2)
                 if connection_closed:
                     finish()
             except Exception as err:
@@ -151,6 +153,12 @@ actor store_close_finishes_writes(t: testing.EnvT):
     def wrote_before(error: ?Exception):
         log("write before close", error)
 
+    def got_before(value: ?bytes, error: ?Exception):
+        if value is not None:
+            record("get before close: {value.decode()}")
+        else:
+            log("get before close", error)
+
     def wrote_after(error: ?Exception):
         log("write after close", error)
 
@@ -167,11 +175,7 @@ actor store_close_finishes_writes(t: testing.EnvT):
     def server_receive(conn: net.TCPListenConnection, data: bytes):
         for msg in parser.feed(data):
             requests += 1
-            s = store
-            if s is not None:
-                s.close(closed)
-                s.write([(key=b"b", value=b"2")], wrote_after)
-            body = b"{\"succeeded\":true}"
+            body = b"{\"succeeded\":true,\"kvs\":[{\"value\":\"MQ==\"}]}"
             conn.write(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() +
                        b"\r\n\r\n" + body)
         if parser.error is not None:
@@ -185,9 +189,11 @@ actor store_close_finishes_writes(t: testing.EnvT):
         if error is not None:
             finish(ValueError(error))
             return
-        s = swetcd.EtcdStore(net.TCPConnectCap(tcp_cap), "127.0.0.1", server.endpoint().port, b"test")
-        store = s
-        s.write([(key=b"a", value=b"1")], wrote_before)
+        store = swetcd.EtcdStore(net.TCPConnectCap(tcp_cap), "127.0.0.1", server.endpoint().port, b"test")
+        store.write([(key=b"a", value=b"1")], wrote_before)
+        store.get(b"a", got_before)
+        store.close(closed)
+        store.write([(key=b"b", value=b"2")], wrote_after)
 
     def __startup__():
         listener = net.TCPListener(net.TCPListenCap(tcp_cap), "127.0.0.1", 0, listening, accepted)
