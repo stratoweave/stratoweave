@@ -229,6 +229,10 @@
   state about once a second, faster than one state of 80,000 members could
   be converted. A campaign now publishes its next state only after the last
   one has arrived. [#951]
+- The new-campaign page says why Create plan does nothing when a model has
+  no image picked, or no device is left, next to the button, and takes the
+  focus to the image to pick, or to Add an image for a model no image
+  lists. Before, the click seemed to do nothing.
 - A campaign's page says when fleetmgr stops answering its reads: after
   three in a row, it shows the time of the last answer, and that the page
   shows what fleetmgr last said. Before, it went on looking live.
