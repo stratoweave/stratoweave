@@ -1,4 +1,5 @@
 import type { RestconfRequestOptions } from '#lib/core/restconf/types.ts';
+import { withLogin } from '#lib/core/login.ts';
 
 // Same origin: the fleetmgr top serves the UI next to its RESTCONF API, and
 // `vite dev` proxies this prefix to a running top.
@@ -93,7 +94,7 @@ async function restconfRequest<T>(
   if (writing) {
     dropReadCache();
   }
-  const response = await fetchFn(url, {
+  const response = await withLogin(fetchFn)(url, {
     ...init,
     headers
   });

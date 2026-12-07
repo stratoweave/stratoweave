@@ -6,6 +6,7 @@
   import { onMount, type Snippet } from 'svelte';
 
   import CommandPalette from '#lib/core/command-palette/CommandPalette.svelte';
+  import { loggedInUser } from '#lib/core/login.ts';
   import { pageLabel } from '#lib/core/page-label.svelte.ts';
   import { reload } from '#lib/core/reload.ts';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
@@ -15,6 +16,11 @@
   let { children }: { children?: Snippet } = $props();
 
   let paletteOpen = $state(false);
+  let user = $state('');
+
+  onMount(() => {
+    void loggedInUser().then((name) => (user = name));
+  });
   let nav: HTMLElement | null = $state(null);
   let moreBefore = $state(false);
   let moreAfter = $state(false);
@@ -261,9 +267,18 @@
         <button class="btn btn-ghost btn-sm cmdk-trigger" type="button" onclick={() => (paletteOpen = true)} aria-label="Search">
           Search <kbd>⌘K</kbd>
         </button>
-        <button class="btn btn-ghost btn-sm" type="button" onclick={refresh}>
-          <NavIcon name="refresh" size={16} /> Refresh
+        <button class="btn btn-ghost btn-sm" type="button" onclick={refresh} aria-label="Refresh">
+          <NavIcon name="refresh" size={16} /><span class="action-label">Refresh</span>
         </button>
+        {#if user}
+          <span class="header-user">{user}</span>
+        {/if}
+        <!-- The top ends the session and answers with its login page. -->
+        <form class="logout" method="post" action="/logout">
+          <button class="btn btn-ghost btn-sm" type="submit" aria-label="Log out">
+            <NavIcon name="logout" size={16} /><span class="action-label">Log out</span>
+          </button>
+        </form>
       </div>
     </header>
 
@@ -385,6 +400,29 @@
   /* No keyboard to press it on. */
   @media (hover: none) {
     .cmdk-trigger kbd {
+      display: none;
+    }
+  }
+
+  .header-user {
+    max-width: 16ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-left: var(--sw-space-2);
+    border-left: 1px solid var(--sw-border-subtle);
+    font-size: var(--sw-text-xs);
+    color: var(--sw-text-muted);
+  }
+
+  .logout {
+    display: contents;
+  }
+
+  /* The breadcrumb needs the room more: the buttons keep their icons. */
+  @media (max-width: 720px) {
+    .header-user,
+    .action-label {
       display: none;
     }
   }

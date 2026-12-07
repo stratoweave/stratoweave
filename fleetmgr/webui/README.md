@@ -27,6 +27,15 @@ instead of after devices finish applying — a real install takes minutes.
 Type check: `npm run check`. After UI changes: `acton build webui` (needs
 Node 22.17 or newer), then `just build` and commit `build/`.
 
+The top serves the UI only after a login, and keeps the login in a session
+cookie that the browser sends with every request (`src/lib/core/login.ts`). A
+`401` sends the tab to the login page, which comes back after the login. The
+header shows the user from `/session`, and Log out posts to `/logout`. The
+login page is `build/login.html`, which `vite.login.config.ts` builds from
+`src/login.html` and `src/login.css`. The top serves it without a login, so
+it can load no other file: the build puts the CSS in the page, and the fonts
+and the logo in the CSS.
+
 ## How it reads and writes
 
 - Creates and updates PATCH `/restconf/data` with module-qualified

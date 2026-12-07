@@ -1,0 +1,151 @@
+"""Logins to the web UI with a form and a session cookie.
+
+A web UI that has a login page, its file PAGE_PATH, logs in on it. The page
+posts the user name and the password to /login. When the server accepts the
+password, it starts a session: the user and the times, which the server
+keeps in memory under a random id. The cookie holds the id. A restart ends
+every session, and a cookie works only on the server that made it.
+
+The browser sends the cookie with every request of the web UI, its files
+included. API clients keep using HTTP Basic.
+"""
+
+import std.base64
+import std.http
+import std.uri
+
+import auth as swauth
+import static_assets as swstatic
+
+COOKIE = "stratoweave-session"
+LOGIN_PATH = "/login"
+# The file of a web UI that is the login page, see page
+PAGE_PATH = "/login.html"
+# Where the login page has the line that the login was refused
+REFUSED_MARK = "<!-- login-refused -->"
+LOGOUT_PATH = "/logout"
+SESSION_PATH = "/session"
+
+class Session(object):
+    """A logged-in user of the web UI.
+
+    login and expires are seconds of the server's monotonic clock. secure
+    says that the browser logged in over HTTPS, so the cookie gets the Secure
+    attribute.
+    """
+    user: str
+    login: int
+    expires: int
+    secure: bool
+
+    def __init__(self, user: str, login: int, expires: int, secure: bool):
+        self.user = user
+        self.login = login
+        self.expires = expires
+        self.secure = secure
+
+
+mut def new_id(rand: EnvRandom) -> str:
+    """Return a new random session id, the value of the session cookie."""
+    return std.base64.encode(rand.rand_bytes(15)).decode()
+
+
+def new_session(user: str, now: int, idle_timeout: int, max_lifetime: int, secure: bool) -> Session:
+    """Return a new session of user that expires after idle_timeout, or at
+    max_lifetime if that comes first."""
+    return Session(user, now, now + min([idle_timeout, max_lifetime]), secure)
+
+
+def renewed(s: Session, now: int, idle_timeout: int, max_lifetime: int) -> Session:
+    """Return s expiring idle_timeout after now, at the latest max_lifetime
+    after the login."""
+    return Session(s.user, s.login, min([now + idle_timeout, s.login + max_lifetime]), s.secure)
+
+
+def cookie(headers: dict[str, str]) -> ?str:
+    """Return the value of the session cookie in the Cookie header of
+    headers, or None."""
+    header = headers.get("cookie")
+    if header is not None:
+        for pair in header.split(";"):
+            parts = pair.strip().split("=", 1)
+            if len(parts) == 2 and parts[0] == COOKIE:
+                return parts[1]
+    return None
+
+
+def set_cookie(sid: str, s: Session) -> str:
+    """Return the Set-Cookie header that keeps sid, the id of s.
+
+    The cookie has no Max-Age, so the browser keeps it until it closes, also
+    after the session ends. Its requests then still get no Basic challenge,
+    see refusal.
+    """
+    secure = "; Secure" if s.secure else ""
+    return COOKIE + "=" + sid + "; Path=/; HttpOnly; SameSite=Lax" + secure
+
+
+def next_path(target: str) -> str:
+    """Return target when it is a path on this server, else "/".
+
+    The answer to a login goes to it, so a link to the login page from
+    another site cannot send the browser there.
+    """
+    if not target.startswith("/") or target.startswith("//") or target.startswith("/\\"):
+        return "/"
+    for c in target:
+        if ord(c) < 0x20 or ord(c) == 0x7f:
+            return "/"
+    return target
+
+
+def login_location(raw_path: str) -> str:
+    """Return the Location of the login page that goes on to raw_path."""
+    return LOGIN_PATH + "?next=" + std.uri.quote(raw_path, safe="/")
+
+
+def form_fields(body: bytes) -> dict[str, str]:
+    """Return the fields of an application/x-www-form-urlencoded body. A
+    field that comes more than once keeps its last value. Raises ValueError
+    on an invalid escape."""
+    fields = {}
+    for pair in body.decode().split("&"):
+        if pair != "":
+            kv = pair.split("=", 1)
+            value = kv[1] if len(kv) == 2 else ""
+            fields[std.uri.unquote(kv[0].replace("+", " "))] = std.uri.unquote(value.replace("+", " "))
+    return fields
+
+
+def refusal(request: std.http.Request) -> (status: int, headers: dict[str, str]):
+    """Return the answer to request when it has no valid login, from a
+    server with a login page.
+
+    A browser shows its own login dialog for a 401 with a Basic challenge,
+    so a request with the session cookie, also one of an ended session, gets
+    none. A navigation of a browser, which accepts text/html, goes to the
+    login page.
+    """
+    method = request.method.upper()
+    if method in {"GET", "HEAD"} and swstatic.accepts_html(request.headers.get_def("accept", "")):
+        return (status=303, headers={"Location": login_location(request.path), "Cache-Control": "no-store"})
+    if cookie(request.headers) is not None:
+        return (status=401, headers={})
+    return (status=401, headers={"WWW-Authenticate": swauth.CHALLENGE})
+
+
+_REFUSED_LINE = b"""<p class="login-error" role="alert">Wrong user name or password.</p>"""
+
+
+def page(html: bytes, refused: bool) -> bytes:
+    """Return html, the login page of a web UI, with the line that the login
+    was refused, a p of class login-error, in place of REFUSED_MARK when
+    refused is True.
+
+    The server serves the page without a login, so it can refer to other
+    files only with data: URIs. Its form posts the fields user and password
+    to the page's own URL.
+    """
+    if refused:
+        return html.replace(REFUSED_MARK.encode(), _REFUSED_LINE)
+    return html

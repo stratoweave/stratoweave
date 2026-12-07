@@ -120,9 +120,9 @@ When no user can log in, restart StratoWeave with a startup file that has a
 new hash for a user.
 
 ## HTTP
-Every HTTP request needs the name and password of a user, sent with HTTP
-Basic: RESTCONF, the TMF API, the inspection API, image files and the web UI.
-With curl, give them with `-u`:
+Every HTTP request needs a login: RESTCONF, the TMF API, the inspection API,
+image files and the web UI, its files included. API clients send the name and
+password of a user with HTTP Basic. With curl, give them with `-u`:
 
 ```sh
 curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device"
@@ -130,6 +130,16 @@ curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device"
 
 Without valid credentials the answer is `401`. A browser then shows its own
 login dialog, and sends the credentials with every request until it closes.
+
+An app's web UI can have a login page instead: `/login.html` as part of its
+`static_assets`. When it exists, the browser is redirected to `/login` which
+presents a form. If the provided credentials are valid, the server responds with
+a session cookie. A session ends after an hour without a request, and twelve
+hours after the login irrespective of activity; the settings
+`http.session.idle_timeout_seconds` and `http.session.max_lifetime_seconds`
+change these. A session also ends at its next request when its user is no longer
+in `/users`. The server keeps the sessions in memory, so a restart ends every
+session.
 
 A browser also sends the credentials with requests that pages of other sites
 make. So the server answers `403` to a request other than GET, HEAD and
@@ -149,11 +159,13 @@ Each server logs its logins in its own file, `netconf.log` or `http.log`:
 | `Login accepted` | `info` | A password or a key logs in |
 | `Login refused` | `warning` | A password is refused |
 | `Login refused` | `debug` | A key is refused; clients try their keys before a password |
+| `Logout` | `info` | A session of the web UI logs out (`http.log`) |
 
 Each line has the `user`, the `method`, `password` or `publickey`, and the
 `address` and `port` of the client. The
 default level is `warning`, so accepted logins are written only when the
 level of the server's part is `info` or more detailed; see
 [Logging](run.md#logging). At `info`, `http.log` has a `Login accepted` line
-for each request that logs in. A request without credentials gets no login
-line; its `401`, like a `403`, shows in the `HTTP response` line.
+for each login on the login page and for each request with HTTP Basic. A
+request without credentials gets no login line; its `401`, like a `403`, shows
+in the `HTTP response` line.

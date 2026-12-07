@@ -134,6 +134,12 @@ Options:
   --http.port INT
       HTTP listen port
       env: STRATOWEAVE_HTTP__PORT; default: 80
+  --http.session.idle-timeout-seconds INT
+      Seconds without a request after which a web UI login ends
+      env: STRATOWEAVE_HTTP__SESSION__IDLE_TIMEOUT_SECONDS; default: 3600
+  --http.session.max-lifetime-seconds INT
+      Seconds after which a web UI login ends, used or not
+      env: STRATOWEAVE_HTTP__SESSION__MAX_LIFETIME_SECONDS; default: 43200
   --netconf.port INT
       NETCONF SSH listen port
       env: STRATOWEAVE_NETCONF__PORT; default: 830
@@ -166,6 +172,10 @@ The most important settings are:
   URL. Without it the orchestrator runs stateless and all configuration is
   lost on shutdown.
 - `--http.port` changes the HTTP listener, which defaults to `80`.
+- `--http.session.idle-timeout-seconds` and
+  `--http.session.max-lifetime-seconds` end a login on the login page of a
+  web UI after an hour without a request and after twelve hours, by
+  default; see [Users and logins](users.md#http).
 - `--netconf.port` changes the NETCONF over SSH listener, which defaults to
   `830`.
 - `--netconf.ssh.host-key` points to a persistent SSH host key. If you omit

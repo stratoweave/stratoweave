@@ -3,12 +3,14 @@ import http_router
 import std.json
 import logging
 import net
+import time
 
 import auth as swauth
 import device as swdev
 import device_log_api as swdevlog
 import image_dir as swimg
 import image_file_api as swimgapi
+import login as swlogin
 import restconf as swrestconf
 import static_assets as swstatic
 import tmf_api as swtmf_api
@@ -37,8 +39,12 @@ actor HttpServer(
     cfs: ttt.Layer,
     dev_registry: swdev.DeviceRegistry,
     auth_check: action(str, ?str, ?bytes, str, int, action(bool) -> None) -> None,
+    user_check: action(str, action(bool) -> None) -> None,
     schema_for_layer: (int) -> yschema.DRoot,
     oper_schema_for_layer: (int) -> yschema.DRoot,
+    rand: EnvRandom,
+    session_idle_timeout: int = 3600,
+    session_max_lifetime: int = 43200,
     install_extra_routes: ?((http_router.Router) -> None) = None,
     enable_tmf_api: bool = False,
     restconf_root: str = "/restconf",
@@ -51,11 +57,20 @@ actor HttpServer(
 ):
     """Serve the HTTP API, RESTCONF and the web UI.
 
-    Every request needs HTTP Basic credentials that auth_check accepts.
+    Every request needs a login: HTTP Basic credentials that auth_check
+    accepts, or a session cookie from the login page, when static_assets
+    has one as its file login.PAGE_PATH. The login page takes a password
+    that auth_check accepts. A session expires after session_idle_timeout
+    seconds without a request, and at the latest session_max_lifetime
+    seconds after the login. user_check tells, at each request of a session,
+    whether its user still exists.
     NACM does not check the RESTCONF requests of recovery_user.
     """
     _ROUTER_CTX_DEVICE_KEY = "dev"
     http_log = logging.Logger(log_handler)
+    _login_page: ?bytes = static_assets.get(swlogin.PAGE_PATH) if static_assets is not None else None
+    # The sessions of the logins on the login page, by id
+    var _sessions: dict[str, swlogin.Session] = {}
 
     pure def _bind_response(respond: proc(int, dict[str, str], bytes) -> None) -> action(int, dict[str, str], bytes) -> None:
         def reply(status: int, headers: dict[str, str], body: bytes):
@@ -428,10 +443,62 @@ actor HttpServer(
         g.get("/q/{{id}}", _router_handle_device_queue_get)
         g.post("/q/{{id}}/set_approval", _router_handle_device_queue_set_approval)
 
+    def _session_id(request: std.http.Request) -> ?str:
+        """Return the id of the session of the cookie of request, and keep
+        the session for session_idle_timeout more. Return None when the
+        request has no session, or one that ended."""
+        sid = swlogin.cookie(request.headers)
+        if sid is not None:
+            s = _sessions.get(sid)
+            if s is not None:
+                now = time.monotonic_ns() // 1000000000
+                if s.expires > now:
+                    _sessions[sid] = swlogin.renewed(s, now, session_idle_timeout, session_max_lifetime)
+                    return sid
+                del _sessions[sid]
+        return None
+
+    def _drop_ended(now: int):
+        """Forget the sessions that ended before now."""
+        for sid, s in list(_sessions.items()):
+            if s.expires <= now:
+                del _sessions[sid]
+
+    def _refuse(request: std.http.Request, respond: proc(int, dict[str, str], bytes) -> None):
+        """Answer request, which has no valid login. Without a login page,
+        every client gets the HTTP Basic challenge."""
+        if _login_page is not None:
+            refusal = swlogin.refusal(request)
+            respond(refusal.status, refusal.headers, b"Login required")
+        else:
+            respond(401, {"WWW-Authenticate": swauth.CHALLENGE}, b"Login required")
+
+    proc def _pass_session(sid: str, ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None, next_handler: proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None) -> None:
+        """Run next_handler as the user of the session sid when the user
+        still exists, else end the session."""
+        user = _sessions[sid].user
+        def checked(ok: bool):
+            if ok:
+                ctx.set("user", user)
+                next_handler(ctx, respond)
+            else:
+                _sessions.pop(sid)
+                _refuse(ctx.request, respond)
+        user_check(user, checked)
+
     pure def _router_login_middleware(next_handler: proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None) -> proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None:
-        """Let a request through when auth_check accepts its HTTP Basic
-        credentials, and set the context value "user" to the user name."""
+        """Let a request through with the session cookie of a login, or with
+        HTTP Basic credentials that auth_check accepts, and set the context
+        value "user" to the user name. The login page and Log out, when the
+        web UI has a login page, need no login."""
         def wrapped(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+            if _login_page is not None and ctx.path in {swlogin.LOGIN_PATH, swlogin.LOGOUT_PATH}:
+                next_handler(ctx, respond)
+                return
+            sid = _session_id(ctx.request)
+            if sid is not None:
+                _pass_session(sid, ctx, respond, next_handler)
+                return
             credentials = swauth.basic_credentials(ctx.request.headers.get("authorization"))
             if credentials is not None:
                 user = credentials.user
@@ -443,11 +510,59 @@ actor HttpServer(
                         ctx.set("user", user)
                         next_handler(ctx, respond)
                     else:
-                        respond(401, {"WWW-Authenticate": swauth.CHALLENGE}, b"Login required")
+                        _refuse(ctx.request, respond)
                 auth_check(user, credentials.password, None, ctx.request.remote_address, ctx.request.remote_port, checked)
             else:
-                respond(401, {"WWW-Authenticate": swauth.CHALLENGE}, b"Login required")
+                _refuse(ctx.request, respond)
         return wrapped
+
+    def _router_handle_login_page(html: bytes, ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        """Answer html, the login page, or go on to the page after the login
+        when the request has a session."""
+        if _session_id(ctx.request) is not None:
+            respond(303, {"Location": swlogin.next_path(ctx.query_param("next", "/")), "Cache-Control": "no-store"}, b"")
+        else:
+            respond(200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}, swlogin.page(html, False))
+
+    def _router_handle_login(html: bytes, ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        """Log in with the user name and the password of the login form, and
+        go on to the page of the query parameter next. A refused login gets
+        html, the login page, again."""
+        fields: dict[str, str] = {}
+        try:
+            fields = swlogin.form_fields(ctx.request.body)
+        except ValueError:
+            respond(400, {}, b"Invalid form")
+            return
+        user = fields.get_def("user", "")
+        target = swlogin.next_path(ctx.query_param("next", "/"))
+        # Browsers send Origin with a POST
+        secure = ctx.request.headers.get_def("origin", "").startswith("https://")
+        def checked(ok: bool):
+            if ok:
+                now = time.monotonic_ns() // 1000000000
+                _drop_ended(now)
+                sid = swlogin.new_id(rand)
+                s = swlogin.new_session(user, now, session_idle_timeout, session_max_lifetime, secure)
+                _sessions[sid] = s
+                respond(303, {"Location": target, "Set-Cookie": swlogin.set_cookie(sid, s), "Cache-Control": "no-store"}, b"")
+            else:
+                respond(401, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}, swlogin.page(html, True))
+        auth_check(user, fields.get_def("password", ""), None, ctx.request.remote_address, ctx.request.remote_port, checked)
+
+    def _router_handle_logout(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        """End the session of the request, and go to the login page. The
+        browser keeps the cookie of the ended session, see login.refusal."""
+        sid = swlogin.cookie(ctx.request.headers)
+        if sid is not None:
+            s = _sessions.pop(sid)
+            if s is not None:
+                http_log.info("Logout", {"user": s.user, "address": ctx.request.remote_address, "port": ctx.request.remote_port})
+        respond(303, {"Location": swlogin.LOGIN_PATH, "Cache-Control": "no-store"}, b"")
+
+    def _router_handle_session(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        """Answer the user name of the login."""
+        respond(200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, std.json.encode({"user": ctx.get("user")}).encode())
 
     http_router_root = http_router.Router()
     def serve(request: std.http.Request, respond: action(int, dict[str, str], bytes) -> None):
@@ -477,6 +592,12 @@ actor HttpServer(
         http_router_root.use(_router_login_middleware)
         http_router_root.use(http_router.recoverer_middleware(http_log))
 
+        login_page = _login_page
+        if login_page is not None:
+            http_router_root.get(swlogin.LOGIN_PATH, lambda ctx, respond: _router_handle_login_page(login_page, ctx, respond))
+            http_router_root.post(swlogin.LOGIN_PATH, lambda ctx, respond: _router_handle_login(login_page, ctx, respond))
+            http_router_root.post(swlogin.LOGOUT_PATH, _router_handle_logout)
+        http_router_root.get(swlogin.SESSION_PATH, _router_handle_session)
         http_router_root.get("/config-queue", _router_handle_config_queue)
         http_router_root.get("/device", _router_handle_device_list)
         http_router_root.route("/device/{{name}}", _router_build_device_routes)
