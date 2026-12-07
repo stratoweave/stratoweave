@@ -1043,70 +1043,16 @@ class YieldState2[T(Hashable)](object):
 
 ##################### Node & Transactions #####################
 
-actor Node(impl: _Node):
-    def newtrans():
-        return impl.newtrans()
-
-    def get():
-        return impl.get()
-
-    def get_data(filt: ?gdata.FNode, content: Content):
-        return impl.get_data(filt, content)
-
-    def subscribe_oper(sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
-        """Subscribe `sub` to the oper below this node, one step of the way
-        down. This is telemetry, apart from the link subscriptions that carry
-        config between transforms: nothing here is transactional or waits.
-
-        `sub_id` names the subscription in the tree. The subscriber's actor
-        lays it with a walk that calls this on the root and then on each
-        child answered, the way a read carries a filter down with get_data. A
-        container or list transposes `filts` into one filter per child and
-        answers the children they select; a list also keeps the subscription,
-        so an entry that commits later joins it. A transform keeps it and
-        `sub`, so its later update_oper pushes reach the subscriber, and
-        answers its oper slice. The answer is this node's path, that slice,
-        and the children to continue with, each with its filters."""
-        return impl.subscribe_oper(sub_id, sub, filts)
-
-    def unsubscribe_oper(sub_id: str):
-        """Take an oper subscription out of this node and everything below it."""
-        impl.unsubscribe_oper(sub_id)
-
-    def bind_db(db: ?swdb.Store):
-        """Attach DB handle to this node (and its children)
-
-        The DB used for persistence is not bound in at construction time which
-        makes it possible to swap out at runtime.
-        """
-        impl.bind_db(db)
-
-    def restore_from_db(reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None:
-        """Restore persisted state rooted at this node's path."""
-        impl.restore_from_db(reader, codec, window, done)
-
-    def is_empty():
-        return impl.is_empty()
-
-class _Node(object):
+actor Node:
     path: Path
-    newtrans: proc() -> Transaction
-    get: proc() -> gdata.Node
-    def get_data(self, filt: ?gdata.FNode, content: Content) -> ?gdata.Node:
-        if isinstance(content, ContentOper):
-            return None
-        return gdata.filter(self.get(), filt)
-    def subscribe_oper(self, sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
-        """A node with no producer and no children below it: nothing to
-        answer, nothing to continue with."""
-        return (self.path, None, [])
-    def unsubscribe_oper(self, sub_id: str) -> None:
-        pass
-    def bind_db(self, db: ?swdb.Store) -> None:
-        pass
-    restore_from_db: proc(swdb.Reader, swdb.KeyCodec, RestoreWindow, action(?Exception) -> None) -> None
-    def is_empty(self) -> bool:
-        return True
+    newtrans : action() -> Transaction
+    get : action() -> yang.gdata.Node
+    get_data : action(filt: ?yang.gdata.FNode, content: Content) -> ?yang.gdata.Node
+    subscribe_oper : action(sub_id: str, sub: Subscription, filts: list[yang.gdata.FNode]) -> (Path, ?yang.gdata.Node, list[(Node, list[yang.gdata.FNode])])
+    unsubscribe_oper : action(sub_id: str) -> None
+    bind_db : action(db: ?swdb.Store) -> None
+    restore_from_db : action(reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None
+    is_empty : action() -> bool
 
 
 actor Transaction(impl: _Transaction):
@@ -1636,12 +1582,12 @@ class LayerTreeProvider(gdata.TreeProvider):
 ############## Containers ##################
 
 def Container(template: dict[gdata.Id, com(Path, ?Layer)->Node]={}, ns:?str=None, module:?str=None) -> com(Path, ?Layer)->Node:
-    return lambda path, lower: Node(_Container(path, {child: templ(PathElem(child, path), lower) for child, templ in template.items()}, ns, module))
+    return lambda path, lower: _Container(path, {child: templ(PathElem(child, path), lower) for child, templ in template.items()}, ns, module)
 
 
 def container(template: dict[gdata.Id, proc(Path, ?Layer)->Node], ns:?str=None, module:?str=None) -> proc(Path, ?Layer)->Node:
     """Compatibility generator for children that still require synchronous setup."""
-    return lambda path, lower: Node(_Container(path, {child: templ(PathElem(child, path), lower) for child, templ in template.items()}, ns, module))
+    return lambda path, lower: _Container(path, {child: templ(PathElem(child, path), lower) for child, templ in template.items()}, ns, module)
 
 
 actor ContainerRestore(
@@ -1712,60 +1658,47 @@ actor ContainerRestore(
         start()
 
 
+actor _Container(path, elems: dict[gdata.Id, Node], ns, module) < Node:
+    path = path
+    containerstate = ContainerState(path, set(elems.keys()))
 
-class _Container(_Node):
-    containerstate: ContainerState
-    elems: dict[gdata.Id, Node]
-    ns: ?str
-    module: ?str
+    def newtrans():
+        return ContainerTransaction(path, elems, containerstate, ns, module)
 
-    def __init__(self, path, elems: dict[gdata.Id, Node], ns, module):
-        self.path = path
-        self.elems = elems
-        self.containerstate = ContainerState(path, set(self.elems.keys()))
-        self.ns = ns
-        self.module = module
-
-    def newtrans(self):
-        return ContainerTransaction(self.path, self.elems, self.containerstate, self.ns, self.module)
-
-    def get(self):
-        #print('####', '(Container)', _format_path(self.path), actorid(), 'NODE GET', err=True)
-        res = {tag: node.get() for tag, node in self.elems.items()}
-        path = self.path
+    def get():
+        #print('####', '(Container)', _format_path(path), actorid(), 'NODE GET', err=True)
+        res = {tag: node.get() for tag, node in elems.items()}
         if isinstance(path, PathKey):
             res.update(path.keyvals.items())
-        return gdata.Container(res, ns=self.ns, module=self.module)
+        return gdata.Container(res, ns=ns, module=module)
 
-    def get_data(self, filt: ?gdata.FNode, content: Content):
+    def get_data(filt: ?gdata.FNode, content: Content):
         branches = filter_transpose(filt)
         res = {}
         if branches is not None:
             for tag, child_filter in branches.items():
-                if tag in self.elems:
-                    data = self.elems[tag].get_data(child_filter, content)
+                if tag in elems:
+                    data = elems[tag].get_data(child_filter, content)
                     if data is not None:
                         res[tag] = data
         else:
-            for tag, node in self.elems.items():
+            for tag, node in elems.items():
                 data = node.get_data(None, content)
                 if data is not None:
                     res[tag] = data
         if isinstance(content, ContentOper) and len(res) == 0:
             return None
-        path = self.path
         if isinstance(path, PathKey):
             res.update(path.keyvals.items())
         elif branches is not None and len(res) == 0:
             return None
-        return gdata.Container(res, ns=self.ns, module=self.module)
+        return gdata.Container(res, ns=ns, module=module)
 
-    def subscribe_oper(self, sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
+    def subscribe_oper(sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
         """Transpose the filters into one per child and answer the children
         they select. A predicate on one of this entry's keys is decided here;
         any other predicate at this level would span producers, so it is
         refused."""
-        path = self.path
         list_keys = path_key_data(path)
         branches: dict[gdata.Id, list[gdata.FNode]] = {}
         whole = len(filts) == 0
@@ -1792,26 +1725,26 @@ class _Container(_Node):
             else:
                 whole = True
         below: list[(Node, list[gdata.FNode])] = []
-        for tag, node in self.elems.items():
+        for tag, node in elems.items():
             if whole:
                 below.append((node, []))
             elif tag in branches:
                 below.append((node, branches[tag]))
-        return (self.path, None, below)
+        return (path, None, below)
 
-    def unsubscribe_oper(self, sub_id: str) -> None:
-        for node in self.elems.values():
+    def unsubscribe_oper(sub_id: str) -> None:
+        for node in elems.values():
             node.unsubscribe_oper(sub_id)
 
-    def bind_db(self, db: ?swdb.Store) -> None:
-        for node in self.elems.values():
+    def bind_db(db: ?swdb.Store) -> None:
+        for node in elems.values():
             node.bind_db(db)
 
-    def restore_from_db(self, reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None:
-        ContainerRestore(self.path, self.elems, reader, codec, window, done)
+    def restore_from_db(reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None:
+        ContainerRestore(path, elems, reader, codec, window, done)
 
-    def is_empty(self) -> bool:
-        for node in self.elems.values():
+    def is_empty() -> bool:
+        for node in elems.values():
             if not node.is_empty():
                 return False
         return True
@@ -2206,39 +2139,31 @@ class _ContainerTransaction(_Transaction):
 
 ################# Lists ####################
 
-def List(template, key_names: list[gdata.Id], ns:?str=None, module:?str=None) -> com(Path, ?Layer)->Node:
-    return lambda path, lower: Node(_List(path, template, key_names, ns, module, lower))
+pure def List(template, key_names: list[gdata.Id], ns:?str=None, module:?str=None) -> com(Path, ?Layer)->Node:
+    return lambda path, lower: _List(path, template, key_names, ns, module, lower)
 
-class _List(_Node):
-    liststate: ListState
-    ns: ?str
-    module: ?str
+actor _List(path, template, key_names, ns, module, lower: ?Layer) < Node:
+    path = path
+    liststate = ListState(path, template, lower)
 
-    def __init__(self, path, template, key_names, ns, module, lower: ?Layer):
-        self.path = path
-        self.key_names = key_names
-        self.ns = ns
-        self.module = module
-        self.liststate = ListState(path, template, lower)
+    def newtrans():
+        return ListTransaction(path, liststate, key_names, ns, module)
 
-    def newtrans(self):
-        return ListTransaction(self.path, self.liststate, self.key_names, self.ns, self.module)
-
-    def get(self):
-        #print('####', '(List)', _format_path(self.path), 'NODE GET', err=True)
+    def get():
+        #print('####', '(List)', _format_path(path), 'NODE GET', err=True)
         res = {}
-        for key, node in self.liststate.all().items():
+        for key, node in liststate.all().items():
             res[key] = node.get()
-        return gdata.List(self.key_names, ns=self.ns, module=self.module, by_key=res)
+        return gdata.List(key_names, ns=ns, module=module, by_key=res)
 
-    def get_data(self, filt: ?gdata.FNode, content: Content):
+    def get_data(filt: ?gdata.FNode, content: Content):
         filters = list_filters(filt)
-        filter_branches = exact_list_filter_branches(filters, self.key_names)
+        filter_branches = exact_list_filter_branches(filters, key_names)
         scan_filters = list_element_filters(filters)
         if filter_branches is not None:
-            nodes = self.liststate.some(list(filter_branches.keys()))
+            nodes = liststate.some(list(filter_branches.keys()))
         else:
-            nodes = self.liststate.all()
+            nodes = liststate.all()
         fanout_reads = []
         for key, node in nodes.items():
             element_filters = scan_filters
@@ -2259,31 +2184,30 @@ class _List(_Node):
                     res[key] = elem
         if (len(filters) > 0 or isinstance(content, ContentOper)) and len(res) == 0:
             return None
-        return gdata.List(self.key_names, ns=self.ns, module=self.module, by_key=res)
+        return gdata.List(key_names, ns=ns, module=module, by_key=res)
 
-    def subscribe_oper(self, sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
+    def subscribe_oper(sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
         """Select the entries by exact key when every filter names one, else
         every entry with the filters over all of them, and hand the
         subscription to the list state, so an entry that commits later joins it."""
         alts: list[gdata.FNode] = []
         for f in filts:
             alts += list_filters(f)
-        select = exact_list_filter_branches(alts, self.key_names)
+        select = exact_list_filter_branches(alts, key_names)
         scan = list_element_filters(alts)
-        return (self.path, None, self.liststate.subscribe_oper(sub_id, sub, select, scan))
+        return (path, None, liststate.subscribe_oper(sub_id, sub, select, scan))
 
-    def unsubscribe_oper(self, sub_id: str) -> None:
-        self.liststate.unsubscribe_oper(sub_id)
+    def unsubscribe_oper(sub_id: str) -> None:
+        liststate.unsubscribe_oper(sub_id)
 
-    def bind_db(self, db: ?swdb.Store) -> None:
-        self.liststate.bind_db(db)
+    def bind_db(db: ?swdb.Store) -> None:
+        liststate.bind_db(db)
 
-    def restore_from_db(self, reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None:
-        self.liststate.restore_from_db(reader, codec, window, done)
+    def restore_from_db(reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None:
+        liststate.restore_from_db(reader, codec, window, done)
 
-    def is_empty(self) -> bool:
-        return self.liststate.is_empty()
-
+    def is_empty() -> bool:
+        return liststate.is_empty()
 
 actor ListRestore(
     path: Path,
@@ -3022,33 +2946,36 @@ actor TransformRestore(
         start()
 
 
+actor _TransformBase < Node:
+    _transaction: Transaction
 
-class _TransformBase(_Node):
-    transaction: Transaction
+    def newtrans():
+        return _transaction
 
-    def newtrans(self):
-        return self.transaction
+    com def init_actor(node, act: com(TransformActorParams) -> TransformActor):
+        _transaction.init_actor(node, act)
 
-    def get(self):
-        return self.transaction.get()
+    def get():
+        return _transaction.get()
 
-    def get_data(self, filt: ?gdata.FNode, content: Content):
-        return self.transaction.get_data(filt, content)
+    def get_data(filt: ?gdata.FNode, content: Content):
+        return _transaction.get_data(filt, content)
 
-    def subscribe_oper(self, sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
-        return self.transaction.subscribe_oper(sub_id, sub, filts)
+    def subscribe_oper(sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
+        return _transaction.subscribe_oper(sub_id, sub, filts)
 
-    def unsubscribe_oper(self, sub_id: str) -> None:
-        self.transaction.unsubscribe_oper(sub_id)
+    def unsubscribe_oper(sub_id: str) -> None:
+        _transaction.unsubscribe_oper(sub_id)
 
-    def bind_db(self, db: ?swdb.Store) -> None:
-        self.transaction.bind_db(db)
+    def bind_db(db: ?swdb.Store) -> None:
+        _transaction.bind_db(db)
 
-    def restore_from_db(self, reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None:
-        TransformRestore(self.path, self.transaction, reader, codec, window, done)
+    def restore_from_db(reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None:
+        TransformRestore(path, _transaction, reader, codec, window, done)
 
-    def is_empty(self) -> bool:
-        return self.transaction.is_empty()
+    def is_empty() -> bool:
+        return _transaction.is_empty()
+
 
 def empty_cfg(cfg: gdata.Node):
     if isinstance(cfg, gdata.Container):
@@ -3607,19 +3534,19 @@ class TransformActor:
         self.on_conf = on_conf
         self.shutdown = shutdown
 
-def Transform(function: com(?logging.Handler) -> TransformFunction, act: ?(com(TransformActorParams) -> TransformActor)=None, build_links: ?proc(gdata.Node) -> list[TaggedPath]=None, lower: ?Layer=None, log_handler: ?logging.Handler=None) -> com(Path, ?Layer)->Node:
-    com def _create_transform_node(path, lower):
-        transform = _Transform(path, function, build_links, lower, log_handler)
-        node = Node(transform)
-        if act is not None:
-            async transform.transaction.init_actor(node, act)
-        return node
-    return _create_transform_node
+def Transform(function: com(?logging.Handler) -> TransformFunction,
+              act: ?(com(TransformActorParams) -> TransformActor)=None,
+              build_links: ?(gdata.Node) -> list[TaggedPath]=None,
+              lower: ?Layer=None,
+              log_handler: ?logging.Handler=None) -> com(Path, ?Layer)->Node:
+    return lambda path, lower: _Transform(path, function, act, build_links, lower, log_handler)
 
-class _Transform(_TransformBase):
-    def __init__(self, path, function, build_links, lower, log_handler):
-        self.path = path
-        self.transaction = TransformTransaction(path, function, build_links, lower, log_handler)
+actor _Transform(path, function, act, build_links, lower, log_handler) < _TransformBase:
+    path = path
+    _transaction = TransformTransaction(path, function, build_links, lower, log_handler)
+    def __startup__():
+        if act is not None:
+            _transaction.init_actor(self, act)
 
 def TransformTransaction(path: Path, function: com(?logging.Handler) -> TransformFunction, build_links: ?proc(gdata.Node) -> list[TaggedPath], lower: ?Layer, log_handler: ?logging.Handler):
     return Transaction(_TransformTransaction(path, function, build_links, lower, log_handler))
@@ -3737,23 +3664,19 @@ class TransformFunction(object):
 
 ################# RFSTransform ###################
 
-def RFSTransform(function: com(?logging.Handler) -> RFSFunction, dev_registry: swdev.DeviceRegistry, act: ?(com(TransformActorParams) -> TransformActor)=None, lower: ?Layer=None, log_handler: ?logging.Handler=None) -> com(Path, ?Layer)->Node:
-    com def _create_rfs_transform_node(path, lower):
-        rfs_transform = _RFSTransform(path, function, dev_registry, lower, log_handler)
-        node = Node(rfs_transform)
+def RFSTransform(function: com(?logging.Handler) -> RFSFunction,
+                 dev_registry: swdev.DeviceRegistry,
+                 act: ?(com(TransformActorParams) -> TransformActor)=None,
+                 lower: ?Layer=None,
+                 log_handler: ?logging.Handler=None) -> com(Path, ?Layer)->Node:
+    return lambda path, lower: RFS_Transform(path, function, dev_registry, act, lower, log_handler)
+
+actor RFS_Transform(path, function, dev_registry, act, lower, log_handler) < _TransformBase:
+    path = path
+    _transaction = RFSTransaction(path, function, dev_registry, lower, log_handler)
+    def __startup__():
         if act is not None:
-            rfs_transform.init_actor(node, act)
-        return node
-    return _create_rfs_transform_node
-
-
-class _RFSTransform(_TransformBase):
-    def __init__(self, path, function, dev_registry, lower, log_handler):
-        self.path = path
-        self.transaction = RFSTransaction(path, function, dev_registry, lower, log_handler)
-
-    com def init_actor(self, node, act: com(TransformActorParams) -> TransformActor):
-        self.transaction.init_actor(node, act)
+            _transaction.init_actor(self, act)
 
 def RFSTransaction(path, function, dev_registry, lower, log_handler):
     return Transaction(_RFSTransaction(path, function, dev_registry, lower, log_handler))
@@ -3932,15 +3855,11 @@ class RFSFunction(object):
 ################# Device #####################
 
 def Device(dev_registry: swdev.DeviceRegistry, log_handler: ?logging.Handler=None) -> com(Path, ?Layer)->Node:
-    com def _create_device_node(path, _lower):
-        impl = _Device(path, dev_registry, log_handler)
-        return Node(impl)
-    return _create_device_node
+    return lambda path, lower: DeviceA(path, dev_registry, log_handler)
 
-class _Device(_TransformBase):
-    def __init__(self, path, dev_registry, log_handler):
-        self.path = path
-        self.transaction = DeviceTransaction(path, dev_registry, log_handler)
+actor DeviceA(path, dev_registry, log_handler) < _TransformBase:
+    path = path
+    _transaction = DeviceTransaction(path, dev_registry, log_handler)
 
 def DeviceTransaction(path, dev_registry, log_handler):
     return Transaction(_DeviceTransaction(path, dev_registry, log_handler))
@@ -3982,12 +3901,11 @@ class _DeviceTransaction(_TransformTransactionBase):
 ################# DeviceConfig #####################
 
 def DeviceConfig(dev_registry: swdev.DeviceRegistry, log_handler: ?logging.Handler=None) -> com(Path, ?Layer)->Node:
-    return lambda path, _lower: Node(_DeviceConfig(path, dev_registry, log_handler))
+    return lambda path, _lower: DeviceConfigA(path, dev_registry, log_handler)
 
-class _DeviceConfig(_TransformBase):
-    def __init__(self, path, dev_registry, log_handler):
-        self.path = path
-        self.transaction = DeviceConfigTransaction(path, dev_registry, log_handler)
+actor DeviceConfigA(path, dev_registry, log_handler) < _TransformBase:
+    path = path
+    _transaction = DeviceConfigTransaction(path, dev_registry, log_handler)
 
 def DeviceConfigTransaction(path, dev_registry, log_handler):
     return Transaction(_DeviceConfigTransaction(path, dev_registry, log_handler))
