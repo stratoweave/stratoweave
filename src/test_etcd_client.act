@@ -1,4 +1,5 @@
-"""EtcdClient error responses, using a local TCP server instead of etcd."""
+"""EtcdClient error responses and EtcdStore close, using a local TCP
+server instead of etcd."""
 
 import std.http
 import net
@@ -93,3 +94,100 @@ actor http_error_bodies_complete_callbacks(t: testing.EnvT):
     def __startup__():
         listener = net.TCPListener(net.TCPListenCap(tcp_cap), "127.0.0.1", 0, listening, accepted)
         after 2: finish(AssertionError("Timed out waiting for error and success callbacks"))
+
+
+actor store_close_finishes_writes(t: testing.EnvT):
+    """A write in flight when close is called gets its answer. A write
+    after close fails, and close closes the connection."""
+    tcp_cap = net.TCPCap(net.NetCap(t.env.cap))
+    var store: ?swetcd.EtcdStore = None
+    var listener: ?net.TCPListener = None
+    var connection: ?net.TCPListenConnection = None
+    var finished = False
+    var connection_closed = False
+    var requests = 0
+    var events: list[str] = []
+    parser = std.http.MessageParser()
+
+    def finish(error: ?Exception=None):
+        if finished:
+            return
+        finished = True
+        if connection is not None:
+            connection.close()
+        if listener is not None:
+            listener.close()
+        if error is not None:
+            t.failure(error)
+        else:
+            t.success()
+
+    def check():
+        if len(events) == 3:
+            try:
+                # The answers reach this actor through EtcdWrite, and close
+                # calls done directly, so the order of events is not fixed.
+                testing.assertEqual(sorted(events), [
+                    "close: ok",
+                    "write after close: Etcd store is closed",
+                    "write before close: ok",
+                ])
+                testing.assertEqual(requests, 1)
+                if connection_closed:
+                    finish()
+            except Exception as err:
+                finish(err)
+
+    def record(event: str) -> None:
+        events.append(event)
+        check()
+
+    def log(what: str, error: ?Exception) -> None:
+        if error is not None:
+            record("{what}: {error.error_message}")
+        else:
+            record("{what}: ok")
+
+    def wrote_before(error: ?Exception):
+        log("write before close", error)
+
+    def wrote_after(error: ?Exception):
+        log("write after close", error)
+
+    def closed(error: ?Exception):
+        log("close", error)
+
+    def server_error(conn: net.TCPListenConnection, error: str):
+        finish(ValueError(error))
+
+    def server_remote_close(conn: net.TCPListenConnection):
+        connection_closed = True
+        check()
+
+    def server_receive(conn: net.TCPListenConnection, data: bytes):
+        for msg in parser.feed(data):
+            requests += 1
+            s = store
+            if s is not None:
+                s.close(closed)
+                s.write([(key=b"b", value=b"2")], wrote_after)
+            body = b"{\"succeeded\":true}"
+            conn.write(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() +
+                       b"\r\n\r\n" + body)
+        if parser.error is not None:
+            finish(ValueError(parser.error!))
+
+    def accepted(conn: net.TCPListenConnection):
+        connection = conn
+        conn.cb_install(server_receive, server_error, server_remote_close)
+
+    def listening(server: net.TCPListener, error: ?str):
+        if error is not None:
+            finish(ValueError(error))
+            return
+        s = swetcd.EtcdStore(net.TCPConnectCap(tcp_cap), "127.0.0.1", server.endpoint().port, b"test")
+        store = s
+        s.write([(key=b"a", value=b"1")], wrote_before)
+
+    def __startup__():
+        listener = net.TCPListener(net.TCPListenCap(tcp_cap), "127.0.0.1", 0, listening, accepted)

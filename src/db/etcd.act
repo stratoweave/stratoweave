@@ -86,19 +86,29 @@ actor EtcdClient(cap: net.TCPConnectCap, host: str, port: int):
     var sent = 0
     var failure: ?Exception = None
     var closed = False
+    var closing: list[action(?Exception) -> None] = []
 
     def connected(_client: std.http.Client) -> None:
         pass
 
-    def failed(_client: std.http.Client, message: str) -> None:
+    def close_connection(c: std.http.Client) -> None:
+        c.close()
+        callbacks = closing
+        closing = []
+        for callback in callbacks:
+            callback(None)
+
+    def failed(c: std.http.Client, message: str) -> None:
         if failure is None:
             failure = ValueError("Etcd connection failed: {message}")
         callbacks = pending
         pending = []
         for callback in callbacks:
             callback(None, failure)
+        if len(closing) > 0:
+            close_connection(c)
 
-    def response(_client: std.http.Client, result: std.http.Response) -> None:
+    def response(c: std.http.Client, result: std.http.Response) -> None:
         if len(pending) == 0:
             return
         callback = pending[0]
@@ -115,6 +125,8 @@ actor EtcdClient(cap: net.TCPConnectCap, host: str, port: int):
                 callback(result.decode_json(), None)
             except Exception as e:
                 callback(None, e)
+        if len(closing) > 0 and len(pending) == 0:
+            close_connection(c)
 
     client = std.http.Client(cap, host, connected, failed, scheme="http", port=port, log_handler=None)
 
@@ -140,21 +152,19 @@ actor EtcdClient(cap: net.TCPConnectCap, host: str, port: int):
         return sent
 
     def close(done: action(?Exception) -> None) -> None:
-        if closed:
+        """Close the connection once every request sent has its answer or
+        the connection has failed, then call done.
+
+        Requests after close fail.
+        """
+        if closed and len(closing) == 0:
             done(None)
             return
-        closed = True
-        callbacks = pending
-        pending = []
-        for callback in callbacks:
-            callback(None, ValueError("Etcd store closed with a request in flight"))
-        try:
-            c = client
-            if c is not None:
-                c.close()
-            done(None)
-        except Exception as e:
-            done(e)
+        closing.append(done)
+        if not closed:
+            closed = True
+            if len(pending) == 0:
+                close_connection(client)
 
 
 actor EtcdGet(
