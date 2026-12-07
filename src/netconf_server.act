@@ -14,6 +14,7 @@ import yang.xml as yxml
 
 import ietf_yang_library as yl
 import monitoring
+import nacm
 import northbound
 import server_yang
 import yp
@@ -57,7 +58,7 @@ def build_capabilities(inventory: monitoring.ModuleInventory) -> list[str]:
             CAP_NOTIFICATION_1_0, CAP_INTERLEAVE_1_0] + monitoring.module_capabilities(inventory.schema, inventory.yl_view)
 
 
-actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRoot, top_oper_schema: yschema.DRoot, cfs: ttt.Layer, inventory: monitoring.ModuleInventory, on_close: ?action(NetconfSession) -> None=None, session_seq: int=0, event_hub: ?ypevents.EventStreamHub=None):
+actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRoot, top_oper_schema: yschema.DRoot, cfs: ttt.Layer, inventory: monitoring.ModuleInventory, checker: nacm.Checker, user: str, on_close: ?action(NetconfSession) -> None=None, session_seq: int=0, event_hub: ?ypevents.EventStreamHub=None):
     """A single NETCONF session driving the configuration tree.
 
     Wraps a netconf.Server bound to `pipe` (one transport channel) and handles
@@ -86,10 +87,15 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
     and the sources that <get-schema> (RFC 6022) serves, see module_inventory
     and monitoring.get_schema_reply.
 
+    get, get-config and edit-config read and write through a
+    northbound.Session for `user`, who logged in, and `checker`. An edit
+    that NACM denies gets the error access-denied.
+
     `on_close`, if given, is called with this session when its transport drops,
     so the owner can release its reference and let the session be reclaimed.
     """
     _log = logging.Logger(log_handler)
+    _northbound = northbound.Session(cfs, checker, user)
     var service: ?yp_ttt.TttSubscriptionService = None
     var notif_service: ?ncevents.NetconfEventService = None
 
@@ -180,7 +186,7 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
             data_children: list[xml.Node] = []
             try:
                 filt = yxml.from_filter_xml(inventory.schema, filter_node) if filter_node is not None else None
-                data = northbound.read_data(cfs, _monitoring_gdata, filt, ttt.CONTENT_ALL if op.tag == "get" else ttt.CONTENT_CONFIG)
+                data = _northbound.get_data(_monitoring_gdata, filt, ttt.CONTENT_ALL if op.tag == "get" else ttt.CONTENT_CONFIG)
                 if data is not None:
                     data_children = data.to_xml(deterministic=True)
             except Exception as e:
@@ -203,7 +209,9 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
             cfg = _expect_xml_node(config_node, "edit-config <config>")
 
             def _on_done(result):
-                if isinstance(result, Exception):
+                if isinstance(result, nacm.AccessDenied):
+                    s.send_error(message_id, "access-denied", result.error_message)
+                elif isinstance(result, Exception):
                     s.send_error(message_id, "operation-failed", "edit-config failed: {result}")
                 else:
                     s.send_ok(message_id)
@@ -214,7 +222,7 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
                 # waiting for the devices (`complete`) would leave the edit hanging
                 # on any device that never connects.
                 diff = _parse_config(cfg)
-                cfs.newsession().edit_config(diff, _on_done)
+                _northbound.edit_config(diff, _on_done)
             except Exception as e:
                 s.send_error(message_id, "invalid-value", "Failed to apply edit-config: {e}")
                 return
@@ -247,6 +255,9 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
     # owner_prefix must be unique per session: TTT keys subscriptions by owner id,
     # so sessions sharing this cfs must not collide on "yp-<sub_id>".
     def __startup__():
+        # TODO: check subscriptions with NACM. Both services read cfs and
+        # event_hub directly, not through _northbound, so push updates and
+        # notifications are not filtered for user.
         service = yp_ttt.TttSubscriptionService(server, cfs, top_oper_schema, owner_prefix="yp-" + str(session_seq), log_handler=log_handler)
         if event_hub is not None:
             notif_service = ncevents.NetconfEventService(server, event_hub, log_handler=log_handler)
@@ -270,6 +281,7 @@ actor NetconfServer(
     host_key: ?str = None,
     on_listen: ?action(?Exception) -> None = None,
     ssh_transport: ?ssh.TransportConfig = None,
+    recovery_user: ?str = None,
 ):
     """Northbound NETCONF server over SSH.
 
@@ -285,9 +297,13 @@ actor NetconfServer(
     key as "type base64" once SSH has checked its signature, and the address
     and port of the client, and answers through its callback.
     auth.LocalAuth.check is one.
+
+    Each session reads and writes as the user who logged in, under NACM.
+    NACM does not check recovery_user.
     """
     _log = logging.Logger(log_handler)
     _inventory = module_inventory(top_oper_schema, yang_sources)
+    _checker = nacm.Checker(_inventory.schema, recovery_user)
     # One hub for the whole server: app code publishes events here and every
     # session with an active create-subscription receives the matching ones.
     _event_hub = ypevents.EventStreamHub(log_handler)
@@ -318,8 +334,9 @@ actor NetconfServer(
 
     def _on_accept(l: sshpipe.SshPipeListener, p: sshpipe.SshListenPipe):
         _session_seq += 1
-        _log.info("NETCONF session accepted", {"session": _session_seq})
-        _sessions.append(NetconfSession(p, log_handler, top_schema, top_oper_schema, cfs, _inventory, on_close=_session_closed, session_seq=_session_seq, event_hub=_event_hub))
+        ep = p.endpoints()
+        _log.info("NETCONF session accepted", {"session": _session_seq, "user": p.user(), "address": ep.remote_address, "port": ep.remote_port})
+        _sessions.append(NetconfSession(p, log_handler, top_schema, top_oper_schema, cfs, _inventory, _checker, p.user(), on_close=_session_closed, session_seq=_session_seq, event_hub=_event_hub))
 
 
 
