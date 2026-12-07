@@ -117,6 +117,8 @@
   although the remove had made the room. [#941]
 
 ### Fleet Manager
+- The flotillas write device logs at `debug`. A device's `debug/log-level`
+  still sets another level.
 - The web UI removes devices from a campaign: those selected in the
   campaign page's device table, in one write, or one device from its page
   in the campaign.
