@@ -42,6 +42,11 @@
   lets a user change `/users`, or read or change `/nacm`. NACM does not
   check the bootstrap user. When NACM denies a write, the answer is `403`.
   [#946]
+- NETCONF sessions read and write as the user who logs in, under NACM, as
+  RESTCONF requests do. When NACM denies an `edit-config`, the answer is the
+  error `access-denied`. A `get` or `get-config` leaves out the top-level
+  nodes that the user may not read. The `NETCONF session accepted` line of
+  `netconf.log` has the `user`, and the `address` and `port` of the client.
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each

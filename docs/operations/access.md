@@ -1,9 +1,10 @@
 # Access control
-RESTCONF requests read and write as the user who logs in. NACM, the access
-control model of NETCONF ([RFC 8341](https://www.rfc-editor.org/rfc/rfc8341)),
-decides what that user may read and write. The rules are configuration in
-`/nacm`, from the `ietf-netconf-acm` module that StratoWeave adds to the top
-layer of every application.
+RESTCONF requests and NETCONF sessions read and write as the user who logs
+in. NACM, the access control model of NETCONF
+([RFC 8341](https://www.rfc-editor.org/rfc/rfc8341)), decides what that user
+may read and write. The rules are configuration in `/nacm`, from the
+`ietf-netconf-acm` module that StratoWeave adds to the top layer of every
+application.
 
 ## Defaults
 When the configuration has no `/nacm`, StratoWeave adds
@@ -75,7 +76,13 @@ L3VPNs of an application with the `l3vpn` module, but not delete them:
 ```
 
 ## Answers
-When NACM denies a write, the answer is `403`, with the top-level node in
-the text, such as `Access denied to stratoweave-users:users`. A read leaves
-out the top-level nodes that the user may not read, and a `GET` of such a
-node gets `404`.
+When NACM denies a RESTCONF write, the answer is `403`, with the top-level
+node in the text, such as `Access denied to stratoweave-users:users`. A read
+leaves out the top-level nodes that the user may not read, and a `GET` of
+such a node gets `404`.
+
+When NACM denies a NETCONF `edit-config`, the answer is an `rpc-error` with
+the `error-tag` `access-denied` and the same text. A `get` or `get-config`
+leaves out the top-level nodes that the user may not read. NACM does not
+check subscriptions, from `establish-subscription` or
+`create-subscription`, or the notifications that they send.

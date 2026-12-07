@@ -1,5 +1,5 @@
 """Tests of NACM: the checks of nacm.Checker, the start default, and the
-RESTCONF requests of the users who log in."""
+RESTCONF requests and NETCONF sessions of the users who log in."""
 
 import std.http
 import std.json
@@ -19,6 +19,8 @@ import device as swdev
 import http_server as swhttp
 import nacm
 import nacm_config
+import netconf
+import netconf_server as swnetconf
 import swyang
 import test_auth
 import ttt
@@ -279,3 +281,112 @@ actor _RestconfNacmActor(t: testing.EnvT, schema: yschema.DRoot, layer: ttt.Laye
         rules = OPS + _rule_list("ops", "ops", _rule("devices", "<module-name>demo</module-name><path>/d:device</path><access-operations>create update</access-operations><action>permit</action>"))
         layer.edit_config(_root(schema, users + _nacm_xml("<write-default>deny</write-default>" + rules)), configured)
         after 10.0: timed_out()
+
+
+proc def _test_netconf_nacm(t: testing.EnvT):
+    """NETCONF sessions read and write as the user who logs in, under NACM.
+    An edit-config that NACM denies gets access-denied. A get-config leaves
+    out the top-level nodes that the user may not read. NACM does not check
+    the recovery user."""
+    schema = _schema()
+    listen_cap = net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap)))
+    connect_cap = net.TCPConnectCap(net.TCPCap(net.NetCap(t.env.cap)))
+    _NetconfNacmActor(t=t, schema=schema, layer=_layer(), listen_cap=listen_cap, connect_cap=connect_cap)
+
+
+def _outcome(reply: ?xml.Node, err: ?netconf.NetconfError) -> str:
+    """Return the error-tag and error-message of the first rpc-error, the
+    sorted tags of the <data> children of reply, or ok."""
+    if err is not None:
+        errs = err.rpc_error
+        if errs is not None and len(errs) > 0:
+            tag = errs[0].error_tag
+            message = errs[0].error_message
+            return "{tag}: {message}"
+        return "error: {err.error_message}"
+    if reply is not None:
+        for child in reply.children:
+            if child.tag == "data":
+                return "data: " + " ".join(sorted([c.tag for c in child.children]))
+    return "ok"
+
+
+actor _NetconfNacmActor(t: testing.EnvT, schema: yschema.DRoot, layer: ttt.Layer, listen_cap: net.TCPListenCap, connect_cap: net.TCPConnectCap):
+    checker = swauth.LocalAuth(layer, t.log_handler)
+    device = '<device xmlns="urn:demo"><name>a</name></device>'
+    # config is the config of an edit-config, or empty for a get-config
+    cases: list[(name: str, user: str, password: str, config: str, outcome: str)] = [
+        (name="alice adds a device", user="alice", password="abc", config=device, outcome="ok"),
+        (name="bob is in no group", user="bob", password="xyz", config=device, outcome="access-denied: Access denied to demo:device"),
+        (name="alice does not see nacm", user="alice", password="abc", config="", outcome="data: device users"),
+        (name="admin sees nacm", user="admin", password="abc", config="", outcome="data: device nacm users"),
+    ]
+    var current = 0
+    var port = 0
+    var done = False
+    var server: ?swnetconf.NetconfServer = None
+
+    def finish(e: ?Exception):
+        if done:
+            return
+        done = True
+        s = server
+        if s is not None:
+            s.close()
+        if e is not None:
+            t.failure(e)
+        else:
+            t.success()
+
+    def answered(client: netconf.Client, outcome: str):
+        client.close(None)
+        c = cases[current]
+        if outcome != c.outcome:
+            finish(ValueError("{c.name}: {outcome}, expected {c.outcome}"))
+            return
+        current += 1
+        if current < len(cases):
+            send()
+        else:
+            finish(None)
+
+    def edited(client: netconf.Client, err: ?netconf.NetconfError):
+        answered(client, _outcome(None, err))
+
+    def read(client: netconf.Client, reply: ?xml.Node, err: ?netconf.NetconfError):
+        answered(client, _outcome(reply, err))
+
+    def connected(client: netconf.Client, e: ?Exception):
+        c = cases[current]
+        if e is not None:
+            finish(ValueError("{c.name}: login failed: {e}"))
+        elif c.config != "":
+            client.edit_config([xml.decode(c.config)], edited)
+        else:
+            client.get_config(read)
+
+    def send():
+        c = cases[current]
+        netconf.Client(connect_cap, "127.0.0.1", port, c.user, c.password, None, connected, None, True, t.log_handler)
+
+    def listening(err: ?Exception):
+        if err is not None:
+            finish(err)
+            return
+        s = server
+        if s is not None:
+            port = await async s.bound_port()
+            send()
+
+    def configured(r: value):
+        if isinstance(r, Exception):
+            finish(r)
+            return
+        server = swnetconf.NetconfServer(listen_cap, log_handler=t.log_handler, top_schema=schema, top_oper_schema=schema, cfs=layer, yang_sources=[], auth_check=checker.check, address="127.0.0.1", port=0, on_listen=listening, recovery_user="admin")
+
+    def __startup__():
+        users = _users_xml("<user><name>alice</name><password>" + test_auth.Y_ABC + "</password></user>"
+                           + "<user><name>bob</name><password>" + test_auth.Y_XYZ + "</password></user>"
+                           + "<user><name>admin</name><password>" + test_auth.Y_ABC + "</password></user>")
+        rules = OPS + _rule_list("ops", "ops", _rule("devices", "<module-name>demo</module-name><path>/d:device</path><access-operations>create update</access-operations><action>permit</action>"))
+        layer.edit_config(_root(schema, users + _nacm_xml("<write-default>deny</write-default>" + rules)), configured)
