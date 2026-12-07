@@ -229,6 +229,10 @@
   state about once a second, faster than one state of 80,000 members could
   be converted. A campaign now publishes its next state only after the last
   one has arrived. [#951]
+- The schedule editor's upcoming windows and the schedules page's calendar
+  show a window that opened on an earlier day while it is still open, such
+  as a window of 23:00 for 4 hours at 01:00, or a weekend window on its
+  Sunday, as the planner counts it. Before, both left it out.
 
 ### Dependencies
 
