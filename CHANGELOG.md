@@ -229,6 +229,9 @@
   state about once a second, faster than one state of 80,000 members could
   be converted. A campaign now publishes its next state only after the last
   one has arrived. [#951]
+- A campaign's page says when fleetmgr stops answering its reads: after
+  three in a row, it shows the time of the last answer, and that the page
+  shows what fleetmgr last said. Before, it went on looking live.
 - The schedule editor's upcoming windows and the schedules page's calendar
   show a window that opened on an earlier day while it is still open, such
   as a window of 23:00 for 4 hours at 01:00, or a weekend window on its

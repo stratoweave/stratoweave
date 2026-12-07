@@ -15,6 +15,10 @@
 // is used only if it is newer than what is shown of its kind, started
 // after the page's last write, and is for the campaign still on the page;
 // reads that can no longer count are aborted.
+//
+// When SILENT_TICKS ticks in a row get no answer, the view says so: what
+// it shows is the last that fleetmgr said. A hidden tab does not tick, so
+// it never counts as silent.
 
 import { nextSeq } from '#lib/core/polling/poller.ts';
 import { withSignal } from '#lib/core/restconf/client.ts';
@@ -24,6 +28,8 @@ import type { CampaignConfig, CampaignCounters, StateParts } from './model';
 export const FAST_MS = 1500;
 export const SLOW_MS = 12_000;
 export const SLOW_COST = 20;
+/** Ticks in a row without an answer before the page says it has none. */
+export const SILENT_TICKS = 3;
 
 export interface LiveView {
   name: string;
@@ -34,6 +40,11 @@ export interface LiveView {
   /** null while the campaign has published no state. */
   state: StateParts | null;
   counters: CampaignCounters | null;
+  /** When fleetmgr last answered a read, ms; null before it has. */
+  answeredAt: number | null;
+  /** SILENT_TICKS ticks in a row got no answer: what is shown may be out
+   * of date. */
+  silent: boolean;
 }
 
 interface Stamped<T> {
@@ -67,6 +78,9 @@ export class CampaignLive {
   private lastFailed: number | null = null;
   private failedMoved = false;
   private disposed = false;
+  /** Ticks in a row without an answer, and when the last answer came. */
+  private silentTicks = 0;
+  private answeredAt: number | null = null;
 
   constructor(
     private readonly onchange: (view: LiveView) => void,
@@ -82,6 +96,8 @@ export class CampaignLive {
     if (name !== this.name) this.reset(name);
     if (config !== undefined && seq >= this.barrier) {
       const t = this.clock();
+      this.silentTicks = 0;
+      this.answeredAt = t;
       if (this.applyConfig(seq, config)) this.configAt = t;
       if (this.applyState(seq, state)) this.stateAt = t;
     }
@@ -94,21 +110,39 @@ export class CampaignLive {
     const config = this.config.value;
     if (this.disposed || name === '' || config === null) return;
     const signal = this.aborter.signal;
+    let answered = false;
     try {
       const large = config !== undefined && config.devices.length > FAST_ENTRY_LIMIT;
       if (config === undefined || (this.state.value === null && !large)) {
         await this.readEntry(name, false, signal);
-        return;
+        answered = true;
+      } else {
+        const t = this.clock();
+        const reads: Promise<void>[] = [];
+        if (this.state.value === null) reads.push(this.awaitState(name, signal));
+        else reads.push(this.stateDue(config, t) ? this.readState() : this.readCounters(name, signal));
+        if (t - this.configAt >= this.slowGap) reads.push(this.readEntry(name, true, signal));
+        answered = (await Promise.allSettled(reads)).some((r) => r.status === 'fulfilled');
       }
-      const t = this.clock();
-      const reads: Promise<void>[] = [];
-      if (this.state.value === null) reads.push(this.awaitState(name, signal));
-      else reads.push(this.stateDue(config, t) ? this.readState() : this.readCounters(name, signal));
-      if (t - this.configAt >= this.slowGap) reads.push(this.readEntry(name, true, signal));
-      await Promise.allSettled(reads);
     } catch {
       // keep what is shown; the next tick tries again
     }
+    // Reads cancelled by a write or by another campaign say nothing of
+    // the server.
+    if (!signal.aborted && name === this.name) this.heard(answered);
+  }
+
+  /** Counts the ticks without an answer; the view changes when the page
+   * becomes silent or hears again. */
+  private heard(answered: boolean): void {
+    const wasSilent = this.silentTicks >= SILENT_TICKS;
+    if (answered) {
+      this.silentTicks = 0;
+      this.answeredAt = this.clock();
+    } else {
+      this.silentTicks += 1;
+    }
+    if ((this.silentTicks >= SILENT_TICKS) !== wasSilent) this.emit();
   }
 
   /** A write went through: drop and cancel the reads that started before
@@ -142,7 +176,9 @@ export class CampaignLive {
       config: this.config.value,
       seq: Math.max(this.config.seq, this.state.seq, this.counters.seq),
       state: this.state.value,
-      counters
+      counters,
+      answeredAt: this.answeredAt,
+      silent: this.silentTicks >= SILENT_TICKS
     };
   }
 
@@ -158,6 +194,8 @@ export class CampaignLive {
     this.slowGap = SLOW_MS;
     this.lastFailed = null;
     this.failedMoved = false;
+    this.silentTicks = 0;
+    this.answeredAt = null;
   }
 
   private abortReads(): void {

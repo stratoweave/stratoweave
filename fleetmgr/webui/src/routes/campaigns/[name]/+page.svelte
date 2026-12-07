@@ -661,6 +661,12 @@
       busy = false;
     }
   }
+
+  /** What the page says when fleetmgr stops answering its reads. */
+  function silentText(answeredAt: number | null): string {
+    if (answeredAt === null) return 'No answer from fleetmgr. The page keeps asking.';
+    return `No answer from fleetmgr since ${formatClock(answeredAt / 1000)}: the page shows what it last said, and keeps asking.`;
+  }
 </script>
 
 <!-- In place before any message, so that a screen reader reads each one. -->
@@ -670,6 +676,11 @@
   {/if}
 </div>
 <div class="sr-only" role="status">{announcement}</div>
+<div role="status">
+  {#if view?.silent}
+    <p class="silent">{silentText(view.answeredAt)}</p>
+  {/if}
+</div>
 
 {#if shown === null}
   <div class="page-header">
@@ -1526,5 +1537,16 @@
       width: 100%;
       margin-left: 0;
     }
+  }
+
+  /* fleetmgr stopped answering: what is shown may be out of date. */
+  .silent {
+    margin: 0 0 var(--sw-space-3);
+    padding: 10px 14px;
+    border: 1px solid rgb(var(--sw-warning-rgb) / 0.35);
+    border-radius: var(--sw-radius-md);
+    background: var(--sw-warning-dim);
+    color: var(--sw-text-primary);
+    font-size: var(--sw-text-sm);
   }
 </style>
