@@ -242,6 +242,10 @@
   Sunday, as the planner counts it. Before, both left it out.
 - The campaign list calls the column of its progress bars Progress, not
   State. The Mode column has the campaign's state.
+- The plan timeline draws a rolled back device in red stripes, and a failed
+  one in solid red, also in the legend, so the two differ for colour-blind
+  eyes too. Before, rolled back was a slightly darker red and looked like
+  failed.
 
 ### Dependencies
 

@@ -29,8 +29,8 @@ export const CELL_COLOR: Record<CellKind, string> = {
   'up-to-date': '#15803d',
   'in-progress': 'var(--sw-accent)',
   failed: 'var(--sw-danger)',
-  // Dimmer than failed.
-  'rolled-back': '#c53030',
+  // Failed's red, but striped: see STRIPED.
+  'rolled-back': 'var(--sw-danger)',
   // A device that needs the upgrade and waits for its turn.
   waiting: '#1d2c49',
   // A device that has not said whether it needs the upgrade.
@@ -55,6 +55,13 @@ export const CELL_LABEL: Record<CellKind, string> = {
 
 /** The legend's order. */
 export const CELL_KINDS = Object.keys(CELL_COLOR) as CellKind[];
+
+/** The kinds drawn as stripes of their colour over a dim fill of it, not
+ * solid. A rolled back device is back on its old release, a failed one may
+ * need a hand. Every solid colour near failed's red looked like failed, or
+ * like amber or violet that other cells use, for colour-blind eyes most.
+ * Stripes tell them apart without a colour of their own. */
+export const STRIPED: ReadonlySet<string> = new Set<CellKind>(['rolled-back']);
 
 /** A member's cell: down or held when the campaign holds it for that, its
  * status otherwise. A member the state does not mention yet has not

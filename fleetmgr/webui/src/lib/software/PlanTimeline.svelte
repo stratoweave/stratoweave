@@ -7,6 +7,7 @@
     READY_COLOR,
     READY_KINDS,
     READY_LABEL,
+    STRIPED,
     cellKind,
     readyKind,
     type CellKind,
@@ -64,6 +65,8 @@
   }
 
   let { plan, rows, prepare = new Map(), now, fitPlan = false, zoomKey, ondevice }: Props = $props();
+  /** Keeps the ids of the stripe patterns apart between timelines. */
+  const uid = $props.id();
 
   // The plan on a wall-clock axis. Each window is a band as wide as its
   // duration with one cell per device below it, in a column at its
@@ -103,6 +106,32 @@
   const FILL_COLOR: Record<Fill, string> = { ...CELL_COLOR, ...READY_COLOR };
   const FILL_LABEL: Record<Fill, string> = { ...CELL_LABEL, ...READY_LABEL };
   const FILLS: Fill[] = [...CELL_KINDS, ...READY_KINDS];
+  const STRIPED_FILLS = FILLS.filter((kind) => STRIPED.has(kind));
+  /** A striped kind: diagonal stripes of its colour on a tile this wide,
+   * over its colour at this opacity. The swatch draws the same. */
+  const STRIPE_TILE = 4;
+  const STRIPE_WIDTH = 1.4;
+  const STRIPE_DIM = 0.35;
+  const STRIPE_PATH = 'M-1 1l2-2M0 4l4-4M3 5l2-2';
+
+  function patternId(kind: Fill): string {
+    return `${uid}-${kind}`;
+  }
+
+  /** How the cells of a kind fill: a striped kind with its pattern. */
+  function cellFill(kind: Fill): string {
+    return STRIPED.has(kind) ? `url(#${patternId(kind)})` : FILL_COLOR[kind];
+  }
+
+  /** How the swatch of a kind fills, in CSS. */
+  function swatchFill(kind: Fill): string {
+    const color = FILL_COLOR[kind];
+    if (!STRIPED.has(kind)) return color;
+    const dim = `color-mix(in srgb, ${color} ${STRIPE_DIM * 100}%, transparent)`;
+    // The stripes of the pattern lie this far apart, across them.
+    const step = STRIPE_TILE / Math.SQRT2;
+    return `repeating-linear-gradient(135deg, ${color} 0 ${STRIPE_WIDTH}px, ${dim} ${STRIPE_WIDTH}px ${step}px)`;
+  }
 
   interface Block {
     p: Placed;
@@ -472,7 +501,7 @@
 </script>
 
 {#snippet swatch(kind: Fill)}
-  <span class="swatch" style:background={FILL_COLOR[kind]}></span>
+  <span class="swatch" style:background={swatchFill(kind)}></span>
 {/snippet}
 
 {#snippet edge(b: Block, side: 'left' | 'right')}
@@ -574,9 +603,17 @@
       <text class="blk" x={lx + 6} y={b.y + 13}>{label(b, done[i], readiness[i], lx)}</text>
     {/each}
 
+    <defs>
+      {#each STRIPED_FILLS as kind (kind)}
+        <pattern id={patternId(kind)} patternUnits="userSpaceOnUse" width={STRIPE_TILE} height={STRIPE_TILE}>
+          <rect width={STRIPE_TILE} height={STRIPE_TILE} style:fill={FILL_COLOR[kind]} fill-opacity={STRIPE_DIM} />
+          <path d={STRIPE_PATH} style:stroke={FILL_COLOR[kind]} stroke-width={STRIPE_WIDTH} />
+        </pattern>
+      {/each}
+    </defs>
     {#each FILLS as kind (kind)}
       {#if paths[kind] !== undefined}
-        <path d={paths[kind]} style:fill={FILL_COLOR[kind]} />
+        <path d={paths[kind]} style:fill={cellFill(kind)} />
       {/if}
     {/each}
     {#if spot !== null}
