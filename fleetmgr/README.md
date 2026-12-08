@@ -237,6 +237,16 @@ is that of a run that starts now, so it shows what `run` would do. A
 campaign created directly in `run` promises its windows in the order its
 members answer. Create it in `plan` first to keep the campaign's order.
 
+The plan gives each member that can start a window of its schedule and
+promises it that window, however far ahead it is. It uses as many windows
+as the members need: the schedules make windows for 730 days from now, or
+from the end of `notification-period` when that is later, and the
+`deadline` ends them earlier. A member that starts in no window gets a
+plan alarm that says why: it fits in no window, it waits behind a member
+of its redundancy group that starts in no window, it cannot start before
+the deadline, it cannot start in the 730 days ahead, it is bound to no
+schedule, or its schedule has no window left.
+
 One campaign at most acquires a device in the fleet, in `plan` and in
 `run`. An edit that makes a second campaign acquire a device fails with
 "Cannot merge leaves with different values at /software/upgrade-campaign".

@@ -25,6 +25,8 @@ const HOUR = 3600;
 const BREAK_W = 44;
 /** A gap that would draw narrower than this stays at true scale. */
 const BREAK_MIN_PX = BREAK_W * 1.5;
+/** Px per hour below which the windows are too narrow to read. */
+const MIN_HOUR_PX = 8;
 /** A window's band stops this far before its end, so one that starts
  * right after another does not touch it. */
 export const WINDOW_GAP = 6;
@@ -203,23 +205,31 @@ export function axisSpans(spans: Span[], anchor: number | null, step: number): S
 }
 
 /** Scale (px per hour) that fits everything into `width`. Gaps count as
- * breaks first; a second pass keeps the short ones at true scale. */
+ * breaks first; a second pass keeps the short ones at true scale. When
+ * that gives less than MIN_HOUR_PX, the breaks take most of `width`: the
+ * windows then get at least as many px as the breaks, and the axis is
+ * wider than `width` and scrolls. */
 export function fitScale(spans: Span[], width: number, padLeft: number, padRight: number): number {
   const merged = merge(spans);
   const hours = merged.reduce((acc, s) => acc + (s.end - s.start) / HOUR, 0);
   const gaps = merged.slice(1).map((s, i) => (s.start - merged[i].end) / HOUR);
   const room = Math.max(120, width - padLeft - padRight);
-  let scale = (room - gaps.length * BREAK_W) / Math.max(hours, 1 / 60);
-  for (let pass = 0; pass < 2; pass++) {
-    let trueHours = hours;
-    let breaks = 0;
-    for (const g of gaps) {
-      if (g * scale <= BREAK_MIN_PX) trueHours += g;
-      else breaks++;
+  const scaleFor = (windowsPx: (breaks: number) => number) => {
+    let scale = windowsPx(gaps.length) / Math.max(hours, 1 / 60);
+    for (let pass = 0; pass < 2; pass++) {
+      let trueHours = hours;
+      let breaks = 0;
+      for (const g of gaps) {
+        if (g * scale <= BREAK_MIN_PX) trueHours += g;
+        else breaks++;
+      }
+      scale = windowsPx(breaks) / Math.max(trueHours, 1 / 60);
     }
-    scale = (room - breaks * BREAK_W) / Math.max(trueHours, 1 / 60);
-  }
-  return Math.max(1, scale);
+    return scale;
+  };
+  const fits = scaleFor((breaks) => room - breaks * BREAK_W);
+  if (fits >= MIN_HOUR_PX) return fits;
+  return Math.max(1, fits, scaleFor((breaks) => Math.max(room - breaks * BREAK_W, breaks * BREAK_W)));
 }
 
 export function buildAxis(spans: Span[], pxPerHour: number, padLeft: number, padRight: number): Axis {

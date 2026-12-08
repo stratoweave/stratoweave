@@ -399,15 +399,6 @@ def campaign_debounce_s(devices: int) -> int:
 
 _DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 
-# How far ahead of now, or of a later notice cut, the planner generates
-# window occurrences. Nine days covers a weekly rule with margin; longer
-# recurrences come later.
-HORIZON_DAYS = 9
-
-# How long a running campaign waits at most before it decides again, so
-# that the windows beyond the horizon come in.
-HORIZON_REFRESH = 86400
-
 
 def _month_days(y: int, m: int) -> int:
     if m == 2:
@@ -463,19 +454,20 @@ def _frozen(start: int, end: int, frozen: list[(int, int)]) -> bool:
 
 
 def occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
-                cut: int=0, shared: list[(str, str)]=[]) -> list[(int, int)]:
-    """The schedule's absolute window occurrences over the horizon, as
-    seconds since the Unix epoch: each rule opens at its local time of
-    day on its date, or else on its listed weekdays, every day when none
-    are listed. A rule whose date is not a date opens never. A window
-    open for any part of a frozen local day is left out, frozen by the
-    schedule or by shared, the freezes of all schedules as (first day,
-    last day); a freeze with a day that does not exist freezes every day.
-    A window already open now is included, also one that opened on an
-    earlier day within the horizon; a closed one is not, and neither is
-    one that opens before cut. The horizon starts at the later of now and
-    cut. Rules that open at the same time on a day give one window, the
-    longest."""
+                cut: int=0, shared: list[(str, str)]=[], days: int=fctl.SUPPLY_DAYS,
+                until: int=0) -> list[(int, int)]:
+    """The schedule's absolute window occurrences, as seconds since the
+    Unix epoch: each rule opens at its local time of day on its date, or
+    else on its listed weekdays, every day when none are listed. A rule
+    whose date is not a date opens never. The occurrences open on the
+    local days from the later of now and cut, up to days days after it,
+    and before until when until is above 0. A window open for any part of
+    a frozen local day is left out, frozen by the schedule or by shared,
+    the freezes of all schedules as (first day, last day); a freeze with a
+    day that does not exist freezes every day. A window already open now
+    is included, also one that opened up to days days before; a closed
+    one is not, and neither is one that opens before cut. Rules that open
+    at the same time on a day give one window, the longest."""
     out: list[(int, int)] = []
     frozen: list[(int, int)] = []
     spans = frozen_spans([(f.start, f.end) for f in sched.freeze] + shared)
@@ -489,31 +481,35 @@ def occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
     for w in sched.window:
         at = int(w.at)
         dur = int(w.duration)
-        days: list[int] = []
+        weekdays: list[int] = []
         for d in w.day:
             if d in _DAYS:
-                days.append(_DAYS[d])
-        once: ?int = None
+                weekdays.append(_DAYS[d])
+        # A window that opened days ago can still be open.
+        first = fctl.imax(-(dur // 86400) - 1, -days)
+        ks: list[int] = []
         date = w.date
         if date is not None:
+            # A date that is not a date opens never.
             once = date_day(date)
-            if once is None:
-                continue
-        # A window that opened days ago can still be open; the horizon
-        # bounds how far back too.
-        for k in range(fctl.imax(-(dur // 86400) - 1, -HORIZON_DAYS), HORIZON_DAYS):
-            local_day = day0 + k * 86400
             if once is not None:
-                if local_day // 86400 != once:
-                    continue
-            elif len(days) > 0:
+                k = once - day0 // 86400
+                if k >= first and k < days:
+                    ks = [k]
+        else:
+            ks = list(range(first, days))
+        for k in ks:
+            local_day = day0 + k * 86400
+            if date is None and len(weekdays) > 0:
                 # 1970-01-01 was a Thursday; monday is day zero here.
                 wd = (local_day // 86400 + 3) % 7
-                if wd not in days:
+                if wd not in weekdays:
                     continue
+            start = local_day + at - off
+            if until > 0 and start >= until:
+                break
             if _frozen(local_day + at, local_day + at + dur, frozen):
                 continue
-            start = local_day + at - off
             if start + dur <= now or start < cut:
                 continue
             out.append((start, start + dur))
@@ -526,6 +522,66 @@ def occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
         else:
             merged.append(o)
     return merged
+
+
+def supply(sched: y_0.maintenance__schedules__schedule_entry, now: int, cut: int=0,
+           shared: list[(str, str)]=[], deadline: int=0, days: int=fctl.SUPPLY_DAYS) -> (int, str):
+    """What the controller takes of the schedule besides its windows, as
+    occurrences() gives them with the same now, cut, shared, days and the
+    deadline as until: the longest window that a rule makes after now,
+    from cut, in seconds, and why the windows end. A rule with weekdays
+    makes windows without end: a freeze leaves out whole windows. A rule
+    with a date makes one, unless a freeze or cut leaves it out. The
+    windows end at the deadline ("deadline") or at days ("supply") when
+    the schedule makes a window from there, the earlier of the two first;
+    else at the schedule's last window (""). A freeze with a day that does
+    not exist leaves no window and no rule: (0, "")."""
+    frozen: list[(int, int)] = []
+    spans = frozen_spans([(f.start, f.end) for f in sched.freeze] + shared)
+    if spans is not None:
+        frozen = spans
+    else:
+        return (0, "")
+    off = int(sched.utc_offset) * 60
+    local_now = fctl.imax(now, cut) + off
+    day0 = local_now - local_now % 86400
+    # The first second from which no window is listed.
+    end = day0 + days * 86400 - off
+    why = "supply"
+    if deadline > 0 and deadline <= end:
+        end = deadline
+        why = "deadline"
+    longest = 0
+    later = False
+    for w in sched.window:
+        at = int(w.at)
+        dur = int(w.duration)
+        date = w.date
+        if date is not None:
+            once = date_day(date)
+            if once is not None:
+                local_start = once * 86400 + at
+                start = local_start - off
+                if start > now and start >= cut \
+                   and not _frozen(local_start, local_start + dur, frozen):
+                    longest = fctl.imax(longest, dur)
+                    if start >= end:
+                        later = True
+        else:
+            longest = fctl.imax(longest, dur)
+            later = True
+    return (longest, why if later else "")
+
+
+def next_wake(wake: int, grows: bool, t: int) -> int:
+    """Return the time of the next decision after the one at t, whose step
+    wakes at wake, or -1 for none: a step without a wake (-1) arms none,
+    so a report decides next. When the windows of a schedule go on past
+    fctl.SUPPLY_DAYS days (grows), they come in as the days pass: a step
+    without a wake then decides again a day after t."""
+    if wake < 0 and grows:
+        return t + 86400
+    return wake
 
 
 def notice_cut(period: int, run_since: ?int, now: int) -> int:
@@ -693,19 +749,22 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     the time the campaign first went to run, None before its first run.
 
     A member device goes in the windows of its schedule that open at the
-    notice_cut() or later, less those on the days that the schedule or the
-    freezes of all schedules freeze. A member without an estimate goes in
+    notice_cut() or later, up to fctl.SUPPLY_DAYS days after the later of
+    now and the cut, less those on the days that the schedule or the
+    freezes of all schedules freeze (occurrences()). With them goes what
+    supply() says of each schedule. A member without an estimate goes in
     no window. A campaign with no default and no bound members gets one
     synthetic window that opens at the cut, at launch without a
     notification period, and never closes; no freeze cuts it. The
     deadline cuts off the windows - the synthetic one included - and
-    every device must start before it when the planner sees every window
-    before it. So do the campaign's allow-staging, each
-    member's expected prepare time, the campaign's failure budget, in
-    devices of the members the campaign has now, the redundancy groups
-    that hold on a failure, the size of each member's image, when the
-    members may prepare, and the cap of their bandwidth: the campaign's
-    prepare-max-bandwidth, or else that of the image list."""
+    every device must start before it, when the windows of each schedule
+    reach it. A schedule that the inventory does not have makes no
+    window. So do the campaign's allow-staging, each member's expected
+    prepare time, the campaign's failure budget, in devices of the members
+    the campaign has now, the redundancy groups that hold on a failure,
+    the size of each member's image, when the members may prepare, and the
+    cap of their bandwidth: the campaign's prepare-max-bandwidth, or else
+    that of the image list."""
     m = members
     deadline = 0
     dl = i.deadline
@@ -714,28 +773,28 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     cut = notice_cut(int(i.notification_period), run_since, now)
 
     windows: list[(str, int, int)] = []
+    supplies: dict[str, (int, str)] = {}
     shared = [(f.start, f.end) for f in inventory.schedules.freeze]
-    synthetic = len(m.referenced) == 0
-    if synthetic:
+    if len(m.referenced) == 0:
         end = deadline if deadline > 0 else OPEN_END
         if cut < end:
             windows.append(("default", cut, end))
+        supplies["default"] = (OPEN_END, "deadline" if deadline > 0 else "")
     for sname in m.referenced:
         sched = inventory.schedules.schedule.get(sname)
         if sched is not None:
-            for we in occurrences(sched, now, cut, shared):
-                wstart = we.0
-                wend = we.1
-                if deadline > 0:
-                    # The deadline cuts off the window supply.
-                    if wstart >= deadline:
-                        continue
-                    if wend > deadline:
-                        wend = deadline
-                windows.append((sname, wstart, wend))
+            for we in occurrences(sched, now, cut, shared, fctl.SUPPLY_DAYS, deadline):
+                # The deadline cuts off the window supply.
+                windows.append((sname, we.0, fctl.imin(we.1, deadline) if deadline > 0 else we.1))
+            supplies[sname] = supply(sched, now, cut, shared, deadline)
+        else:
+            supplies[sname] = (0, "")
+    # The devices must start before the deadline when the windows reach it.
+    must_place = deadline > 0
+    for sup in supplies.values():
+        if sup.1 == "supply":
+            must_place = False
 
-    must_place = deadline > 0 and (synthetic or
-                                   deadline - fctl.imax(now, cut) <= (HORIZON_DAYS - 1) * 86400)
     n = len(m.devices) + len(m.unplanned)
     ctl.configure(windows, m.devices, int(i.target_concurrency), int(i.max_concurrency),
                   must_place, campaign_debounce_s(n), m.estimate, m.groups,
@@ -743,7 +802,7 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
                   i.allow_staging, m.prepare_est,
                   failure_budget_devices(i.failure_budget, n), m.hold_failed,
                   m.prepare_size, i.prepare_before_first_window, i.prepare_between_windows,
-                  i.prepare_during_windows, prepare_cap(i, inventory))
+                  i.prepare_during_windows, prepare_cap(i, inventory), supplies)
 
 
 def prepare_cap(i: y_0.software__software__upgrade_campaign_entry, inventory: y_0.root) -> int:
@@ -2423,9 +2482,10 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         devices it releases, put the veto back on the devices that are
         done, write or remove allow-staging for the members that the step
         lets prepare or stops letting prepare, and arm the next decision at
-        the time the step says. When the step says that every member is
-        done, and the campaign is complete, free the members instead
-        (free())."""
+        the time the step says, or a day later when it says none and the
+        windows go on past fctl.SUPPLY_DAYS days (next_wake()). When the
+        step says that every member is done, and the campaign is complete,
+        free the members instead (free())."""
         if gen != generation or not active:
             return
         debounce_armed = False
@@ -2451,11 +2511,10 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         if not free(t):
             write_changes(in_flight, prep, touched | in_flight | prep, failed_now())
         save()
-        wake = s.wake
-        if not s.finished and (wake < 0 or wake > t + HORIZON_REFRESH):
-            # Devices that wait for windows beyond the horizon.
-            wake = t + HORIZON_REFRESH
-        if not s.finished:
+        wake = next_wake(s.wake, ctl.supply_grows(), t)
+        if s.finished:
+            active = False
+        elif wake >= 0:
             # Aim at the start of the wake's second on the wall clock, which t
             # is a whole second of, so that the time spent on this decision
             # does not push the next one into a later second. Plain after
@@ -2466,8 +2525,6 @@ actor UpgradeCampaignTransform(path: ttt.Path,
             if delay < 0.0:
                 delay = 0.0
             after now delay: decide(next_gen)
-        else:
-            active = False
         publish()
 
     def on_conf(conf: y_0.software__software__upgrade_campaign_entry, linked: ygdata.Node,

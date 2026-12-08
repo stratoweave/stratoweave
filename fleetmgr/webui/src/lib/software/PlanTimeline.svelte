@@ -525,7 +525,7 @@
     </ul>
   </div>
   <div class="chips">
-    {#if zoom > 1}
+    {#if zoom > 1 || overflows}
       <button class="chip" class:active={follow} type="button" onclick={() => (follow = !follow)}>
         {follow ? 'Following now' : 'Follow now'}
       </button>

@@ -651,7 +651,7 @@ export interface CampaignPlan {
   /** The planner's alarms, which also name the members that need a window
    * and have none (unplaced). */
   alarms: string[];
-  /** The members in no window yet, by name. */
+  /** The members that start in no window, by name; the alarms say why. */
   unplaced: string[];
   /** Members in no window because their status is final before their
    * release: up to date, or done in an earlier run. They need no window. */
