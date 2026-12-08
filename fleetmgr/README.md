@@ -285,16 +285,20 @@ and finish, and the next members of their redundancy groups wait the
 waiting members and the order of the promises stay, and so do the
 concurrency, the ramp and the expected pace. A member released before the
 pause that stopped before its install waits again in the window it was
-released in, before the members promised that window after it. A member
-that still reports `in-progress` for the campaign when it runs again, or
-after a restart of fleetmgr, counts in flight and keeps the campaign's
-veto: it holds a slot and its redundancy groups until it is done, or until
-it stops before its install and waits again. After a long pause, the
-members whose window closed meanwhile get the next window of their
-schedule, in their place in the order of the promises: before the members
-promised that window after them. The campaign may raise its concurrency, up
-to `max-concurrency`, to keep the windows it promised. To start a campaign
-over, delete it and create it again.
+released in, before the members promised that window after it, and the
+other members of its redundancy groups wait the `min-separation` from when
+it stopped. A member has started its run once it reports `in-progress` for
+the campaign after its release. When the campaign runs again, such a
+member counts in flight and keeps the campaign's veto, also while its
+status is lost, as when its flotilla restarts. So does a member that
+reports `in-progress` after a restart of fleetmgr. It holds a slot and its
+redundancy groups until it is done, or until it stops before its install
+and waits again. After a long pause, the members whose window closed
+meanwhile get the next window of their schedule, in their place in the
+order of the promises: before the members promised that window after them.
+The campaign may raise its concurrency, up to `max-concurrency`, to keep
+the windows it promised. To start a campaign over, delete it and create it
+again.
 
 A change to a running campaign keeps its plan where it can. Once the
 concurrency has risen above `target-concurrency`, it stays there for the
@@ -378,11 +382,16 @@ to prepare again does: past the last start that fits its window, the
 campaign puts its veto back, and the member waits for its next window. A
 member that goes down while it upgrades, as in the reboot of its upgrade,
 keeps its slot, and the plan's alarm names it when it is still down after
-its expected end. When the window of a held member closes, the member gets
-the next window of its schedule, and the plan's alarm names it until it
-starts. Each held member's `device-status` says why in `held`, and
-`held-by` names the device or the flotilla that holds it. The state's
-`held` counts them.
+its expected end. So does a member that started its run and then has no
+status, as when its flotilla restarts: the plan's alarm names it when it
+still has no status after its expected end. Neither a pause nor a veto of
+another holder frees the slot of such a member, and the campaign refuses a
+new `attempt` while the member's attempt has not failed: only removing the
+member, or its device from the fleet, frees its slot. When the window of a
+held member closes, the member gets the next window of its schedule, and
+the plan's alarm names it until it starts. Each held member's
+`device-status` says why in `held`, and `held-by` names the device or the
+flotilla that holds it. The state's `held` counts them.
 
 The plan estimates a member's upgrade from the software type of the `os`
 of its platform, such as `ios-xe`, as its flotilla picks it. The campaign
@@ -410,10 +419,12 @@ the device while its redundant peer has not converged. `device-status`
 shows the device's vetoes, and the member is held as `vetoed`, with the
 veto's holder in `held-by`. The members after it in its redundancy groups
 are held behind it as `group-vetoed`, and the plan's alarms name both. It
-starts when the veto goes. A member that
-gets such a veto after its release waits again, unless its run is past
-its install: a veto never stops an install. A member that a veto stops
-before its install waits again too.
+starts when the veto goes. A member that gets such a veto after its
+release waits again, unless it has started its run: a veto never stops an
+install, and the member keeps its slot, also while its status is lost. A
+member that a veto stops before its install waits again too, and the
+other members of its redundancy groups wait the `min-separation` from
+when it stopped.
 
 A redundancy group's `failure-policy` says what a failed member does to
 the other members. With `continue`, the default, a member that failed or
