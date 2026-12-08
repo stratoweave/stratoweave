@@ -132,7 +132,9 @@ and the logo in the CSS.
   (`start`/`end` as seconds since the Unix epoch, one `device` entry per
   member with `estimated-start` and `estimated-duration`), plus an `alarm`
   list for what does not fit, with one entry per device that fits no
-  window. A released device stays in the window it was released in, with
+  window; the campaign page folds the alarms into one line over the
+  timeline, which opens to the list.
+  A released device stays in the window it was released in, with
   `started`, and `finished` once done, instead of `estimated-start`.
   Members in no plan window are not actuated; the UI shows them as one
   count that expands to the device list. The plan timeline draws these

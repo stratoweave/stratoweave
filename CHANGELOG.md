@@ -330,6 +330,8 @@
 - The web UI's campaign page shows its progress as one bar and one line
   of counts under its header, in place of the progress card, with the
   line of why devices are held under it.
+- The web UI's campaign page folds the plan's alarms into one line, which
+  opens to the list.
 
 ### Dependencies
 

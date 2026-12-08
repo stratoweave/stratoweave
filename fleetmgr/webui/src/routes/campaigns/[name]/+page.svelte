@@ -94,6 +94,7 @@
   let devicesOpen = $state(false);
   let paceOpen = $state(false);
   let onTargetOpen = $state(false);
+  let alarmsOpen = $state(false);
   /** The devices table's filter: '' for all, one status or held kind, the
    * members in no window, or the members whose prepare ahead failed. */
   type RowFilter = '' | `status:${KnownStatus}` | `held:${HeldKind}` | 'unplaced' | 'prepare-failed';
@@ -160,6 +161,7 @@
       devicesOpen = false;
       paceOpen = false;
       onTargetOpen = false;
+      alarmsOpen = false;
       filter = '';
       searchText = '';
       page = 1;
@@ -832,11 +834,20 @@
         <span class="hint">Local time</span>
       </div>
       {#if alarms.length > 0}
-        <ul class="alarms">
-          {#each alarms as alarm, i (i)}
-            <li>{alarm}</li>
-          {/each}
-        </ul>
+        <!-- One line until opened: the timeline, the failed list and the
+             device list say most of it. -->
+        <div class="alarms">
+          <button class="fold names-fold" type="button" aria-expanded={alarmsOpen} onclick={() => (alarmsOpen = !alarmsOpen)}>
+            {alarms.length === 1 ? '1 alarm' : `${alarms.length.toLocaleString()} alarms`}
+          </button>
+          {#if alarmsOpen}
+            <ul class="alarm-list">
+              {#each alarms as alarm, i (i)}
+                <li>{alarm}</li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
       {/if}
       {#if onTarget.length > 0 && onTarget.length !== onTargetDismissed}
         <div class="on-target">
@@ -1387,12 +1398,17 @@
 
   .alarms {
     margin: 0 0 12px;
-    padding: 10px 14px 10px 30px;
+    padding: 8px 14px;
     border-radius: var(--sw-radius-md);
-    border: 1px solid rgb(var(--sw-warning-rgb) / 0.3);
+    border: 1px solid rgb(var(--sw-warning-rgb) / 0.25);
     background: var(--sw-warning-dim);
     color: var(--sw-warning);
     font-size: var(--sw-text-sm);
+  }
+
+  .alarm-list {
+    margin: 8px 0 2px;
+    padding-left: 18px;
   }
 
   .on-target-head {
