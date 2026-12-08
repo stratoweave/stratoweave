@@ -17,10 +17,12 @@ takes input data and returns output data.
 * The **output data** should be typed according to the YANG schema for the next
   layer's input.
 
-The `transform()` function computes its output from the inputs StratoWeave
-passes to it. It can return modeled memory along with its output when the
-transform declares `sw:memory`. Put device RPCs, subscriptions and other side
-effects in a [Transform Actor](#the-transform-actor).
+The `transform()` function cannot have side effects, access other system
+information, subscribe to any data or persist state.
+If you need to do any of those things, you should implement a `Transform`
+Actor instead, which can manage subscriptions and maintain state. See the
+[Transform Actor](#the-transform-actor) section for more details on that
+pattern.
 
 The transform function should always produce the same output for a given input.
 You should not perform any non-deterministic operations such as generating
@@ -159,129 +161,44 @@ class IbgpNeighbor(base.IbgpNeighbor):
 
 ## The Transform Actor
 
-Use a Transform Actor when your service needs to react to device or service
-state. Suppose you want to configure an interface now and enable routing the
-first time the link comes up. In this reactive RFS transform, the actor watches
-the link and the transform function decides which configuration to return.
+When your use case requires side effects, subscriptions, or access to other system information,
+you can implement a `Transform` Actor in combination with a `transform()` method.
 
-### Model the link status and the routing decision
+We distinguish between some common "use cases" for Transform Actors:
 
-Add a `sw:dynstate` container directly under the YANG node that declares your
-transform. Give it the value your actor will report, here `healthy`. To keep
-routing enabled after the link goes down, add a `sw:memory` container with a
-`protocols-enabled` flag. Each interface gets its own values.
+- **Multi-stage transforms**: not all device operations can be completed in a
+single NETCONF configuration transaction. For example, it may be necessary to
+first create some basic system information such as a `hostname`, then execute
+an RPC to generate a certificate signing request, and then write the resulting
+certificate back to the device.
+- **Reactive transforms**: some transform logic needs to react to changes in
+device information such as operational state or inventory. For example, if a
+linecard is inserted into a device, the system may need to automatically create
+some operating mode configuration for that linecard.
+- **State publishing**: A transform can expose state information, modeled as
+config `False` in YANG. The Transform Actor can populate that state information
+based on operational data it has received from device state or the state of
+other transforms it has subscribed to or any other information it has access to.
 
-```yang
-list interface {
-  key name;
-  sw:rfs-transform example.rfs.Interface;
+These use cases are not mutually exclusive, and a single Transform Actor may
+need to do all of these things at once or more.
 
-  leaf name { type string; }
-  container dynstate {
-    sw:dynstate;
-    leaf healthy { type boolean; }
-  }
-  container memory {
-    sw:memory;
-    leaf protocols-enabled { type boolean; }
-  }
-}
-```
+### Reactive transform example
 
-Rebuild after editing the YANG. Import the generated types for the list entry,
-dynstate and memory from your layer's `y_<N>` module. The code below uses the
-aliases `InterfaceEntry`, `InterfaceDynstate` and `InterfaceMemory`.
-See [Generated layer modules](../reference/yang-to-acton.md#transform-layer-modules).
+The [`BaseConfig` RFS transform](https://github.com/stratoweave/stratoweave/blob/main/minisys/src/mini/rfs.act#L75) in minisys configures the
+device's hostname and reacts to changes in its clock. In `on_conf`, the
+Transform Actor subscribes to `/system-state/clock` on devices supporting
+`ietf-system`. The subscription callback stores the observed
+`current-datetime` in the modeled `sw:dynstate` container and calls
+`update_dynstate`. When the dynamic state changes, StratoWeave reruns the
+transform, which writes the observed timestamp to `/system/contact`.
 
-### Watch the interface from your actor
+### State publishing example
 
-Append `Transform` to the class name in your YANG declaration and define the
-actor in the same module. Here that means putting `InterfaceTransform` beside
-`Interface` in `example.rfs`. In `on_conf`, subscribe to the interface named by the
-committed configuration. Here `ietf_oper` refers to the generated device
-module that exposes `ietf-interfaces` operational data.
-
-```acton
-import stratoweave.device as swdev
-import stratoweave.ttt as ttt
-import yang.gdata as gdata
-
-actor InterfaceTransform(path: ttt.Path,
-                         update_dynstate: action(?InterfaceDynstate) -> None,
-                         dynstate: ?InterfaceDynstate,
-                         dev: swdev.DeviceMgr):
-    subs = gdata.SubscriptionManager(swdev.DeviceTreeProvider(dev), str(path))
-    interfaces = ietf_oper.subs.interfaces.interface
-    var closed = False
-
-    def on_status(keys, iface, err):
-        if closed:
-            return
-        if err is not None or iface is None or iface.oper_status is None:
-            update_dynstate(None)
-            return
-        state = InterfaceDynstate()
-        state.healthy = iface.oper_status == "up"
-        update_dynstate(state)
-
-    def on_conf(conf: InterfaceEntry, memory: ?InterfaceMemory):
-        iface = interfaces.entry(conf.name)
-        subs.declare({interfaces.dst(on_status).deliver({
-            iface.subscribe(select=[iface.oper_status], period=5.0)
-        })})
-
-    def shutdown(memory: ?InterfaceMemory):
-        closed = True
-        subs.close()
-```
-
-Send the whole observation with `update_dynstate`, or pass `None` when the
-status is unknown. A changed value reruns your transform. Keep the
-subscription manager in the actor so repeated `on_conf` calls update the
-existing subscription. Close it in `shutdown` when the interface configuration
-is deleted. See [Declaring subscriptions](../reference/subscriptions.md#declaring-subscriptions).
-
-### Use the observation to build configuration
-
-Start with the interface configuration you would normally return. Add routing
-if the latest observation says the link is up or the saved decision says you
-already enabled it. Handle `None` for both inputs on the first call. Replace
-`interface_config` and `configure_protocols` with your device-specific code.
-
-```acton
-class Interface(base.Interface):
-    def transform(self, i, di, memory, dynstate):
-        output = interface_config(i, di)
-        enabled = memory is not None and memory.protocols_enabled == True
-        if dynstate is not None and dynstate.healthy == True:
-            enabled = True
-        if enabled:
-            configure_protocols(output, i.name)
-
-        next_memory = InterfaceMemory()
-        next_memory.protocols_enabled = enabled
-        return output, next_memory
-```
-
-Return the memory you want the next call to receive. StratoWeave commits it
-with the output and restores it on restart when persistence is enabled.
-Return `None` alongside the output to clear memory. If you want routing to
-follow every link change, omit `sw:memory` and return just the output.
-
-To test the decision, call the transform with no observation, then with the
-link up, then down. Pass the memory returned by each call into the next.
-Expect only interface configuration on the first call and routing on both
-later calls. See [Device-aware RFS tests](testing.md#device-aware-rfs-tests).
-
-### Adapt the actor to your service
-
-- **React to another service.** In a regular transform, subscribe to the
-  lower layer through its tree provider. Pass observations to your transform
-  with `update_dynstate` just as you would for device state.
-- **Run an RPC between configuration steps.** For a multi-stage transform,
-  run the RPC from the actor when the device is ready. Pass the result through
-  dynstate and use memory to record a completed step. Keep pending RPCs and
-  timers in actor variables.
-- **Publish status for clients.** Add a `config false` subtree to your YANG
-  model and publish the values with `update_oper`. If you publish status,
-  clear it in `shutdown` by passing `None` to `update_oper`.
+The [`BBInterfaceTransform` actor in sorespo](https://github.com/stratoweave/sorespo/blob/main/src/sorespo/rfs.act#L671) in sorespo publishes the
+operational status of each backbone interface. In `on_conf`, the actor
+subscribes to the vendor-specific interface status on IOS XR, SR Linux or
+ArcOS devices. The subscription callbacks normalize the status to `up`,
+`down` or `unknown` and call `update_oper` to publish it in the modeled
+`config false` leaf `state/oper-status`. Transforms in the upper layers
+combine the status of the two interfaces into an overall backbone link status.
