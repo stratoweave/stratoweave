@@ -79,6 +79,9 @@
   `http.session.idle_timeout_seconds` and
   `http.session.max_lifetime_seconds` set the two times. API clients log in
   with HTTP Basic as before. [#955]
+- `GET /device/<name>/log-file` sends a device's log file as it is,
+  without the rotated files. A system that manages the device for another,
+  like a Fleet Manager flotilla, gets the request as for `log-entries`.
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each

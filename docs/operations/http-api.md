@@ -234,6 +234,20 @@ flotilla's user.
 curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/log-entries?level=error,warning&q=commit"
 ```
 
+### `GET /device/<name>/log-file`
+Returns the device's log file, `devices/<name>.log` in the log directory, as
+it is: `text/plain`, without the rotated files. `Content-Disposition` names
+the file, such as `AMS-CORE-1.log`. Right after a rotation, before the
+device writes again, it returns the newest rotated file, `AMS-CORE-1.log.1`.
+
+A device that has no log file answers `404`, as does a system with an
+empty `log.dir`. On a Fleet Manager top, the request goes on to the
+flotilla, as for `log-entries`.
+
+```sh
+curl -u admin:admin -fOJ "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/log-file"
+```
+
 ### `GET /device/<name>/q`
 Returns the device's configuration queue as JSON.
 
