@@ -75,6 +75,10 @@ these ports:
     fleetmgr         18200         12900
     flotilla-1..10   18201..18210  12901..12910
 
+A flotilla takes its settings only from the command line that the top
+builds, which carries the top's `software.image_dir`. Settings in the top's
+environment, such as `STRATOWEAVE_DB`, apply to the top alone.
+
 `just demo` is `just demo-fleet 100 8 16 10 120-150 3600 all`, and `just
 demo-fleet 100 8 16 10` the same with eight-second installs, for a quick
 run. `just demo-fleet` takes the knobs, a hundred devices by default or
