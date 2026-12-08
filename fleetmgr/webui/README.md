@@ -358,7 +358,10 @@ are visible before anything is actuated. In run the
 controller releases devices a few at a time as their window opens and
 completions come in; the estimated starts follow that release schedule, and
 the campaign page draws them on a timeline, one cell per device, that takes
-the live status as the run passes them. Below it, each device's run is a
+the live status as the run passes them. Pointing at a cell, tapping it,
+or moving to it with the arrow keys names the device and its times under
+the chart; a click, a second tap or Enter opens the device.
+Below it, each device's run is a
 chain of its steps, prepare, pre-check, install, post-check and commit: the
 step running now pulses, a failed step is red with a cross, and a rollback
 shows as ↺ after it; the device's `reason` says why the run stopped. The

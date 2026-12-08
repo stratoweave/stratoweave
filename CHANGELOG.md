@@ -337,6 +337,9 @@
   failed.
 - The web UI's campaign page has a When column in its device tables: each
   device's start and finish from the plan, ~ marking an estimate.
+- The web UI's plan timeline answers the keyboard: the arrow keys move
+  between the devices and show each one under the chart, and Enter opens
+  it.
 
 ### Dependencies
 

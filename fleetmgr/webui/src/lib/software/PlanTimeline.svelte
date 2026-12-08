@@ -29,8 +29,11 @@
     axisSpans,
     axisTicks,
     cellAt,
+    cellOf,
     cellPaths,
+    cellStep,
     columnAt,
+    firstCellFrom,
     fitter,
     holdWindows,
     layoutAt,
@@ -65,7 +68,8 @@
   }
 
   let { plan, rows, prepare = new Map(), now, fitPlan = false, zoomKey, ondevice }: Props = $props();
-  /** Keeps the ids of the stripe patterns apart between timelines. */
+  /** Keeps the ids of the stripe patterns and the keys line apart between
+   * timelines. */
   const uid = $props.id();
 
   // The plan on a wall-clock axis. Each window is a band as wide as its
@@ -487,6 +491,49 @@
     if (!sameHit(hit, hover)) hover = hit;
   }
 
+  // The keys pick a device as a tap does: arrows move between the cells,
+  // Home and End go to the first and the last, Enter opens the device and
+  // Escape lets it go.
+  const MOVES = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+  let layouts = $derived(blocks.map((b) => b.cells));
+
+  function onKey(event: KeyboardEvent): void {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const picked = pinned?.kind === 'device' ? pinned.name : null;
+    if (event.key === 'Enter') {
+      if (picked === null) return;
+      ondevice?.(picked);
+    } else if (event.key === 'Escape') {
+      if (pinned === null) return;
+      pinned = null;
+    } else if (MOVES.has(event.key)) {
+      const at = picked === null ? null : cellOf(layouts, picked);
+      const next = at === null ? firstCellFrom(layouts, viewX + PAD_L) : cellStep(layouts, at, event.key);
+      const d = next === null ? null : cellAt(layouts[next.win], next.col, next.row);
+      if (next !== null && d !== null) {
+        hover = null;
+        pinned = { kind: 'device', name: d.name };
+        keepInView(layouts[next.win].cols[next.col].x);
+      }
+    } else {
+      return;
+    }
+    event.preventDefault();
+  }
+
+  /** Scrolls the chart as far as a cell at x needs to show. */
+  function keepInView(x: number): void {
+    if (scroller === null) return;
+    const left = scroller.scrollLeft;
+    const view = scroller.clientWidth;
+    const to =
+      x < left + PAD_L ? x - PAD_L : x + cells.size > left + view - PAD_R ? x + cells.size - view + PAD_R : left;
+    if (to === left) return;
+    follow = false;
+    scroller.scrollLeft = Math.max(0, to);
+    lastSet = scroller.scrollLeft;
+  }
+
   function onClick(event: MouseEvent): void {
     const hit = hitAt(event);
     if (pointer !== 'touch') {
@@ -549,16 +596,19 @@
   </div>
 {/if}
 
-<!-- Focusable, so Safari scrolls it by keyboard too. -->
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<!-- Focusable, so Safari scrolls it by keyboard too, and the keys move
+     between the cells. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   class="scroller"
   tabindex="0"
   role="region"
   aria-label="Plan timeline"
+  aria-describedby="{uid}-keys"
   bind:this={scroller}
   bind:clientWidth={width}
   onscroll={onScroll}
+  onkeydown={onKey}
 >
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -627,7 +677,8 @@
   </svg>
 </div>
 
-<p class="inspect">
+<span id="{uid}-keys" class="sr-only">Arrow keys move between the devices, Enter opens one.</span>
+<p class="inspect" aria-live="polite">
   {#if info !== null}
     {#if info.kind !== null}{@render swatch(info.kind)}{/if}
     {#if info.kind !== null && pinned?.kind === 'device' && hover === null}
