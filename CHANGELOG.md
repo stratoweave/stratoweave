@@ -164,6 +164,8 @@
 ### Fleet Manager
 - The flotillas write device logs at `debug`. A device's `debug/log-level`
   still sets another level. [#953]
+- The web UI's device log has a Download button that saves the device's
+  log file.
 - The web UI removes devices from a campaign: those selected in the
   campaign page's device table, in one write, or one device from its page
   in the campaign. [#934]

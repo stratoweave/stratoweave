@@ -2,6 +2,7 @@
   // Read-only text with line numbers, a copy button and, given a file name,
   // a download button. Ported from the sorespo web UI without its diff
   // colouring or line wrap.
+  import { saveFile } from '#lib/core/save-file.ts';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
 
   // A whole layer runs to hundreds of thousands of lines, so the text goes in
@@ -87,13 +88,7 @@
   }
 
   function download(): void {
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    // Safari still reads the URL a moment after the click.
-    setTimeout(() => URL.revokeObjectURL(url), 40_000);
+    saveFile(new Blob([content], { type: 'text/plain;charset=utf-8' }), filename);
   }
 </script>
 

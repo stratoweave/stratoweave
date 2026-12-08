@@ -311,9 +311,10 @@ dev.debug.log_level = i.debug.log_level
 A new level applies without a reconnect.
 
 `GET /device/<name>/log-entries` reads the file over HTTP, filtered by level
-and text, and follows what the device writes; see the
-[HTTP inspection API](http-api.md). The Fleet
-Manager web UI shows it on the device page, where the level can be set too.
+and text, and follows what the device writes, and
+`GET /device/<name>/log-file` sends the whole file; see the
+[HTTP inspection API](http-api.md). The Fleet Manager web UI shows the log
+on the device page, where the level can be set and the file downloaded.
 
 ## RFS models still define the service-specific southbound data
 
