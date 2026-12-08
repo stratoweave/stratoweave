@@ -138,7 +138,10 @@ and the logo in the CSS.
   `started`, and `finished` once done, instead of `estimated-start`.
   Members in no plan window are not actuated; the UI shows them as one
   count that expands to the device list. The plan timeline draws these
-  times on the wall clock with a marker for now. With `allow-staging`,
+  times on the wall clock with a marker for now, and the campaign's
+  device tables show each member's times in a When column: its start and
+  finish, ~ before an estimate, and the day when it is not today.
+  With `allow-staging`,
   each plan `device` that prepares ahead also has `prepare-start`, and the
   plan has `prepare-concurrency`, the most members that prepare at once.
   For a campaign that leaves them to the plan and the image list, the form

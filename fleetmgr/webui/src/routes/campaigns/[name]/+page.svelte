@@ -42,6 +42,7 @@
   } from '#lib/software/prepare.ts';
   import { formatClock, formatDayClock } from '#lib/core/time.ts';
   import { budgetText, budgetTip, failureBudget } from '#lib/software/budget.ts';
+  import { planTimes } from '#lib/software/plan-times.ts';
   import { upgradeCounts } from '#lib/software/campaign-images.ts';
   import type { CatalogImage } from '#lib/software/images.ts';
   import { HELD_KINDS, HELD_KIND_LABEL, heldCounts, heldKind, type HeldKind } from '#lib/software/device-state.ts';
@@ -440,6 +441,8 @@
   });
 
   let unplacedSet = $derived(new Set(campaign?.plan?.unplaced ?? []));
+  // Each member's start and finish, for the When column.
+  let times = $derived(planTimes(campaign?.plan ?? null));
   /** When the campaign was complete and freed its members; null while it
    * is not. A new member or a new attempt makes it incomplete again. */
   let completed = $derived(counters?.completed ?? null);
@@ -926,7 +929,7 @@
       </div>
       {#if failedOpen}
         <div class="failed-body">
-          <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} />
+          <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} {times} {now} />
           {#if failedRows.length > FAILED_LIMIT}
             <p class="rate">showing {FAILED_LIMIT} of {failedRows.length}</p>
           {/if}
@@ -1118,6 +1121,7 @@
           select={rowSelection}
           prepare={prepare.size > 0 ? prepare : null}
           {now}
+          {times}
         />
         <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (page = p)} />
         {#if chosen.length > 0}

@@ -335,6 +335,8 @@
 - The web UI's campaign page lists the failed devices right under the
   plan. A device whose rollback failed too comes first, as rollback
   failed.
+- The web UI's campaign page has a When column in its device tables: each
+  device's start and finish from the plan, ~ marking an estimate.
 
 ### Dependencies
 
