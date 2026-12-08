@@ -332,6 +332,9 @@
   line of why devices are held under it.
 - The web UI's campaign page folds the plan's alarms into one line, which
   opens to the list.
+- The web UI's campaign page lists the failed devices right under the
+  plan. A device whose rollback failed too comes first, as rollback
+  failed.
 
 ### Dependencies
 

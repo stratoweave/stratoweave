@@ -32,7 +32,7 @@
     type DeviceStatusRow,
     type Step
   } from '#lib/software/model.ts';
-  import { jobDetail, jobProgress, stageDetail, stageView } from '#lib/software/stages.ts';
+  import { jobDetail, jobProgress, rollbackFailed, stageDetail, stageView } from '#lib/software/stages.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -221,7 +221,7 @@
       </div>
     </div>
     <div class="head-end">
-      <StatusPill status={row.status} raw={row.raw} />
+      <StatusPill status={row.status} raw={row.raw} rollbackFailed={rollbackFailed(row)} />
       <div class="page-actions">
         <button
           class="btn btn-secondary btn-danger-ghost"

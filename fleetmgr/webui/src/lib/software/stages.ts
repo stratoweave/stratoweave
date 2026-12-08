@@ -34,6 +34,12 @@ function rolledBack(row: DeviceStatusRow, rollback: RollbackState): StageView {
   return chain(STEPS.indexOf(row.postcheck.verdict === 'pass' ? 'commit' : 'postcheck'), 'failed', rollback);
 }
 
+/** Whether the run failed and its rollback failed too: the device is in a
+ * state nobody chose, and needs an operator. */
+export function rollbackFailed(row: DeviceStatusRow): boolean {
+  return row.status === 'failed' && row.stage === 'rollback';
+}
+
 /** Whether the member ran the target release before the campaign touched
  * it, so no step ran: up-to-date from the start, not at the end of a run. */
 export function alreadyOnTarget(row: DeviceStatusRow): boolean {

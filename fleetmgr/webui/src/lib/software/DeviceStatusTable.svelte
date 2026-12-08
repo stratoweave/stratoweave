@@ -22,7 +22,7 @@
   import { campaignDeviceHref } from '#lib/software/links.ts';
   import type { DeviceStatusRow } from '#lib/software/model.ts';
   import type { PrepareView } from '#lib/software/prepare.ts';
-  import { jobDetail, jobProgress, stageDetail } from '#lib/software/stages.ts';
+  import { jobDetail, jobProgress, rollbackFailed, stageDetail } from '#lib/software/stages.ts';
   import { formatDayClock } from '#lib/core/time.ts';
 
   interface Props {
@@ -114,7 +114,7 @@
             </td>
           {/if}
           <td><a class="device-name" href={campaignDeviceHref(campaign, row.device)}>{row.device}</a></td>
-          <td><StatusPill status={row.status} raw={row.raw} /></td>
+          <td><StatusPill status={row.status} raw={row.raw} rollbackFailed={rollbackFailed(row)} /></td>
           {#if prepare}
             <td class="prep">
               {#if ahead === null || ahead.state === 'released'}

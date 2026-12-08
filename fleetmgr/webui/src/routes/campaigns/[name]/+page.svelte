@@ -48,7 +48,7 @@
   import { removeMembers, removeText } from '#lib/software/campaign-members.ts';
   import { campaignDeviceHref, campaignHref } from '#lib/software/links.ts';
   import { nameMatcher } from '#lib/software/selection.ts';
-  import { alreadyOnTarget } from '#lib/software/stages.ts';
+  import { alreadyOnTarget, rollbackFailed } from '#lib/software/stages.ts';
   import {
     CAMPAIGN_LIST_ROOT,
     DATA_ROOT,
@@ -415,7 +415,12 @@
     void live.reload();
   }
 
-  let failedRows = $derived((campaign?.deviceStatus ?? []).filter((r) => isFailedStatus(r.status)));
+  // A failed rollback first: its device needs an operator.
+  let failedRows = $derived(
+    (campaign?.deviceStatus ?? [])
+      .filter((r) => isFailedStatus(r.status))
+      .sort((a, b) => Number(rollbackFailed(b)) - Number(rollbackFailed(a)))
+  );
   // The failed members that may be tried again, with their attempts. The
   // rows can still list devices that left the campaign.
   let retryable = $derived.by(() => {
@@ -897,6 +902,39 @@
     </section>
   {/if}
 
+  {#if failedRows.length > 0}
+    <section class="card failed-card">
+      <div class="failed-head">
+        <h2 class="fold-heading">
+          <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
+            Failed or rolled back ({failedRows.length})
+          </button>
+        </h2>
+        {#if retryable.length > 0}
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            disabled={busy}
+            title={retryable.length === 1
+              ? `Try ${retryable[0].name} again`
+              : `Try the ${retryable.length.toLocaleString()} failed devices again`}
+            onclick={() => (confirmAction = 'try')}
+          >
+            Try again
+          </button>
+        {/if}
+      </div>
+      {#if failedOpen}
+        <div class="failed-body">
+          <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} />
+          {#if failedRows.length > FAILED_LIMIT}
+            <p class="rate">showing {FAILED_LIMIT} of {failedRows.length}</p>
+          {/if}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
   {#if planningForm}
     <section class="card">
       <h2 class="fold-heading">
@@ -962,39 +1000,6 @@
               {planningSaving ? 'Saving…' : 'Save'}
             </button>
           </div>
-        </div>
-      {/if}
-    </section>
-  {/if}
-
-  {#if failedRows.length > 0}
-    <section class="card failed-card">
-      <div class="failed-head">
-        <h2 class="fold-heading">
-          <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
-            Failed or rolled back ({failedRows.length})
-          </button>
-        </h2>
-        {#if retryable.length > 0}
-          <button
-            class="btn btn-secondary btn-sm"
-            type="button"
-            disabled={busy}
-            title={retryable.length === 1
-              ? `Try ${retryable[0].name} again`
-              : `Try the ${retryable.length.toLocaleString()} failed devices again`}
-            onclick={() => (confirmAction = 'try')}
-          >
-            Try again
-          </button>
-        {/if}
-      </div>
-      {#if failedOpen}
-        <div class="failed-body">
-          <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} />
-          {#if failedRows.length > FAILED_LIMIT}
-            <p class="rate">showing {FAILED_LIMIT} of {failedRows.length}</p>
-          {/if}
         </div>
       {/if}
     </section>

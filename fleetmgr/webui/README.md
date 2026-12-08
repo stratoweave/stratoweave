@@ -358,8 +358,11 @@ the campaign page draws them on a timeline, one cell per device, that takes
 the live status as the run passes them. Below it, each device's run is a
 chain of its steps, prepare, pre-check, install, post-check and commit: the
 step running now pulses, a failed step is red with a cross, and a rollback
-shows as ↺ after it; the device's `reason` says why the run stopped. A
-run whose prepare failed for a transient reason waits at prepare, and its
+shows as ↺ after it; the device's `reason` says why the run stopped. The
+campaign page lists its failed devices right under the plan. A run whose
+rollback failed too is rollback failed, and comes first: its device needs
+an operator.
+A run whose prepare failed for a transient reason waits at prepare, and its
 detail says that it waits to prepare again, with the device's message. A
 device that a campaign freed after a rollback keeps no check verdicts: its
 post-check and commit show as not known, with a dashed ring. A
