@@ -175,10 +175,34 @@ runs, is in the IOS XE section of `docs/reference/software-upgrade.md`.
 A member's `device-status` shows the attempt that counts for the member.
 Of the attempts that its device reports for the campaign's name, that is
 the one `in-progress`, and else the member's `attempt` for the member's
-target release. Its `attempt` says which one. A member whose device has
-not answered that attempt shows `pending`, and the counters do not count
-it. A member that runs its target release already answers `up-to-date`:
-`succeeded` counts it, and `up-to-date` counts it again.
+target release. Its `attempt` says which one. A member that runs its
+target release already answers `up-to-date`: `succeeded` counts it, and
+`up-to-date` counts it again.
+
+A member's result is the last final status that its device reported for
+the member's attempt. A status that says nothing new leaves the result as
+it is: a status that is not final, no status, or a status that is lost, as
+when the flotilla of a device that failed restarts and the device answers
+`upgrade-needed` again. Only another final status of the attempt, a new
+attempt or removing the member changes the result. So does another image
+or version of its image, or its device leaving the fleet, for a member
+that the campaign has not let prepare or released, unless the result is a
+failed rollback or `not-started`. While a member has a result, its
+`device-status` shows it with the attempt that its device reported with
+it, the counters count it, and the campaign does not release the
+member again. A member without a result whose device has not answered
+shows `pending`, and the counters do not count it.
+
+A restart of fleetmgr keeps the result of each member that failed, rolled
+back or did not start. The campaign saves these failures at most once every
+N seconds, where N is the number of its members in thousands, from 1 to
+30. After the restart, the member keeps its failure, and its
+`device-status` shows the attempt, status, stage and reason. A failure can
+be lost when it comes less than about 2N seconds before fleetmgr stops:
+the campaign can then release that member again in the same attempt. In
+the same way, a failure that an edit takes away less than about N seconds
+before fleetmgr stops can come back: that member then stays failed until
+it gets a new attempt.
 
 A member answers the campaign's target with `upgrade-needed` or a final
 status, and the campaign releases a member only once it answers
@@ -219,22 +243,21 @@ is not in the fleet nothing, so two campaigns can name it. The edit that
 adds such a device to the fleet then fails with the same error, while two
 campaigns that have not freed it name it.
 
-A campaign in `run` is complete when every member is done: the attempt
-that counts for it has a final status, also when it failed, and it is not
-in flight. The campaign then frees its members, all in one commit: it
-keeps each member's result in its memory and writes nothing more to their
-devices, so another campaign can acquire them, also in the edit that
-removes them from this one. A freed member's `device-status` shows its
-result, with `freed` and `finished`, and nothing that its device reports.
-The counters count the results, and `state/completed` is when the campaign
-freed its members. Each member that is not done keeps the campaign
-incomplete. A member that cannot start, such as one held by
-`failure-budget`, one that is not in the fleet or one with no window
-before the deadline, keeps it incomplete until an operator removes the
-member or lifts what holds it. Only `run` completes a campaign: a campaign
-in `plan` whose members are all up to date completes when it is set to
-`run`. A restart of fleetmgr keeps the results and frees nothing again;
-the plan then shows the freed members in no window.
+A campaign in `run` is complete when every member is done: it has a
+result, also a failure, and it is not in flight. The campaign then frees
+its members, all in one commit: it keeps each member's result in its
+memory and writes nothing more to their devices, so another campaign can
+acquire them, also in the edit that removes them from this one. A freed
+member's `device-status` shows its result, with `freed` and `finished`,
+and nothing that its device reports. The counters count the results, and
+`state/completed` is when the campaign freed its members. Each member that
+is not done keeps the campaign incomplete. A member that cannot start,
+such as one held by `failure-budget`, one that is not in the fleet or one
+with no window before the deadline, keeps it incomplete until an operator
+removes the member or lifts what holds it. Only `run` completes a
+campaign: a campaign in `plan` whose members are all up to date completes
+when it is set to `run`. A restart of fleetmgr keeps the results and frees
+nothing again; the plan then shows the freed members in no window.
 
 A new `attempt` for a freed member whose attempt failed acquires its
 device again, and so does adding a member: the campaign is incomplete
@@ -316,25 +339,30 @@ with "upgrade-campaign NAME gives no new attempt to DEVICES: the attempt of
 each has not failed". To prepare a member again without a new attempt,
 change its `prepare-attempt` instead.
 
+One edit can give a new attempt to several members whose attempt failed,
+freed or not, such as `cpe-0035`, `cpe-0036` and `cpe-0010` in `just
+demo`. The `async` header makes the write return once it commits, as the
+web UI's writes do:
+
+    curl -u admin:admin -X PATCH -H "Content-Type: application/yang-data+json" \
+      -H "async: true" -d '{"software:software": {"upgrade-campaign": [
+        {"name": "fleet-upgrade", "device": [{"name": "cpe-0035", "attempt": 1},
+          {"name": "cpe-0036", "attempt": 1}, {"name": "cpe-0010", "attempt": 1}]}]}}' \
+      http://127.0.0.1:18200/restconf/data
+
 With `failure-budget`, a campaign stops its releases when too many members
 fail. The budget is a percent of the members the campaign has, rounded
 down to whole devices: at 0.5, 5 of 1000 members may fail, and at 1, none
-of 50. A member has failed while its status for the campaign's intent is
-`failed`, `rolled-back` or `not-started`, as the `failed` counter counts
-it, and while its rollback failed, also when its status is lost, until its
-device reports another final status, it gets a new attempt, or it leaves
-the campaign. A pause keeps the count. A restart of fleetmgr keeps the
-failures of the freed members, whose results the campaign saves, and loses
-the others, because the device status is not saved: a failed member that
-is not freed answers again, and the campaign can release it. When more
-members have failed than the budget, no member starts or prepares: the
-members in flight finish, the others keep their windows, and the plan's
-alarm says "N device(s) failed, more than the failure budget of M: no more
-devices start". To go on, raise or remove the budget, or give failed
-members a new attempt or remove them. A member with a new attempt no
-longer counts as failed. Each member removed also makes the budget
-smaller: at 2 percent, 3 failed members of 100 stop the releases, and 2 of
-99 still do.
+of 50. A member has failed while its result is `failed`, `rolled-back` or
+`not-started`, as the `failed` counter counts it. A pause and a restart of
+fleetmgr keep the count. When more members have failed than the budget, no
+member starts or prepares: the members in flight finish, the others keep
+their windows, and the plan's alarm says "N device(s) failed, more than
+the failure budget of M: no more devices start". To go on, raise or remove
+the budget, or give failed members a new attempt or remove them. A member
+with a new attempt no longer counts as failed. Each member removed also
+makes the budget smaller: at 2 percent, 3 failed members of 100 stop the
+releases, and 2 of 99 still do.
 
 A member is down while its flotilla is not connected to it, or while the
 top is not connected to its flotilla. A member that has not connected

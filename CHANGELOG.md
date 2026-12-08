@@ -251,6 +251,25 @@
   one in solid red, also in the legend, so the two differ for colour-blind
   eyes too. Before, rolled back was a slightly darker red and looked like
   failed.
+- A campaign member's result is the last final status that its device
+  reported for the member's attempt. A status that says nothing new leaves
+  it: a status that is not final, no status, or a lost status, as when the
+  device's flotilla restarts. Only another final status of the attempt, a
+  new attempt or removing the member changes it. So does another image or
+  version of its image, or its device leaving the fleet, for a member that
+  the campaign has not let prepare or released, unless the result is a
+  failed rollback or `not-started`. While the member has its result, it
+  stays done and does not upgrade again in the campaign, `device-status`
+  shows the result, the counters count it, a failure counts against the
+  failure budget and holds its redundancy groups, and the campaign
+  completes with it. Before, a lost status took the result away unless the
+  rollback had failed: the member waited again, and one that failed could
+  upgrade again.
+- A restart of fleetmgr keeps the failures of the campaign members that the
+  campaign has not freed. Such a member stays done and failed, counts
+  against the failure budget and holds its redundancy groups, and an edit
+  can give it a new attempt. Before, such a member upgraded again in the
+  same attempt, and an edit that gave it a new attempt failed.
 
 ### Dependencies
 
