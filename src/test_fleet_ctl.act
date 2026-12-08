@@ -2707,25 +2707,30 @@ def _test_a_pause_starts_no_burst_at_a_stagger():
 
 def _test_a_finished_device_keeps_the_veto_at_the_resume():
     """d0 starts at 0 and reports in-progress at 10, and the run pauses. In
-    the pause d0 finishes, still upgrades, or stops before its install.
-    When the run goes on at 700, the campaign lifts the veto of no device
-    before the decision then: upgrading() leaves d0 out while its report
-    has not counted, while it upgrades from before the pause, and once it
-    is taken back. The decision at 700 counts d0 done and starts d1, keeps
-    d0 in flight, or starts d0 again: only a device that it starts runs an
-    upgrade."""
+    the pause d0 finishes, still upgrades, stops before its install, or
+    loses its status. When the run goes on at 700, the campaign lifts the
+    veto of no device before the decision then: upgrading() leaves d0 out
+    while its report has not counted, while it upgrades from before the
+    pause, and once it is taken back. The decision at 700 counts d0 done
+    and starts d1, keeps d0 in flight, or starts d0 again: only a device
+    that it starts runs an upgrade. A d0 that lost its status has no
+    in-progress when the run goes on, so the run takes it back too: it has
+    not answered, and the decision at 700 starts d1."""
     # (case, d0's report in the pause, the devices in flight at 700, the
     # devices upgrading at 700 before and after the decision)
     cases: list[(str, ?str, list[str], list[str], list[str])] = [
         ("finished", "succeeded", ["d0"], [], ["d1"]),
         ("upgrading", None, ["d0"], [], []),
         ("stopped", "upgrade-needed", [], [], ["d0"]),
+        ("status lost", None, [], [], ["d1"]),
     ]
     for case in cases:
         c = open_window(2, 1, 1)
         testing.assertEqual(c.decide(0).started, ["d0"], case.0)
         c.report("d0", "in-progress", 10)
         c.stop()
+        if case.0 == "status lost":
+            c.lost("d0")
         status = case.1
         if status is not None:
             c.report("d0", status, 500)
@@ -3805,6 +3810,280 @@ def _test_a_released_member_with_a_veto_of_another_holder_waits_again():
         s = c.decide(40)
         testing.assertEqual(s.started, ["b"], case.0)
         testing.assertEqual(s.plan.why.get("a"), ("vetoed", "health"), case.0)
+
+
+def losses() -> list[str]:
+    """The ways in which the status of a device in flight goes, as
+    lose_status() takes them."""
+    return ["no status", "unknown", "unknown, the run waits", "lost", "every status lost"]
+
+
+def lose_status(c: Controller, name: str, how: str, at: int, others: list[str]) -> None:
+    """Make the status of the device name go at time at, as how says. The
+    device reports "no status" or "unknown". With "unknown, the run
+    waits", it reports unknown and that its run waits, as the campaign
+    gives an unknown status. With "lost", it loses its status. With "every
+    status lost", every device loses its status, and then each device in
+    others answers again that it needs the upgrade."""
+    if how == "no status":
+        c.report(name, None, at)
+    elif how == "unknown":
+        c.report(name, "unknown", at)
+    elif how == "unknown, the run waits":
+        c.report(name, "unknown", at)
+        c.report_prepare_wait(name, True, at)
+    elif how == "lost":
+        c.lost(name)
+    else:
+        c.lost_all()
+        for o in others:
+            c.report(o, "upgrade-needed", at)
+
+
+def go_on(c: Controller, name: str, event: str) -> list[str]:
+    """Take the event on c, decide, and return the devices that start.
+    "pause" stops the run at 200 and starts it again at 300, and decides
+    then. "veto that goes" gives the device name a veto of another holder
+    at 200, decides then, and takes the veto away at 250; "veto that stays"
+    gives it one that stays, and decides at 200. "none" decides at 300."""
+    if event == "pause":
+        c.stop()
+        c.start()
+        return c.decide(300).started
+    if event == "veto that goes" or event == "veto that stays":
+        c.set_vetoed(name, "health")
+        started = c.decide(200).started
+        if event == "veto that goes":
+            c.set_vetoed(name, "")
+        return started
+    return c.decide(300).started
+
+
+def start_of(c: Controller, name: str, t: int, until: int) -> int:
+    """Decide at t and at each wake after it, up to until, and return when
+    the device name was released, or -1 when it is not released then."""
+    at = t
+    while at >= 0 and at <= until and not c.is_released(name):
+        nxt = c.decide(at).wake
+        if nxt <= at:
+            break
+        at = nxt
+    r = c.release_time(name)
+    return r if r is not None else -1
+
+
+def _test_a_member_in_flight_whose_status_is_lost_through_a_pause_or_a_veto():
+    """One at a time, in a window that never closes. d0 starts at 0 and
+    reports in-progress at 10. At 100 its status goes, in each way of
+    losses(). Each way gives the same, but a run that waited in its flight
+    gives no pace sample. With nothing more, d0 stays in flight, and d1
+    does not start at 300. When d0 succeeds at 700, the step then counts
+    it done, as an upgrade of 700 s, and d1 starts. When d0 answers
+    upgrade-needed, it stays in flight, as it has no veto.
+    When the run pauses at 200 and goes on at 300, or d0 gets a veto of
+    another holder at 200, d0 has no in-progress then. So the run takes it
+    back: it waits again in the window it was released in, and it has not
+    answered. d1 takes its slot, at 300 after the pause, or at 200 at the
+    veto, whether the veto goes at 250 or stays. When d0 then succeeds at
+    700, it is done without a release, and gives no pace sample. When it
+    answers upgrade-needed, it waits, as d1 is in flight."""
+    # (the event, d0's report at 700, the devices that start at the event's
+    # decision and at 700, the release times, the devices resumed, the done
+    # times and the observed pace after the decision at 700)
+    cases: list[(str, ?str, list[str], list[str], dict[str, int], list[str],
+                 dict[str, int], int)] = [
+        ("none", None, [], [], {"d0": 0}, [], {}, 600),
+        ("none", "succeeded", [], ["d1"], {"d0": 0, "d1": 700}, [], {"d0": 700}, 700),
+        ("none", "upgrade-needed", [], [], {"d0": 0}, [], {}, 600),
+        ("pause", None, ["d1"], [], {"d1": 300}, [], {}, 600),
+        ("pause", "succeeded", ["d1"], [], {"d1": 300}, [], {}, 600),
+        ("pause", "upgrade-needed", ["d1"], [], {"d1": 300}, [], {}, 600),
+        ("veto that goes", None, ["d1"], [], {"d1": 200}, [], {}, 600),
+        ("veto that goes", "succeeded", ["d1"], [], {"d1": 200}, [], {}, 600),
+        ("veto that goes", "upgrade-needed", ["d1"], [], {"d1": 200}, [], {}, 600),
+        ("veto that stays", None, ["d1"], [], {"d1": 200}, [], {}, 600),
+        ("veto that stays", "succeeded", ["d1"], [], {"d1": 200}, [], {}, 600),
+        ("veto that stays", "upgrade-needed", ["d1"], [], {"d1": 200}, [], {}, 600),
+    ]
+    for case in cases:
+        for how in losses():
+            label = "{how}, {case.0}, then {case.1}"
+            c = open_window(2, 1, 1)
+            testing.assertEqual(c.decide(0).started, ["d0"], label)
+            c.report("d0", "in-progress", 10)
+            lose_status(c, "d0", how, 100, ["d1"])
+            testing.assertEqual(go_on(c, "d0", case.0), case.2, label)
+            status = case.1
+            if status is not None:
+                c.report("d0", status, 700)
+            testing.assertEqual(c.decide(700).started, case.3, label)
+            testing.assertEqual(c.release_times(), case.4, label)
+            testing.assertEqual(sorted(list(c.resumed_devices())), case.5, label)
+            testing.assertEqual(c.done_times(), case.6, label)
+            # A run that waited in its flight gives no pace sample.
+            pace = 600 if how == "unknown, the run waits" else case.7
+            testing.assertEqual(c.observed_s, pace, label)
+
+
+def _test_a_resumed_member_whose_status_is_lost_through_a_pause_or_a_veto():
+    """One at a time, in a window that never closes. d0 reports
+    in-progress at 10 to a run that has not released it, as after a
+    restart, and the run takes it in flight then and keeps holding it
+    (resumed). Or d0 starts at 0, reports in-progress at 10, and the run
+    pauses and goes on at 50, and keeps holding it (resumed). Or d0 starts
+    at 0, reports in-progress at 10, and the run does not pause
+    (released). At 100 d0's status goes, in each way of losses(). Then the
+    run pauses at 200 and goes on at 300, or d0 gets a veto of another
+    holder at 200 that stays. d0 has no in-progress then, so the run takes
+    it back, and d1 takes its slot. Only in the released row does d0 then
+    report in-progress again, at 400, after the pause: the run takes it in
+    flight again at 400. Then d0 and d1 are both in flight, at a
+    concurrency of one."""
+    # (how d0 comes in flight, the event, whether d0 reports in-progress at
+    # 400, the devices that start at the event's decision, the release
+    # times and the devices resumed after that)
+    cases: list[(str, str, bool, list[str], dict[str, int], list[str])] = [
+        ("after a restart", "pause", False, ["d1"], {"d1": 300}, []),
+        ("after a restart", "veto that stays", False, ["d1"], {"d1": 200}, []),
+        ("after a pause", "pause", False, ["d1"], {"d1": 300}, []),
+        ("after a pause", "veto that stays", False, ["d1"], {"d1": 200}, []),
+        ("released", "pause", True, ["d1"], {"d0": 400, "d1": 300}, ["d0"]),
+    ]
+    for case in cases:
+        for how in losses():
+            label = "{how}, {case.0}, {case.1}, in-progress at 400 {case.2}"
+            c = open_window(2, 1, 1)
+            if case.0 == "after a restart":
+                c.report("d0", "in-progress", 10)
+            else:
+                testing.assertEqual(c.decide(0).started, ["d0"], label)
+                c.report("d0", "in-progress", 10)
+                if case.0 == "after a pause":
+                    c.stop()
+                    c.start()
+                    testing.assertEqual(c.decide(50).started, [], label)
+            lose_status(c, "d0", how, 100, ["d1"])
+            testing.assertEqual(go_on(c, "d0", case.1), case.3, label)
+            if case.2:
+                c.report("d0", "in-progress", 400)
+            testing.assertEqual(c.release_times(), case.4, label)
+            testing.assertEqual(sorted(list(c.resumed_devices())), case.5, label)
+
+
+def joined_in_flight(sep: int) -> Controller:
+    """b alone in g, two at a time with the ramp at two, in a window that
+    never closes. b starts at 0 and reports in-progress at 10. An operator
+    then adds a to the campaign and to g, before b, with a min-separation
+    of sep s, and a answers upgrade-needed at 50: b in flight holds it."""
+    wins = [("w", 0, fleet_ctl.OPEN_END)]
+    c = controller(wins, [("b", 600, "w")], 2, 2, groups={"g": ["b"]}, priority={"b": 2},
+                   rung=2)
+    testing.assertEqual(c.decide(0).started, ["b"])
+    c.report("b", "in-progress", 10)
+    c.configure(wins, [("a", 600, "w"), ("b", 600, "w")], 2, 2, False, 0, 600,
+                {"g": ["a", "b"]}, {"a": 1, "b": 2}, {"g": (False, sep)})
+    c.report("a", "upgrade-needed", 50)
+    testing.assertEqual(c.decide(50).started, [])
+    return c
+
+
+def _test_a_group_member_in_flight_whose_status_is_lost_through_a_pause_or_a_veto():
+    """joined_in_flight(3600): b upgrades, and holds a, which is before it
+    in g. At 100 b's status goes, in each way of losses(), and a answers
+    again when every status is lost. With nothing more, b stays in flight
+    and holds a. When b then succeeds at 700, a starts at 4300, the
+    min-separation after b. When b answers upgrade-needed, b stays in
+    flight, and a waits. When the run pauses at 200 and goes on at 300, or
+    b gets a veto of another holder at 200 that goes at 250 or stays, b
+    has no in-progress then. So the run takes b back, and b no longer
+    holds a: a starts at 300 after the pause, or at 200 at the veto, while
+    b's device can still upgrade."""
+    # (the event, b's report at 700, the devices that start at the event's
+    # decision, when a starts, -1 for not by 5000)
+    cases: list[(str, str, list[str], int)] = [
+        ("none", "succeeded", [], 4300),
+        ("none", "upgrade-needed", [], -1),
+        ("pause", "succeeded", ["a"], 300),
+        ("pause", "upgrade-needed", ["a"], 300),
+        ("veto that goes", "succeeded", ["a"], 200),
+        ("veto that goes", "upgrade-needed", ["a"], 200),
+        ("veto that stays", "succeeded", ["a"], 200),
+        ("veto that stays", "upgrade-needed", ["a"], 200),
+    ]
+    for case in cases:
+        for how in losses():
+            label = "{how}, {case.0}, then {case.1}"
+            c = joined_in_flight(HOUR)
+            lose_status(c, "b", how, 100, ["a"])
+            testing.assertEqual(go_on(c, "b", case.0), case.2, label)
+            c.report("b", case.1, 700)
+            testing.assertEqual(start_of(c, "a", 700, 5000), case.3, label)
+
+
+def _test_a_group_member_that_stops_before_its_install():
+    """joined_in_flight(3600): b upgrades, and holds a, which is before it
+    in g. Then b answers upgrade-needed: its run stopped before its
+    install. After a pause, or while b has a veto of another holder, the
+    run takes b back. Then a no longer waits for b: a's gate is 0, and a
+    starts at the decision then. The same occurs when b answers in a
+    pause, before the run goes on at 300: b has no in-progress then, so
+    the run takes it back. Without a pause or a veto, b stays in flight and
+    holds a."""
+    # (case, the time of the decision after b's answer, the gate of a after
+    # the answer, and the devices that start at that decision)
+    cases: list[(str, int, int, list[str])] = [
+        ("a pause, then the answer", 700, 0, ["a"]),
+        ("the answer in a pause", 300, 0, ["a"]),
+        ("a veto of another holder, then the answer", 700, 0, ["a"]),
+        ("the answer alone", 700, -1, []),
+    ]
+    for case in cases:
+        label = case.0
+        c = joined_in_flight(HOUR)
+        if case.0 == "a pause, then the answer":
+            testing.assertEqual(go_on(c, "b", "pause"), [], label)
+            c.report("b", "upgrade-needed", 700)
+        elif case.0 == "the answer in a pause":
+            c.stop()
+            c.report("b", "upgrade-needed", 250)
+            c.start()
+        elif case.0 == "a veto of another holder, then the answer":
+            testing.assertEqual(go_on(c, "b", "veto that stays"), [], label)
+            c.report("b", "upgrade-needed", 700)
+        else:
+            c.report("b", "upgrade-needed", 700)
+        testing.assertEqual(c.gate(c.known("a")), case.2, label)
+        testing.assertEqual(c.decide(case.1).started, case.3, label)
+
+
+def _test_a_held_waiting_run_that_stops_before_its_install_in_a_group():
+    """b alone in g, two at a time with the ramp at two, in a window from 0
+    to 7200 and again a day later. b starts at 0 and reports in-progress,
+    and its run waits to try its prepare again. An operator then adds a to
+    the campaign and to g, before b, with a min-separation of 1 h, and a
+    answers upgrade-needed at 50. The decision at 6301 holds b's run, as a
+    try no longer fits its window. b then answers upgrade-needed at 6310:
+    it stopped before its install, and it waits again. a no longer waits
+    for b: its gate is 0. A start at 6310 does not fit the first window,
+    so a starts when the next window opens."""
+    wins = daily("w", 0, 2 * HOUR, 2)
+    c = controller(wins, [("b", 600, "w")], 2, 2, groups={"g": ["b"]}, priority={"b": 2},
+                   rung=2)
+    testing.assertEqual(c.decide(0).started, ["b"])
+    c.report("b", "in-progress", 0)
+    c.report_prepare_wait("b", True, 0)
+    c.configure(wins, [("a", 600, "w"), ("b", 600, "w")], 2, 2, False, 0, 600,
+                {"g": ["a", "b"]}, {"a": 1, "b": 2}, {"g": (False, HOUR)})
+    c.report("a", "upgrade-needed", 50)
+    testing.assertEqual(c.decide(50).started, [])
+    testing.assertEqual(c.decide(6301).started, [])
+    testing.assertEqual(sorted(list(c.resumed_devices())), ["b"])
+    c.report("b", "upgrade-needed", 6310)
+    c.report_prepare_wait("b", False, 6310)
+    testing.assertEqual(c.is_released("b"), False)
+    testing.assertEqual(c.gate(c.known("a")), 0)
+    testing.assertEqual(c.decide(6310).started, [])
+    testing.assertEqual(start_of(c, "a", 6310, 2 * DAY), DAY)
 
 
 def _test_a_failure_holds_its_group_by_the_group_failure_policy():
@@ -4890,6 +5169,221 @@ def _test_a_member_that_waits_for_a_member_after_it_follows_its_changes():
                                 label)
             testing.assertEqual(c.decide(at - 1).started, [], label)
             testing.assertEqual(c.decide(at).started, ["a"], label)
+
+
+def group_mate(state: str) -> Controller:
+    """m and w pack in g with a min-separation of 1 h, one at a time, in a
+    window that never closes. At 700, w waits for m, which is in state.
+    With "released and done", m starts at 0 and succeeds at 600. With
+    "released and failed, the group goes on", m fails at 600. In the other
+    states, a new controller hears m before its first decision, as after
+    a restart, and w answers upgrade-needed at 700. With "succeeded
+    before", m reports succeeded at 650, as the campaign gives a success
+    from before the restart. With "up to date", m answers up-to-date at
+    650, and with "waiting", m answers upgrade-needed at 650. m goes first
+    in g, unless the state ends in "after the waiting member"."""
+    devs = [("m", 600, "w"), ("w", 600, "w")]
+    wins = [("w", 0, fleet_ctl.OPEN_END)]
+    groups = {"g": ["m", "w"]}
+    separation = {"g": (False, HOUR)}
+    if state.startswith("released"):
+        c = controller(wins, devs, 1, 1, groups=groups, priority={"m": 1, "w": 2},
+                       separation=separation)
+        testing.assertEqual(c.decide(0).started, ["m"], state)
+        c.report("m", "failed" if "failed" in state else "succeeded", 600)
+        testing.assertEqual(c.decide(600).started, [], state)
+        return c
+    priority = {"m": 1, "w": 2}
+    if state.endswith("after the waiting member"):
+        priority = {"w": 1, "m": 2}
+    c = Controller()
+    c.configure(wins, devs, 1, 1, False, 0, 600, groups, priority, separation)
+    status = "upgrade-needed"
+    if state.startswith("succeeded"):
+        status = "succeeded"
+    elif state.startswith("up to date"):
+        status = "up-to-date"
+    c.report("m", status, 650)
+    c.report("w", "upgrade-needed", 700)
+    c.start()
+    return c
+
+
+def _test_the_min_separation_after_a_group_mate_whose_device_tells_a_boot():
+    """group_mate(): m and w pack in g with a min-separation of 1 h, and
+    at 700 w waits for m. At 700 m's device tells when it last booted: at
+    300, before m's end or report; at 700, after it; or at 5000, later
+    than the time it tells it. Or the device tells no boot. Only the boot
+    of an m done without a release counts. A released m stays done at the
+    end of its upgrade, at 600, so w starts at 4200 for each boot. An m
+    with a success from before a restart is done at its boot, or at its
+    report without a boot, and w starts the min-separation after that.
+    This also occurs when m comes after w in g, and for an m up to date
+    before w. w does not wait for an m up to date after w, or for an m
+    that waits after w, whatever the boot: w starts at once, at 700. The
+    run and its plan start w at its gate."""
+    # (m's state, w's gate for each boot of BOOTS)
+    cases: list[(str, list[int])] = [
+        ("released and done", [4200, 4200, 4200, 4200]),
+        ("released and failed, the group goes on", [4200, 4200, 4200, 4200]),
+        ("succeeded before", [4250, 3900, 4300, 8600]),
+        ("succeeded before, after the waiting member", [4250, 3900, 4300, 8600]),
+        ("up to date", [4250, 3900, 4300, 8600]),
+        ("up to date, after the waiting member", [0, 0, 0, 0]),
+        ("waiting, after the waiting member", [0, 0, 0, 0]),
+    ]
+    boots: list[?int] = [None, 300, 700, 5000]
+    for case in cases:
+        for i in range(len(boots)):
+            boot = boots[i]
+            label = "{case.0}, boot {boot}"
+            c = group_mate(case.0)
+            c.report_last_boot("m", boot)
+            at = case.1[i]
+            testing.assertEqual(c.gate(c.known("w")), at, label)
+            s = c.decide(700)
+            if at <= 700:
+                testing.assertEqual(s.started, ["w"], label)
+            else:
+                testing.assertEqual((s.started, s.plan.starts.get_def("w", (-1, -1)).1),
+                                    ([], at), label)
+                testing.assertEqual(c.decide(at - 1).started, [], label)
+                testing.assertEqual(c.decide(at).started, ["w"], label)
+
+
+def _test_a_spread_group_after_a_done_member_whose_device_tells_a_later_boot():
+    """r1, r2 and r3 spread with a min-separation of 84000 s, then 97
+    devices in no group, all of 10 min, in a 1 h window every day, 10 at
+    once with the ramp at 10. The run starts r1 at 0, and r1 succeeds at
+    600. At 3000, r1's device tells that it booted at 3000, or it tells no
+    boot. r1 stays done at 600 in each case. So the plan at 3000 puts r2
+    and r3 in the same windows, and r2 starts when its window opens, at
+    86400. The run starts each device where that plan says."""
+    devs = [("r1", 600, "day"), ("r2", 600, "day"), ("r3", 600, "day")] \
+           + devices("d", 97, 600, "day")
+    # (r1's last boot, or None, the window and the start of r2 and of r3
+    # in the plan)
+    cases: list[(?int, dict[str, (int, int)])] = [
+        (None, {"r2": (1, 86400), "r3": (2, 172800)}),
+        (3000, {"r2": (1, 86400), "r3": (2, 172800)}),
+    ]
+    for case in cases:
+        label = str(case.0)
+        c = controller(daily("day", 0, HOUR, 9), devs, 10, 10, debounce=1,
+                       groups={"g": ["r1", "r2", "r3"]}, priority={"r1": 1, "r2": 2, "r3": 3},
+                       separation={"g": (True, 84000)}, rung=10)
+        out = sim.drive(c, 0, {}, 2999)
+        testing.assertEqual((c.release_time("r1"), c.done_time("r1")), (0, 600), label)
+        last = out[-1].t
+        flying: list[(int, str)] = []
+        for d in out:
+            for name in d.started:
+                if d.t + 600 > last:
+                    if d.t + 600 <= 3000:
+                        c.report(name, "succeeded", d.t + 600)
+                    else:
+                        flying.append((d.t + 600, name))
+        c.report_last_boot("r1", case.0)
+        before = c.released_devices()
+        p = c.plan(3000)
+        testing.assertEqual({n: s for n, s in p.starts.items() if n in ["r2", "r3"]}, case.1,
+                            label)
+        testing.assertEqual(p.alarms, [], label)
+        sim.drive(c, 3000, {}, 30 * DAY, flying)
+        planned = sim.planned(c, p)
+        testing.assertEqual({n: s for n, s in sim.started(c).items() if n not in before},
+                            {n: s for n, s in planned.items() if n not in before}, label)
+
+
+def _test_a_new_attempt_after_a_restart_in_a_group():
+    """r1 and r2 pack in g with a min-separation of 1 h, one at a time, in a
+    window that never closes, and r1 goes first in g, or r2 does. g goes on
+    after a failure. After a restart of fleetmgr, a new controller hears
+    that r1 rolled back at 600. It hears that r2 rolled back, succeeded or
+    is up to date at 4800, as the campaign gives the failures that its
+    dynstate keeps and the answers of the devices. r1 gets a new attempt
+    at 5000, and answers upgrade-needed at 5010, or at 5110 when r2 leaves
+    the campaign, joins it again and reports again at 5100. When r2 is
+    done without a release with a final status other than up-to-date, r1
+    waits the min-separation from r2's done time, to 8400. When r2 also
+    gets a new attempt, leaves the campaign and joins it again, or gets a
+    new target, r2 forgets that done time. The controller saw no upgrade
+    of r2, so r2 keeps no end of an upgrade: r1 starts at once, also when
+    r2's device booted at 4790. An r2 that is up to date does not hold r1,
+    also when it answers up-to-date again after it joins again. With r2
+    first in g, r1 waits the min-separation from r2's report after it
+    joins again, to 8700."""
+    devs = [("r1", 600, "w"), ("r2", 600, "w")]
+    wins = [("w", 0, fleet_ctl.OPEN_END)]
+    groups = {"g": ["r1", "r2"]}
+    separation = {"g": (False, HOUR)}
+    # (case, r2's final status at 4800, r2's last boot or None, what r2
+    # does at 5000, r2's report after that, whether r1 goes first in g,
+    # r1's gate after its answer)
+    cases: list[(str, str, ?int, str, str, bool, int)] = [
+        ("rolled back, kept", "rolled-back", None, "", "", True, 8400),
+        ("rolled back, a new attempt", "rolled-back", None, "new attempt", "upgrade-needed",
+         True, 0),
+        ("rolled back, booted, a new attempt", "rolled-back", 4790, "new attempt",
+         "upgrade-needed", True, 0),
+        ("rolled back, leaves and joins again", "rolled-back", None, "leaves", "upgrade-needed",
+         True, 0),
+        ("rolled back, a new target", "rolled-back", None, "new target", "upgrade-needed", True,
+         0),
+        ("succeeded, kept", "succeeded", None, "", "", True, 8400),
+        ("succeeded, leaves and joins again", "succeeded", None, "leaves", "upgrade-needed",
+         True, 0),
+        ("succeeded, leaves and joins again, succeeded again, r2 first", "succeeded", None,
+         "leaves", "succeeded", False, 8700),
+        ("succeeded, a new target", "succeeded", None, "new target", "upgrade-needed", True, 0),
+        ("up to date, kept", "up-to-date", None, "", "", True, 0),
+        ("up to date, leaves and joins again", "up-to-date", None, "leaves", "upgrade-needed",
+         True, 0),
+        ("up to date, leaves and joins again, up to date again", "up-to-date", None, "leaves",
+         "up-to-date", True, 0),
+        ("up to date, leaves and joins again, up to date again, r2 first", "up-to-date", None,
+         "leaves", "up-to-date", False, 8700),
+        ("up to date, a new target", "up-to-date", None, "new target", "upgrade-needed", True,
+         0),
+    ]
+    for case in cases:
+        label = case.0
+        priority = {"r1": 1, "r2": 2} if case.5 else {"r1": 2, "r2": 1}
+        c = Controller()
+        c.configure(wins, devs, 1, 1, False, 0, 600, groups, priority, separation)
+        c.start()
+        c.report_last_boot("r2", case.2)
+        c.report("r1", "rolled-back", 600)
+        c.report("r2", case.1, 4800)
+        testing.assertEqual(c.decide(4850).started, [], label)
+        t = 5010
+        what = case.3
+        if what == "leaves":
+            c.configure(wins, without(devs, ["r2"]), 1, 1, False, 0, 600, {"g": ["r1"]},
+                        {"r1": 1}, separation)
+            c.drop({"r1", "r2"})
+            c.configure(wins, devs, 1, 1, False, 0, 600, groups, priority, separation)
+            c.report("r2", case.4, 5100)
+            t = 5110
+        elif what == "new attempt":
+            c.drop({"r1", "r2"})
+            c.report("r2", case.4, 5010)
+        else:
+            c.drop({"r1"})
+            if what == "new target":
+                c.retarget({"r2"})
+                c.report("r2", case.4, 5010)
+        c.report("r1", "upgrade-needed", t)
+        at = case.6
+        testing.assertEqual(c.gate(c.known("r1")), at, label)
+        s = c.decide(t)
+        if at <= t:
+            testing.assertEqual(s.started, ["r1"], label)
+        else:
+            testing.assertEqual((s.started, s.plan.starts.get_def("r1", (-1, -1)).1), ([], at),
+                                label)
+            testing.assertEqual(c.decide(at - 1).started, [], label)
+            testing.assertEqual(c.decide(at).started, ["r1"], label)
 
 
 def _test_a_min_separation_past_the_deadline_alarms():
@@ -8652,6 +9146,97 @@ def _test_the_alarm_for_a_member_in_flight_that_is_down_follows_the_pace():
             testing.assertEqual(d.plan(st.0).alarms, st.1, "{label}, new plan at {st.0}")
             if st.0 == 150:
                 testing.assertEqual((s.started, c.observed_s), (["d2"], 375), label)
+
+
+def _test_the_alarm_for_a_member_in_flight_whose_status_is_lost_follows_the_pace():
+    """d0 and d1 start at 0, two at a time, in a window that never closes,
+    and d1 reports in-progress at 10. d0 succeeds at 150, so the pace
+    falls to 375 s, and so does d1's expected end; d2 starts, due at 525.
+    d1's status goes at 100, 300 or 380, in each way of losses(). d1 stays
+    in flight, and the plan gives no alarm for it past 375. The decisions
+    wake at 525, when d2 is due."""
+    # (when d1's status goes, the decisions after the one at 0 as (time,
+    # alarms, wake))
+    cases: list[(int, list[(int, list[str], int)])] = [
+        (100, [(150, [], 525), (376, [], 525)]),
+        (300, [(150, [], 525), (300, [], 525), (376, [], 525)]),
+        (380, [(150, [], 525), (380, [], 525)]),
+    ]
+    for case in cases:
+        for how in losses():
+            label = "{how} at {case.0}"
+            c = controller([("w", 0, fleet_ctl.OPEN_END)], devices("d", 4, 600, "w"), 2, 2,
+                           rung=2)
+            testing.assertEqual(c.decide(0).started, ["d0", "d1"], label)
+            c.report("d1", "in-progress", 10)
+            lost_at = case.0
+            for st in case.1:
+                if lost_at >= 0 and lost_at <= st.0:
+                    lose_status(c, "d1", how, lost_at,
+                                [n for n in ["d2", "d3"] if not c.is_released(n)])
+                    lost_at = -1
+                if st.0 == 150:
+                    c.report("d0", "succeeded", 150)
+                d = c.copy()
+                s = c.decide(st.0)
+                testing.assertEqual((s.plan.alarms, s.wake), (st.1, st.2), "{label}, at {st.0}")
+                testing.assertEqual(d.plan(st.0).alarms, st.1, "{label}, new plan at {st.0}")
+                if st.0 == 150:
+                    testing.assertEqual((s.started, c.observed_s), (["d2"], 375), label)
+
+
+def _test_a_member_in_flight_whose_status_is_lost_past_its_expected_end():
+    """d0 starts at 0, one at a time, in a window that never closes, and
+    reports in-progress at 10. At 100 its status goes, in each way of
+    losses(), and d0 stays up or also goes down, as a device that dies.
+    d0 stays in flight, and the decision at 100 wakes at 600, when d0 is
+    due. At 601, past its expected end, and at 721, the plan gives no
+    alarm for d0 while it is up, and says that d0 is down past its
+    expected end while it is down. d1 still waits. When d0 then reports
+    in-progress or answers upgrade-needed at 800, the plan at 801 stays
+    the same. When the run pauses at 200 and goes on at 300, the run takes
+    d0 back: d1 starts at 300, and the plan says that d0 has not answered,
+    or that it is down. When d0 then reports in-progress at 800, the run
+    takes it in flight again, and when it answers upgrade-needed, it
+    waits: the plan at 801 no longer names it."""
+    unanswered = ["1 device(s) have not answered the campaign's target: d0"]
+    gone = [down_in_flight("d0")]
+    down = [are_down("d0")]
+    # (the event, whether d0 also goes down at 100, d0's report at 800 or
+    # None, the devices that start at the event's decision, the wake of the
+    # decision at 100, the devices that start at 601 and the alarms then,
+    # the alarms at 721, and the devices that start at 801 and the alarms
+    # then)
+    cases: list[(str, bool, ?str, list[str], int, list[str], list[str], list[str], list[str],
+                 list[str])] = [
+        ("none", False, None, [], 600, [], [], [], [], []),
+        ("none", False, "in-progress", [], 600, [], [], [], [], []),
+        ("none", False, "upgrade-needed", [], 600, [], [], [], [], []),
+        ("pause", False, None, ["d1"], 600, [], unanswered, unanswered, [], unanswered),
+        ("pause", False, "in-progress", ["d1"], 600, [], unanswered, unanswered, [], []),
+        ("pause", False, "upgrade-needed", ["d1"], 600, [], unanswered, unanswered, [], []),
+        ("none", True, None, [], 600, [], gone, gone, [], gone),
+        ("pause", True, None, ["d1"], 600, [], down, down, [], down),
+    ]
+    for case in cases:
+        for how in losses():
+            label = "{how}, {case.0}, down {case.1}, then {case.2}"
+            c = open_window(2, 1, 1)
+            testing.assertEqual(c.decide(0).started, ["d0"], label)
+            c.report("d0", "in-progress", 10)
+            if case.1:
+                c.set_live("d0", False)
+            lose_status(c, "d0", how, 100, ["d1"])
+            testing.assertEqual(c.decide(100).wake, case.4, label)
+            testing.assertEqual(go_on(c, "d0", case.0), case.3, label)
+            s = c.decide(601)
+            testing.assertEqual((s.started, s.plan.alarms), (case.5, case.6), label)
+            testing.assertEqual(c.decide(721).plan.alarms, case.7, label)
+            status = case.2
+            if status is not None:
+                c.report("d0", status, 800)
+            s = c.decide(801)
+            testing.assertEqual((s.started, s.plan.alarms), (case.8, case.9), label)
 
 
 def _test_why_each_device_is_held():
