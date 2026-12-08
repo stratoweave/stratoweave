@@ -6,81 +6,6 @@ import lmdb
 import db as swdb
 
 
-actor LmdbAdapter(db: lmdb.Db):
-    """Adapter actor for LMDB's callback-based write acquisition."""
-
-    var writing = 0
-    var closed = False
-    var closing: list[action(?Exception) -> None] = []
-
-    def close_db() -> None:
-        error: ?Exception = None
-        try:
-            await async db.close()
-        except Exception as e:
-            error = e
-        callbacks = closing
-        closing = []
-        for callback in callbacks:
-            callback(error)
-
-    def written(done: action(?Exception) -> None, error: ?Exception) -> None:
-        writing -= 1
-        done(error)
-        if closed and writing == 0:
-            close_db()
-
-    def close(done: action(?Exception) -> None) -> None:
-        """Take no more writes and close the database once the writes
-        already taken are done."""
-        closed = True
-        closing.append(done)
-        if writing == 0:
-            close_db()
-
-    def write(
-        writes: list[(key: bytes, value: ?bytes)],
-        done: action(?Exception) -> None
-    ) -> None:
-        if closed:
-            done(ValueError("LMDB store is closed"))
-            return
-        writing += 1
-
-        def granted(error: ?Exception, txn: ?lmdb.WriteTransaction) -> None:
-            if error is not None:
-                written(done, error)
-                return
-            if txn is not None:
-                try:
-                    # Submit every operation before collecting results: the ops
-                    # raise their own errors and a failed transaction must not be
-                    # committed, so each result is awaited ahead of the commit.
-                    msgs = []
-                    for row in writes:
-                        val = row.value
-                        if val is not None:
-                            msgs.append(async txn.put(row.key, val))
-                        else:
-                            msgs.append(async txn.delete(row.key))
-                    for msg in msgs:
-                        await msg
-                    await async txn.commit()
-                    written(done, None)
-                except Exception as e:
-                    try:
-                        await async txn.abort()
-                    except Exception:
-                        pass
-                    written(done, e)
-            else:
-                written(done, lmdb.InvalidStateError("Writer request returned neither transaction nor error"))
-                return
-
-
-        db.request_write(granted)
-
-
 actor LmdbScan(cursor: lmdb.ReadCursor, start: bytes, end: ?bytes) < swdb.Scan:
     """Streaming range scan: one cursor in the reader's read transaction."""
 
@@ -147,34 +72,86 @@ class LmdbReader(swdb.Reader):
             done(e)
 
 
-class LmdbStore(swdb.Store):
+actor LmdbStore(cap: file.WriteFileCap, path: str, map_size: ?int=None) < swdb.Store:
     """Store backed by one LMDB database."""
 
-    db: lmdb.Db
-    adapter: LmdbAdapter
+    db = lmdb.Db(cap, path, map_size) if map_size is not None else lmdb.Db(cap, path)
+    var writing = 0
+    var closed = False
+    var closing: list[action(?Exception) -> None] = []
 
-    def __init__(self, cap: file.WriteFileCap, path: str, map_size: ?int=None):
-        if map_size is not None:
-            self.db = lmdb.Db(cap, path, map_size)
-        else:
-            self.db = lmdb.Db(cap, path)
-        self.adapter = LmdbAdapter(self.db)
-
-    proc def get(self, key: bytes, done: action(?bytes, ?Exception) -> None) -> None:
+    def close_db() -> None:
+        error: ?Exception = None
         try:
-            done(self.db.get(key), None)
+            await async db.close()
+        except Exception as e:
+            error = e
+        callbacks = closing
+        closing = []
+        for callback in callbacks:
+            callback(error)
+
+    def written(done: action(?Exception) -> None, error: ?Exception) -> None:
+        writing -= 1
+        done(error)
+        if closed and writing == 0:
+            close_db()
+
+    def get(key: bytes, done: action(?bytes, ?Exception) -> None) -> None:
+        try:
+            done(db.get(key), None)
         except Exception as e:
             done(None, e)
 
-    proc def read(self) -> swdb.Reader:
-        return LmdbReader(self.db.begin_read())
+    def read() -> swdb.Reader:
+        return LmdbReader(db.begin_read())
 
-    proc def write(
-        self,
+    def write(
         writes: list[(key: bytes, value: ?bytes)],
         done: action(?Exception) -> None
     ) -> None:
-        self.adapter.write(writes, done)
+        if closed:
+            done(ValueError("LMDB store is closed"))
+            return
+        writing += 1
 
-    proc def close(self, done: action(?Exception) -> None) -> None:
-        self.adapter.close(done)
+        def granted(error: ?Exception, txn: ?lmdb.WriteTransaction) -> None:
+            if error is not None:
+                written(done, error)
+                return
+            if txn is not None:
+                try:
+                    # Submit every operation before collecting results: the ops
+                    # raise their own errors and a failed transaction must not be
+                    # committed, so each result is awaited ahead of the commit.
+                    msgs = []
+                    for row in writes:
+                        val = row.value
+                        if val is not None:
+                            msgs.append(async txn.put(row.key, val))
+                        else:
+                            msgs.append(async txn.delete(row.key))
+                    for msg in msgs:
+                        await msg
+                    await async txn.commit()
+                    written(done, None)
+                except Exception as e:
+                    try:
+                        await async txn.abort()
+                    except Exception:
+                        pass
+                    written(done, e)
+            else:
+                written(done, lmdb.InvalidStateError("Writer request returned neither transaction nor error"))
+                return
+
+
+        db.request_write(granted)
+
+    def close(done: action(?Exception) -> None) -> None:
+        """Take no more writes and close the database once the writes
+        already taken are done."""
+        closed = True
+        closing.append(done)
+        if writing == 0:
+            close_db()
