@@ -240,6 +240,8 @@
   show a window that opened on an earlier day while it is still open, such
   as a window of 23:00 for 4 hours at 01:00, or a weekend window on its
   Sunday, as the planner counts it. Before, both left it out.
+- The campaign list calls the column of its progress bars Progress, not
+  State. The Mode column has the campaign's state.
 
 ### Dependencies
 

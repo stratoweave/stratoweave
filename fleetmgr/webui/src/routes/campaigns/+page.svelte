@@ -113,7 +113,7 @@
               <th>Mode</th>
               <th>Devices</th>
               <th>Plan</th>
-              <th class="state-col">State</th>
+              <th class="progress-col">Progress</th>
               <th>Upgraded</th>
               <th>Failed</th>
             </tr>
@@ -161,7 +161,7 @@
                     <span class="dim">—</span>
                   {/if}
                 </td>
-                <td class="state-col" data-label="State">
+                <td class="progress-col" data-label="Progress">
                   {#if campaign.counters !== null}
                     <CampaignProgress counters={campaign.counters} compact={true} />
                   {:else}
@@ -191,7 +191,7 @@
     font-weight: 500;
   }
 
-  .state-col {
+  .progress-col {
     width: 290px;
   }
 
@@ -281,11 +281,11 @@
       font-weight: 600;
     }
 
-    .state-col {
+    .progress-col {
       width: auto;
     }
 
-    .state-col :global(.progress) {
+    .progress-col :global(.progress) {
       flex: 1;
       max-width: 60%;
     }
