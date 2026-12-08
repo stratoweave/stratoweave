@@ -21,6 +21,7 @@ from stratoweave.device_meta_config import \
 import stratoweave.fleet_ctl as fctl
 import stratoweave.fleet_ctl_sim as sim
 import stratoweave.image_list as image_list
+import stratoweave.plan_timeline as plan_timeline
 import yang.adata as yadata
 import fleetmgr.cfs as cfs
 import fleetmgr.rfs as rfs
@@ -232,6 +233,9 @@ OTHER_IMAGE = "c8000v-universalk9.17.18.04.SPA.bin"
 # The image list of _rules_inventory() before an edit: (name, version,
 # file, size).
 RULES_IMAGES = [(IMAGE, "17.18.03a", "", IMAGE_SIZE), (OTHER_IMAGE, "17.18.04", "", IMAGE_SIZE)]
+
+# Tuesday 2026-12-08 00:00 UTC.
+DEC08 = 1796688000
 
 
 def _with_images(linked: y_0.root) -> y_0.root:
@@ -3171,6 +3175,129 @@ def _test_campaign_deadline_and_the_notice_cut():
         ctl = fctl.Controller()
         cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
         testing.assertEqual(ctl.must_place, case.3, case.0)
+
+
+#############################################################################
+# The window supply: how far ahead the plan sees
+#############################################################################
+
+def _supply_campaign(n: int, target: int, maxc: int) -> (InputCampaign, y_0.root):
+    """n devices of 10 min, d0, d1 and so on, in a campaign whose default
+    schedule s has no window yet, target at once, max at most, without a
+    stagger."""
+    names = ["d{i}" for i in range(n)]
+    linked = _flat_inventory(names, upgrade_duration=600)
+    linked.schedules.schedule.create("s")
+    campaign = InputCampaign(name="supply", admin_state="plan", default_schedule="s",
+                             target_concurrency=u64(target), max_concurrency=u64(maxc))
+    campaign.stagger = u64(0)
+    for name in names:
+        campaign.device.create(name, image=IMAGE)
+    return (campaign, linked)
+
+
+def _supply_rule(linked: y_0.root, wid: int, duration: int, days: list[str]=[],
+                 date: ?str=None) -> None:
+    """Give the schedule s the window rule wid: it opens at 00:00 UTC for
+    duration seconds on date, or else on days, every day when none."""
+    sched = linked.schedules.schedule.get("s")
+    if sched is not None:
+        w = sched.window.create(u64(wid), at=u64(0), duration=u64(duration))
+        w.day = days
+        if date is not None:
+            w.date = date
+
+
+def _supply_panel(label: str, campaign: InputCampaign, linked: y_0.root, now: int,
+                  shown: list[str]=[]) -> str:
+    """Return a panel of the plan of the campaign at time now, before a
+    run, with every member answered that it needs the upgrade: the label,
+    how many windows the controller gets from the schedules and the day of
+    the last one's opening, counted from now, the concurrency of the plan,
+    the drawing of the plan on the UTC clock, the day each device in shown
+    starts on, and the alarms of the plan."""
+    ctl = fctl.Controller()
+    cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
+    sim.answer_all(ctl, now)
+    p = ctl.plan(now)
+    layout = ctl.layout(p)
+    wins = ctl.current
+    last = "" if len(wins) == 0 else ", the last on day {(wins[-1].1 - now) // 86400}"
+    out = "{label}\n\nthe controller gets {len(wins)} window(s){last}; " \
+        + "the plan runs at concurrency {p.c}\n\n" + plan_timeline.render(layout, 0, now)
+    for name in shown:
+        day = "starts in no window"
+        for win in layout:
+            for entry in win.3:
+                if entry.0 == name:
+                    day = "starts on day {(entry.1 - now) // 86400}"
+        out += "{name} {day}\n"
+    for a in p.alarms:
+        out += "alarm: {a}\n"
+    return out
+
+
+def _test_snapshot_supply_low_pace() -> str:
+    """100 devices of 10 min, a 1 h window at 00:00 every day, 2 at once.
+    The first window takes 9, 1 and then 2 every ten minutes, and each
+    later window 10. The plan sees 9 days ahead: their windows take 89,
+    and the other 11 are in no window yet."""
+    campaign, linked = _supply_campaign(100, 2, 2)
+    _supply_rule(linked, 1, 3600)
+    return _supply_panel("100 devices, 2 at once, a 1 h window every day", campaign, linked,
+                         DEC08)
+
+
+def _test_snapshot_supply_date_rule() -> str:
+    """Three devices and one window on 2026-12-28, 20 days ahead. The plan
+    sees 9 days ahead, so it has no window for them yet."""
+    campaign, linked = _supply_campaign(3, 2, 2)
+    _supply_rule(linked, 1, 3600, date="2026-12-28")
+    return _supply_panel("3 devices, one window on Mon 28", campaign, linked, DEC08)
+
+
+def _test_snapshot_supply_deadline() -> str:
+    """100 devices of 10 min, a 1 h window at 00:00 every Tuesday, target
+    2, max 20, and a deadline 30 days out, before the window of Tue 5
+    closes. The plan sees 9 days ahead, the windows of Tue 8 and Tue 15,
+    and not the deadline: it stays at concurrency 2, and the 81 that do
+    not fit in those two windows are in no window yet."""
+    campaign, linked = _supply_campaign(100, 2, 20)
+    _supply_rule(linked, 1, 3600, days=["tue"])
+    campaign.deadline = u64(DEC08 + 30 * 86400)
+    return _supply_panel("100 devices, target 2, max 20, a 1 h window every Tuesday, "
+                         + "a deadline 30 days out", campaign, linked, DEC08)
+
+
+def _test_snapshot_supply_fits_no_rule() -> str:
+    """Four devices of 10 min and big, of 50 min, in a 1 h window every
+    day. With the close margin of 150 percent, big needs 75 min left in
+    its window to start, so it fits in no window. The plan says that it
+    is in no window yet, and that it fits in no window."""
+    campaign, linked = _supply_campaign(4, 2, 2)
+    _supply_rule(linked, 1, 3600)
+    dev = linked.fleet.device.create("big", type="iosxe",
+                                     credentials=InputCredentials(username="admin"))
+    dev.mock.enabled = True
+    dev.mock.software.upgrade_duration = u64(3000)
+    campaign.device.create("big", image=IMAGE)
+    return _supply_panel("4 devices of 10 min and big of 50 min, a 1 h window every day",
+                         campaign, linked, DEC08, ["big"])
+
+
+def _test_snapshot_supply_spread_pair() -> str:
+    """The 100 devices of the low pace, 2 at once, with d0 and d1 in the
+    redundancy group pair, which spreads. The plan puts the members of a
+    spread group as far apart as the windows it uses allow: d0 starts on
+    the first day, and d1 on day 8, the last day the plan sees."""
+    campaign, linked = _supply_campaign(100, 2, 2)
+    _supply_rule(linked, 1, 3600)
+    for name in ["d0", "d1"]:
+        dev = linked.fleet.device.get(name)
+        if dev is not None:
+            dev.redundancy_group = ["pair"]
+    return _supply_panel("the low pace with d0 and d1 in a spread group", campaign, linked,
+                         DEC08, ["d0", "d1"])
 
 
 def _test_campaign_notice_raised_in_a_run():
