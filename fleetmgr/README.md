@@ -211,27 +211,33 @@ one that is up to date, or one that succeeded or failed before it left the
 campaign and joined it again with the same attempt, is done at once: it
 takes no window. The next member of its redundancy groups waits the
 group's `min-separation` from the answer of a member that is up to date,
-or, when that member upgraded in the run before it joined again, from the
-end of that upgrade. After one that succeeded or failed before, it waits
-the `min-separation` from that member's report. When the member's device
-tells when it last booted, its `last-boot` in `state/platform`, a later
-boot moves the end of that upgrade. For any other member the boot takes
-the place of its answer or report, for example after a restart of
-fleetmgr, when the campaign did not see its upgrade end: the next member
-need not wait for a device that has run the target for months. But the
-next member never waits less than the `min-separation` from the end of an
-upgrade that the member ran in the run. A failed one still counts as
-failed: it counts against `failure-budget` and holds its redundancy groups
-as their `failure-policy` says. A member that needs the upgrade also waits
-the `min-separation` from when each other member of its redundancy groups
-was done after an upgrade in the run, or with a final status other than
-`up-to-date`, also a member after it in the group. A member that shows
-`pending` or `unknown` has not answered. Until it answers, the plan holds
-the member in its window, and the plan's alarms name it. A campaign in
-`plan` plans again as the answers come in. Before the first run, its plan
-is that of a run that starts now, so it shows what `run` would do. A
-campaign created directly in `run` promises its windows in the order its
-members answer. Create it in `plan` first to keep the campaign's order.
+or, when that member upgraded in the run or was done at once before it
+joined again, from the end of that upgrade or from that earlier done time.
+After one that succeeded or failed before, it waits the `min-separation`
+from that member's report. When the member's device tells when it last
+booted, its `last-boot` in `state/platform`, a later boot moves the end of
+that upgrade. For any other member the boot takes the place of its answer
+or report, for example after a restart of fleetmgr, when the campaign did
+not see its upgrade end: the next member need not wait for a device that
+has run the target for months. But the next member never waits less than
+the `min-separation` from the end of an upgrade that the member ran in the
+run. A failed one still counts as failed: it counts against
+`failure-budget` and holds its redundancy groups as their `failure-policy`
+says. A member that needs the upgrade also waits the `min-separation` from
+when each other member of its redundancy groups was done after an upgrade
+in the run, or with a final status other than `up-to-date`, also a member
+after it in the group. A member that was done at once, such as one whose
+failure a restart of fleetmgr kept, keeps its done time when it gets a new
+`attempt` or another image or version of its image, or leaves the campaign
+and joins it again, also when it was up to date: the other members of its
+redundancy groups wait the `min-separation` from that time, as from the
+end of an upgrade in the run. A member that shows `pending` or `unknown`
+has not answered. Until it answers, the plan holds the member in its
+window, and the plan's alarms name it. A campaign in `plan` plans again as
+the answers come in. Before the first run, its plan is that of a run that
+starts now, so it shows what `run` would do. A campaign created directly
+in `run` promises its windows in the order its members answer. Create it
+in `plan` first to keep the campaign's order.
 
 One campaign at most acquires a device in the fleet, in `plan` and in
 `run`. An edit that makes a second campaign acquire a device fails with

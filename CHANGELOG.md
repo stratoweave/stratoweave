@@ -285,6 +285,14 @@
   `in-progress` again, the campaign took it in flight a second time, past
   the concurrency. A member that stopped before its install after a pause
   or at a veto held its redundancy groups no longer.
+- A campaign member that was done without a release, such as one that was
+  up to date or whose failure a restart of fleetmgr kept, keeps its done
+  time when it gets a new attempt or another image or version of its image,
+  or leaves the campaign and joins it again. The other members of its
+  redundancy groups wait the `min-separation` from that time: the boot of
+  its device when the device tells it, else when its result came. Before,
+  the member forgot that time, so the members before it in its redundancy
+  groups could start at once, also just after its device rebooted.
 
 ### Dependencies
 
