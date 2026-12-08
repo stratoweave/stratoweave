@@ -93,11 +93,13 @@ function dayIndexes(days: string[]): number[] {
 }
 
 /** The occurrences whose local day lies within `horizonDays` of the
- * schedule's local day of `from`, in start order. With `closedBefore`,
- * occurrences already closed at that time are left out, as the planner
- * leaves out the ones closed now. An occurrence open for any part of a
- * frozen day is left out. Rules that open at the same time give one
- * occurrence, the longest, as in the planner. */
+ * schedule's local day of `from`, and those that opened on an earlier day
+ * and may still be open then, in start order: as the planner does, each
+ * rule reaches back as many days as its window lasts, and one more. With
+ * `closedBefore`, occurrences already closed at that time are left out,
+ * as the planner leaves out the ones closed now. An occurrence open for
+ * any part of a frozen day is left out. Rules that open at the same time
+ * give one occurrence, the longest, as in the planner. */
 export function occurrences(
   schedule: Schedule,
   from: number,
@@ -114,7 +116,8 @@ export function occurrences(
     const days = dayIndexes(rule.days);
     const once = rule.date ? dateDay(rule.date) : null;
     if (rule.date && once === null) continue;
-    for (let k = 0; k < horizonDays; k++) {
+    const back = Math.min(Math.floor(rule.duration / DAY) + 1, horizonDays);
+    for (let k = -back; k < horizonDays; k++) {
       const localDay = day0 + k * DAY;
       if (once !== null) {
         if (Math.floor(localDay / DAY) !== once) continue;

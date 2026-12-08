@@ -76,7 +76,8 @@
           <td class="image-cell">
             {#if row.choices.length === 0}
               <span class="missing">No image lists this model.</span>
-              <a class="add" href="/images/new">Add an image</a>
+              <!-- The way out of the error: a refused create focuses it. -->
+              <a class="add" href="/images/new" data-error-focus={showErrors ? '' : undefined}>Add an image</a>
             {:else}
               <select
                 class="select mono"

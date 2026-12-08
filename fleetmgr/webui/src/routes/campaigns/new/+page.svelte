@@ -6,6 +6,7 @@
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import { restconfPatchJson } from '#lib/core/restconf/client.ts';
   import FieldText from '#lib/core/ui/FieldText.svelte';
+  import { focusFirstError } from '#lib/core/ui/focus.ts';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import Section from '#lib/core/ui/Section.svelte';
   import Steps from '#lib/core/ui/Steps.svelte';
@@ -89,6 +90,10 @@
     return out;
   });
 
+  /** Why Create does nothing, when the reason is not at a field of the
+   * campaign card: no image for a model, or no device left. */
+  let blocked = $derived(touched ? (errors['image'] ?? (allLeftOut ? '' : errors['device']) ?? '') : '');
+
   function devicesText(n: number): string {
     return n === 1 ? '1 device' : `${n.toLocaleString()} devices`;
   }
@@ -113,7 +118,11 @@
 
   async function create(): Promise<void> {
     touched = true;
-    if (Object.keys(errors).length > 0) return;
+    if (Object.keys(errors).length > 0) {
+      // What blocks it may be in the images card above: go there.
+      await focusFirstError(stepCard?.parentElement ?? null);
+      return;
+    }
     try {
       creating = true;
       createError = '';
@@ -241,6 +250,8 @@
         <div role="alert">
           {#if createError}
             <div class="error-state status">{createError}</div>
+          {:else if blocked}
+            <p class="field__meta field__meta--error blocked">{blocked}</p>
           {/if}
         </div>
         <div class="editor-actions">
@@ -304,8 +315,13 @@
     cursor: pointer;
   }
 
-  .all-left-out {
+  .all-left-out,
+  .blocked {
     text-align: right;
+  }
+
+  .blocked {
+    margin: 0 0 var(--sw-space-1);
   }
 
   .editor-actions {
