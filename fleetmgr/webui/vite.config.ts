@@ -60,7 +60,7 @@ export default defineConfig({
       '^/image-(file|folder)(/|$)': { target: API_PROXY_TARGET },
       '^/image-move$': { target: API_PROXY_TARGET },
       '^/layer(/|$)': { target: API_PROXY_TARGET },
-      '^/device/[^/]+/log-entries([?]|$)': { target: API_PROXY_TARGET },
+      '^/device/[^/]+/log-(entries|file)([?]|$)': { target: API_PROXY_TARGET },
       '^/(login|logout|session)([?]|$)': { target: API_PROXY_TARGET }
     }
   }

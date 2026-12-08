@@ -2,7 +2,7 @@
   // A log, newest first: a chip for each level to show or hide it, a
   // search, Live to follow what is written, and older messages a page at a
   // time. A message opens to show all of its data. load reads a page of the
-  // one log this view shows.
+  // one log this view shows; download, when given, saves its file.
   import { tick, untrack } from 'svelte';
 
   import { errorText } from '#lib/core/errors.ts';
@@ -23,6 +23,7 @@
   import { createPoller } from '#lib/core/polling/poller.ts';
   import { dayLabel, sameLocalDay } from '#lib/core/time.ts';
   import LoadError from '#lib/core/ui/LoadError.svelte';
+  import NavIcon from '#lib/core/ui/NavIcon.svelte';
 
   interface Props {
     load: (query: LogQuery) => Promise<LogPage>;
@@ -32,9 +33,11 @@
      * than a page tells. A level it leaves out, with no messages in view,
      * has its chip dimmed. */
     logsAt?: string;
+    /** Saves the log file, for the Download button. */
+    download?: () => Promise<void>;
   }
 
-  let { load, onpage, logsAt }: Props = $props();
+  let { load, onpage, logsAt, download }: Props = $props();
 
   const uid = $props.id();
   const PAGE = 200;
@@ -67,6 +70,8 @@
   let expanded = $state.raw<Set<number>>(new Set());
   /** New messages above the scrolled view. */
   let unseen = $state(0);
+  let downloading = $state(false);
+  let downloadError = $state('');
   let list = $state<HTMLOListElement | null>(null);
 
   let end: string | null = null;
@@ -219,6 +224,19 @@
     query = search.trim();
   }
 
+  async function saveLog(): Promise<void> {
+    if (!download || downloading) return;
+    downloading = true;
+    try {
+      await download();
+      downloadError = '';
+    } catch (saveError) {
+      downloadError = errorText(saveError, 'The log file could not be downloaded.');
+    } finally {
+      downloading = false;
+    }
+  }
+
   function onScroll(): void {
     if (list && list.scrollTop < 8) unseen = 0;
   }
@@ -322,20 +340,38 @@
       oninput={(e) => onSearch(e.currentTarget.value)}
       onkeydown={(e) => e.key === 'Enter' && searchNow()}
     />
-    <button
-      class="btn btn-sm live"
-      class:on={live}
-      type="button"
-      aria-pressed={live}
-      title={live ? 'Showing new messages as they are written' : 'New messages are not shown'}
-      onclick={() => (live = !live)}
-    >
-      <span class="live-dot" aria-hidden="true"></span>Live
-    </button>
+    <div class="actions">
+      <button
+        class="btn btn-sm live"
+        class:on={live}
+        type="button"
+        aria-pressed={live}
+        title={live ? 'Showing new messages as they are written' : 'New messages are not shown'}
+        onclick={() => (live = !live)}
+      >
+        <span class="live-dot" aria-hidden="true"></span>Live
+      </button>
+      {#if download}
+        <!-- The label stays while busy, so the button keeps its width. -->
+        <button
+          class="btn btn-sm"
+          type="button"
+          aria-disabled={downloading || undefined}
+          aria-busy={downloading || undefined}
+          title={downloading ? 'Downloading the log file' : 'Download the log file'}
+          onclick={saveLog}
+        >
+          <NavIcon name="download" size={14} />Download
+        </button>
+      {/if}
+    </div>
   </div>
 
   {#if error}
     <LoadError message={error} onretry={reload} />
+  {/if}
+  {#if downloadError}
+    <LoadError message={downloadError} onretry={saveLog} />
   {/if}
 
   <div class="rows">
@@ -511,9 +547,15 @@
     max-width: 20rem;
   }
 
+  /* One group, so Download does not wrap away from Live. */
+  .actions {
+    display: flex;
+    gap: var(--sw-space-3);
+    margin-left: auto;
+  }
+
   .live {
     gap: var(--sw-space-2);
-    margin-left: auto;
   }
 
   .live-dot {

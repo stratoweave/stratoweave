@@ -2,7 +2,8 @@
   // The log of a fleet device, and in its header the level the device
   // records at. The device's settings set that level; it applies to what the
   // device logs from then on.
-  import { fetchDeviceLog, type LogPage, type LogQuery } from '#lib/core/log.ts';
+  import { fetchDeviceLog, fetchDeviceLogFile, type LogPage, type LogQuery } from '#lib/core/log.ts';
+  import { saveFile } from '#lib/core/save-file.ts';
   import LogView from '#lib/core/ui/LogView.svelte';
 
   let { name }: { name: string } = $props();
@@ -13,6 +14,10 @@
 
   function load(query: LogQuery): Promise<LogPage> {
     return fetchDeviceLog(name, query);
+  }
+
+  async function download(): Promise<void> {
+    saveFile(await fetchDeviceLogFile(name), `${name}.log`);
   }
 </script>
 
@@ -31,7 +36,7 @@
     {/if}
   </div>
 
-  <LogView {load} onpage={(page) => (recording = page.level)} logsAt={recording || undefined} />
+  <LogView {load} {download} onpage={(page) => (recording = page.level)} logsAt={recording || undefined} />
 </section>
 
 <style>

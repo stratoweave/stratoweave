@@ -1,8 +1,9 @@
-"""The device log route, GET /device/<name>/log-entries: the newest messages
-in the log file of a device, older ones a page at a time, and the ones
-written since an earlier answer.
+"""The device log routes. GET /device/<name>/log-entries: the newest
+messages in the log file of a device, older ones a page at a time, and the
+ones written since an earlier answer. GET /device/<name>/log-file: the log
+file as it is, without the rotated files.
 
-The route reads the file when it is asked, so a log that nobody looks at
+The routes read the file when they are asked, so a log that nobody looks at
 costs nothing. A device that another StratoWeave system manages, like a
 fleet device on a flotilla, has its log file there, and the request goes on
 to that system's HTTP server.
@@ -38,6 +39,10 @@ error has emerg, alert and crit too, info has notice and debug has verb.
 
 A cursor is the inode of a file and an offset in it. Rotation renames a
 file, so a cursor follows its lines to <name>.log.1 and on.
+
+log-file answers text/plain with Content-Disposition attachment and the
+file's name, such as rtr1.log. Right after a rotation, before the device
+writes again, it sends the newest rotated file, rtr1.log.1.
 """
 
 import file
@@ -60,6 +65,7 @@ MAX_LIMIT = 1000
 MAX_SCAN = 33554432
 # Seconds to wait for the system that a request goes on to.
 FORWARD_TIMEOUT = 15.0
+NO_LOG_DIR = "This system writes no log files: its log.dir setting is empty"
 
 
 def _reply(respond: action(int, dict[str, str], bytes) -> None, status: int, body: dict[str, ?value]):
@@ -305,7 +311,10 @@ actor DeviceLogApi(device_logs: swlogs.DeviceLogs, devices: swdev.DeviceRegistry
             gap = True
         return {"entries": found, "start": None, "end": end_cursor, "gap": gap, "counts": _counts(counts)}
 
-    def entries(ctx: http_router.Context, respond: action(int, dict[str, str], bytes) -> None):
+    def _device(ctx: http_router.Context, respond: action(int, dict[str, str], bytes) -> None) -> ?(str, swdev.DeviceMgr):
+        """Return the name and the manager of the device in the path, when
+        it is here. Otherwise send the request on to the system that manages
+        the device, or answer it, and return None."""
         # The router keeps the percent escapes of the path. A forwarded
         # request goes on as it came, escapes and all.
         name = ""
@@ -313,24 +322,57 @@ actor DeviceLogApi(device_logs: swlogs.DeviceLogs, devices: swdev.DeviceRegistry
             name = std.uri.unquote(ctx.param("name"))
         except ValueError as e:
             _reply(respond, 400, {"error": f"Invalid device name: {e.error_message}"})
-            return
+            return None
         dev = devices.get(name)
         if dev is not None:
-            _local(name, dev, ctx, respond)
-            return
+            return (name, dev)
         remote = remote_device_http
         cap = connect_cap
         if remote is not None and cap is not None:
             target = remote(name)
             if target is not None:
                 _Forward(cap, target.0, target.1, swauth.basic_authorization(target.2, target.3), ctx.raw_path, respond, _log)
-                return
+                return None
         _reply(respond, 404, {"error": f"No device named {name}"})
+        return None
+
+    def entries(ctx: http_router.Context, respond: action(int, dict[str, str], bytes) -> None):
+        found = _device(ctx, respond)
+        if found is not None:
+            _local(found.0, found.1, ctx, respond)
+
+    def log_file(ctx: http_router.Context, respond: action(int, dict[str, str], bytes) -> None):
+        found = _device(ctx, respond)
+        if found is not None:
+            _send_file(found.0, respond)
+
+    def _send_file(name: str, respond: action(int, dict[str, str], bytes) -> None):
+        if device_logs.dir == "":
+            _reply(respond, 404, {"error": NO_LOG_DIR})
+            return
+        # Right after a rotation there is no current file until the device
+        # writes again; then the newest rotated file has its last lines. A
+        # rotation while the file is read moves it; look again.
+        for attempt in range(2):
+            files = _files(name)
+            if len(files) == 0:
+                _reply(respond, 404, {"error": f"Device {name} has no log file"})
+                return
+            f = files[0]
+            try:
+                data = _read(f)
+                file_name = f.path[f.path.rfind("/") + 1:]
+                respond(200, {"Content-Type": "text/plain; charset=utf-8",
+                              "Content-Disposition": f'attachment; filename="{file_name}"'}, data)
+                return
+            except _Moved:
+                pass
+        _reply(respond, 500, {"error": f"The log file of device {name} could not be read"})
 
     def _local(name: str, dev: swdev.DeviceMgr, ctx: http_router.Context,
                respond: action(int, dict[str, str], bytes) -> None):
         if device_logs.dir == "":
-            _reply(respond, 404, {"error": "This system writes no log files: its log.dir setting is empty"})
+            _reply(respond, 404, {"error": NO_LOG_DIR})
             return
 
         levels: ?set[int] = None
@@ -398,8 +440,11 @@ actor _Forward(cap: net.TCPConnectCap, host: str, port: int, authorization: str,
         else:
             headers: dict[str, str] = {}
             for k, v in r.headers.items():
-                if k.lower() == "content-type":
+                key = k.lower()
+                if key == "content-type":
                     headers["Content-Type"] = v
+                elif key == "content-disposition":
+                    headers["Content-Disposition"] = v
             _answer(r.status, headers, r.body)
         c.close()
 
@@ -429,7 +474,8 @@ actor _Forward(cap: net.TCPConnectCap, host: str, port: int, authorization: str,
 
 
 def install(router: http_router.Router, api: DeviceLogApi, bind_response: (proc(int, dict[str, str], bytes) -> None) -> action(int, dict[str, str], bytes) -> None):
-    """Add GET /device/<name>/log-entries to router.
+    """Add GET /device/<name>/log-entries and /device/<name>/log-file to
+    router.
 
     The handler only sends each request on to api, so the HTTP server does
     not wait while a file is read. bind_response keeps response processing
@@ -438,4 +484,8 @@ def install(router: http_router.Router, api: DeviceLogApi, bind_response: (proc(
     def entries(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         api.entries(ctx, bind_response(respond))
 
+    def log_file(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        api.log_file(ctx, bind_response(respond))
+
     router.get("/device/{{name}}/log-entries", entries)
+    router.get("/device/{{name}}/log-file", log_file)

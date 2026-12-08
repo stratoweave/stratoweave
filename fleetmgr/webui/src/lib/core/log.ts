@@ -72,12 +72,7 @@ export async function fetchDeviceLog(name: string, query: LogQuery, fetchFn: Fet
     headers: { accept: 'application/json' }
   });
   const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = (body as { error?: unknown } | null)?.error;
-    throw new Error(
-      typeof error === 'string' ? `${error} (${response.status})` : `The log could not be read (${response.status}).`
-    );
-  }
+  if (!response.ok) throw answerError(body, response.status, 'The log could not be read');
   const page = body as Partial<LogPage> | null;
   return {
     entries: Array.isArray(page?.entries) ? page.entries : [],
@@ -87,6 +82,22 @@ export async function fetchDeviceLog(name: string, query: LogQuery, fetchFn: Fet
     level: page?.level ?? '',
     counts: page?.counts ?? {}
   };
+}
+
+/** A device's log file as it is, without the rotated files. */
+export async function fetchDeviceLogFile(name: string, fetchFn: Fetch = fetch): Promise<Blob> {
+  const response = await withLogin(fetchFn)(`/device/${encodeURIComponent(name)}/log-file`);
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    throw answerError(body, response.status, 'The log file could not be read');
+  }
+  return response.blob();
+}
+
+/** The error of a failed answer: the server's error text, else fallback. */
+function answerError(body: unknown, status: number, fallback: string): Error {
+  const error = (body as { error?: unknown } | null)?.error;
+  return new Error(typeof error === 'string' ? `${error} (${status})` : `${fallback} (${status}).`);
 }
 
 /** Whether a device that logs at `logsAt` writes messages of `level`; true

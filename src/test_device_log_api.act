@@ -279,3 +279,63 @@ actor _test_escaped_name(t: testing.EnvT):
 
         swdevlog.install(router, api, bind_response)
         _send()
+
+
+actor _test_log_file(t: testing.EnvT):
+    """log-file sends the file of a device here as it is, the newest rotated
+    one right after a rotation, and a 404 for a device without one."""
+    router = http_router.Router()
+    var tmp = ""
+    text = _line(logging.INFO, "one") + "not a log line\n"
+    rotated = _line(logging.INFO, "before the rotation")
+    # The status, the body and the file name of each answer
+    steps = [("/device/edge%20router/log-file", 200, text, "edge%20router.log"),
+             ("/device/rtr3/log-file", 200, rotated, "rtr3.log.1"),
+             ("/device/rtr2/log-file", 404, "", "")]
+    var current = 0
+
+    def _send():
+        router.serve(std.http.Request("GET", steps[current].0, b"1.1", {}, b"", "127.0.0.1", 40000), _on_response)
+
+    def _on_response(status: int, headers: dict[str, str], data: bytes):
+        path, want_status, want_body, want_name = steps[current]
+        try:
+            testing.assertEqual(status, want_status, path)
+            if status == 200:
+                testing.assertEqual(data.decode(), want_body, path)
+                testing.assertEqual(headers.get("Content-Disposition"),
+                                    f'attachment; filename="{want_name}"', path)
+            else:
+                testing.assertIn("has no log file", _json_string(std.json.decode(data.decode())["error"]), path)
+        except Exception as e:
+            t.failure(e)
+            return
+        current += 1
+        if current < len(steps):
+            _send()
+            return
+        fs = file.FS(file.FileCap(t.env.cap))
+        await async fs.rmtree(tmp)
+        t.success()
+
+    def __startup__():
+        fc = file.FileCap(t.env.cap)
+        tmp = file.FS(fc).mktmpdir("test_device_log_api_")
+        f = swlogs.LogFile(fc, tmp + "/devices/" + swlogs.device_file_name("edge router"))
+        f.write(text)
+        await async f.flush()
+        old = swlogs.LogFile(fc, tmp + "/devices/" + swlogs.device_file_name("rtr3") + ".1")
+        old.write(rotated)
+        await async old.flush()
+        registry = swdev.DeviceRegistry(log_handler=logging.Handler(None))
+        registry.get_or_create("edge router")
+        registry.get_or_create("rtr2")
+        registry.get_or_create("rtr3")
+        api = swdevlog.DeviceLogApi(swlogs.DeviceLogs(fc, tmp, "text", 0, 5, logging.INFO), registry)
+        pure def bind_response(respond: proc(int, dict[str, str], bytes) -> None) -> action(int, dict[str, str], bytes) -> None:
+            def reply(status: int, headers: dict[str, str], body: bytes):
+                respond(status, headers, body)
+            return reply
+
+        swdevlog.install(router, api, bind_response)
+        _send()
