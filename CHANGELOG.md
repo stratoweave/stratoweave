@@ -327,6 +327,9 @@
 - The web UI's campaign page counts the failures against the failure
   budget in its header ("5 of 11 allowed failures"), amber near the
   limit and red over it.
+- The web UI's campaign page shows its progress as one bar and one line
+  of counts under its header, in place of the progress card, with the
+  line of why devices are held under it.
 
 ### Dependencies
 

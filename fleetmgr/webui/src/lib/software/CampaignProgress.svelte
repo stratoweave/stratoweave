@@ -8,7 +8,7 @@
     /** The members held because they have not answered, from the last
      * rows read; without rows they count as held. */
     notAnswered?: number;
-    /** hero renders the 30px bar with the full legend; compact a 7px bar */
+    /** compact: the bar alone; otherwise the bar over one line of counts. */
     compact?: boolean;
   }
 
@@ -67,10 +67,6 @@
   let listed = $derived(segments.filter((s) => s.n > 0 || !s.situational));
   let label = $derived(segments.map((s) => `${s.n} ${s.name}`).join(', '));
 
-  function pct(n: number, total: number): string {
-    return total > 0 ? `${((n / total) * 100).toFixed(1)}%` : '0%';
-  }
-
   function width(n: number, total: number): string {
     return total > 0 ? `${(n / total) * 100}%` : '0%';
   }
@@ -81,7 +77,6 @@
   <div class="progress">
     <div
       class="bar"
-      class:compact
       role="img"
       aria-label={`${total} devices: ${label}`}
     >
@@ -103,7 +98,6 @@
             <span class="swatch" style:background={s.color}></span>
             <span class="name">{s.name}</span>
             <span class="n tn">{s.n.toLocaleString()}</span>
-            <span class="pct tn">{pct(s.n, total)}</span>
           </div>
         {/each}
       </div>
@@ -114,20 +108,15 @@
 <style>
   .progress {
     display: grid;
-    gap: 11px;
+    gap: 8px;
   }
 
   .bar {
     display: flex;
-    height: 30px;
-    border-radius: var(--sw-radius-sm);
-    overflow: hidden;
-    background: var(--sw-bg-deep);
-  }
-
-  .bar.compact {
     height: 7px;
     border-radius: var(--sw-radius-xs);
+    overflow: hidden;
+    background: var(--sw-bg-deep);
   }
 
   .seg {
@@ -145,14 +134,14 @@
 
   .legend {
     display: flex;
-    gap: 24px;
+    gap: 4px 18px;
     flex-wrap: wrap;
   }
 
   .entry {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    gap: 6px;
   }
 
   .swatch {
@@ -179,14 +168,9 @@
   }
 
   .n {
-    font-size: var(--sw-text-lg);
+    font-size: var(--sw-text-sm);
     font-weight: 600;
     color: var(--sw-text-primary);
-  }
-
-  .pct {
-    font-size: var(--sw-text-xs);
-    color: var(--sw-text-muted);
   }
 
   @keyframes seg-pulse {

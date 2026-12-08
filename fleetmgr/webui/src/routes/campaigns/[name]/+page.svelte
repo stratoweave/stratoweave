@@ -789,52 +789,35 @@
   {/if}
 
   {#if counters !== null}
-    <section class="card status-card" aria-label="Progress">
+    <section class="progress-line" aria-label="Progress">
       <CampaignProgress {counters} notAnswered={held.byKind.get('not-answered') ?? 0} />
-      {#if held.byKind.size > 0 || budget !== null}
-        <div class="held-foot">
-          {#if held.byKind.size > 0}
-            <p>
-              <span class="foot-label">Held</span>
-              {#each HELD_KINDS.filter((k) => held.byKind.has(k)) as kind, i (kind)}
-                {#if i > 0}<span class="sep">·</span>{/if}
-                <button
-                  class="link"
-                  type="button"
-                  onclick={() => {
-                    filter = `held:${kind}`;
-                    devicesOpen = true;
-                    page = 1;
-                  }}
-                >
-                  {held.byKind.get(kind)?.toLocaleString()} {HELD_KIND_LABEL[kind]}{kind === 'flotilla-down' &&
-                  held.flotillas.length > 0
-                    ? ` (${held.flotillas.join(', ')})`
-                    : ''}
-                </button>
-              {/each}
-            </p>
-          {/if}
-          {#if budget !== null}
-            <p class:over={budget.over}>
-              <span class="foot-label">Failure budget</span>
-              {#if budget.over}
-                {budget.failed} failed, more than the {budget.allowed} allowed ({budget.percent}%): no more devices
-                start.
-              {:else}
-                {budget.failed} of {budget.allowed} allowed failures ({budget.percent}%).
-              {/if}
-            </p>
-          {/if}
-        </div>
+      {#if held.byKind.size > 0}
+        <p class="held-line">
+          <span class="held-label">Held</span>
+          {#each HELD_KINDS.filter((k) => held.byKind.has(k)) as kind, i (kind)}
+            {#if i > 0}<span class="sep">·</span>{/if}
+            <button
+              class="link"
+              type="button"
+              onclick={() => {
+                filter = `held:${kind}`;
+                devicesOpen = true;
+                page = 1;
+              }}
+            >
+              {held.byKind.get(kind)?.toLocaleString()} {HELD_KIND_LABEL[kind]}{kind === 'flotilla-down' &&
+              held.flotillas.length > 0
+                ? ` (${held.flotillas.join(', ')})`
+                : ''}
+            </button>
+          {/each}
+        </p>
       {/if}
     </section>
-  {/if}
-
-  {#if counters === null && campaign.devices.length > 0}
+  {:else if campaign.devices.length > 0}
     <!-- Holds the space until the first state report, so the page does not
          jump when it arrives. -->
-    <section class="card status-card" aria-label="Progress" aria-busy="true">
+    <section class="progress-line" aria-label="Progress" aria-busy="true">
       <div class="placeholder-bar"></div>
       <p class="rate">Waiting for the first status report…</p>
     </section>
@@ -1249,27 +1232,19 @@
     font-weight: 600;
   }
 
-  .status-card {
-    padding-bottom: 16px;
+  /* One bar and one line of counts between the header and the plan, and
+     why devices are held under them. */
+  .progress-line {
+    margin: 0 0 16px;
   }
 
-  .held-foot {
-    display: grid;
-    gap: 4px;
-    margin-top: 12px;
+  .held-line {
+    margin: 6px 0 0;
     font-size: var(--sw-text-xs);
     color: var(--sw-text-secondary);
   }
 
-  .held-foot p {
-    margin: 0;
-  }
-
-  .held-foot .over {
-    color: var(--sw-danger-text);
-  }
-
-  .foot-label {
+  .held-label {
     margin-right: 8px;
     font-weight: 600;
     color: var(--sw-text-muted);
@@ -1280,6 +1255,7 @@
     color: var(--sw-text-muted);
   }
 
+  /* Each reason filters the devices table to its devices. */
   .link {
     padding: 0;
     border: 0;
@@ -1312,8 +1288,8 @@
 
   /* Same height as CampaignProgress's bar. */
   .placeholder-bar {
-    height: 30px;
-    border-radius: var(--sw-radius-sm);
+    height: 7px;
+    border-radius: var(--sw-radius-xs);
     background: var(--sw-bg-deep);
   }
 
