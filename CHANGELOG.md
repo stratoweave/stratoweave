@@ -293,6 +293,20 @@
   its device when the device tells it, else when its result came. Before,
   the member forgot that time, so the members before it in its redundancy
   groups could start at once, also just after its device rebooted.
+- A campaign member waits the `min-separation` of its redundancy groups
+  after each other member of a group from when that member's device last
+  booted, its `last-boot` in `state/platform`, or from the end of that
+  member's last upgrade that the campaign saw, when that end is later or
+  the device tells no boot. A boot that a device tells for a time after it
+  tells it counts as that time. The campaign keeps the last boot that the
+  device of each member told, also while the device's state is gone or
+  tells no boot. For a freed member, only a boot later than its `finished`
+  time counts. Before, only the boot of a member done without a release
+  counted, and only for the members after it, or when its final status
+  was not `up-to-date`: a member that upgraded in the run stayed
+  done at the end of its upgrade, also when its device booted later. The
+  campaign forgot a boot when the device's state went or it told none, and
+  ignored the boot of a freed member.
 
 ### Dependencies
 

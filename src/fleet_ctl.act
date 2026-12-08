@@ -880,30 +880,31 @@ class Controller(object):
     groups is done and the group's min-separation after that has passed,
     and no other member of its groups is in flight or down, or failed in
     a group that the failure holds. It also waits the group's
-    min-separation after the done time of each other member of the group,
-    before or after it in the group, that ran an upgrade in the run, that
-    was done without a release before it waited again or left, or that is
-    done without a release with a final status other than up-to-date, such
-    as a success from before a restart. While such a member is not done,
-    the others wait the min-separation after the end of that upgrade, or
-    after that done time. A member that answers
+    min-separation after each other member of the group, before or after
+    it in the group: after the last boot of that member's device
+    (report_last_boot()), or after the end of the last upgrade of that
+    member that the run saw, when that is later or the device tells no
+    boot. That end is when the member was done after an upgrade in the
+    run; while it is not done, the end of that upgrade, or its done time
+    from before it waited again or left. A member that answers
     upgrade-needed after it started its run stopped that run before its
-    install, and the run ended at that answer: the others wait the
-    min-separation after the answer. A member that may not
-    start yet is looked at again when its min-separation has passed, and
-    when another member of its groups is done, reports a success after a
-    failure or comes back up. It is also looked at again when another
+    install, and the run ended at that answer. A member done without a
+    release with a final status other than up-to-date, such as a success
+    from before a restart, counts from its done time. A member that may
+    not start yet is looked at again when its min-separation has passed,
+    and when another member of its groups is done, reports a success after
+    a failure or comes back up. It is also looked at again when another
     member of its groups that is done without a release reports a new
-    final status that is not a failure, and when the device of such a
-    member tells a new boot. A member that reports a success after a
-    failure is done again at that report. A member that is down holds the
-    other waiting members of its groups, and a held member holds the
-    members after it in its other groups. A member that failed holds the
-    other waiting members of the groups that hold on a failure, until an
-    operator acts. In the other groups it holds no one once it is done and
-    up again, so the next member starts after the group's min-separation;
-    but a member whose rollback failed is in an unknown state, and holds
-    all its groups.
+    final status that is not a failure, and when the device of another
+    member of its groups that is not in flight tells a new boot. A member
+    that reports a success after a failure is done again at that report. A
+    member that is down holds the other waiting members of its groups, and
+    a held member holds the members after it in its other groups. A member
+    that failed holds the other waiting members of the groups that hold on
+    a failure, until an operator acts. In the other groups it holds no one
+    once it is done and up again, so the others wait the group's
+    min-separation after it; but a member whose rollback failed is in an
+    unknown state, and holds all its groups.
 
     A member whose status is final while it waits is done at once, without
     a release: it is up to date, or it succeeded or failed before, such as
@@ -1432,8 +1433,11 @@ class Controller(object):
     ran_until: list[int]
     ran_end: list[int]
     # Per device number: when its device last booted, by the device's
-    # clock, as report_last_boot() says, or NO_TIME when it does not tell.
+    # clock, but not after when the controller was first told that boot,
+    # or NO_TIME when it does not tell; and that boot as told
+    # (report_last_boot()).
     last_boot: list[int]
+    told_boot: list[int]
     # Per device number: the window promised to it during a run while it
     # waits, as an index into windows, or -1; and the order of the promises,
     # from 1, and 0 for a device that has had none, which goes first. seq
@@ -1579,6 +1583,7 @@ class Controller(object):
         self.ran_until = []
         self.ran_end = []
         self.last_boot = []
+        self.told_boot = []
         self.promised = []
         self.promise_seq = []
         self.seq = 1
@@ -1626,6 +1631,7 @@ class Controller(object):
             self.ran_until.append(NO_TIME)
             self.ran_end.append(NO_TIME)
             self.last_boot.append(NO_TIME)
+            self.told_boot.append(NO_TIME)
             self.promised.append(-1)
             self.promise_seq.append(0)
             self.prep_turn.append(-1)
@@ -2463,25 +2469,38 @@ class Controller(object):
              and self.run_waits[k] == NO_TIME:
             self.run_waits[k] = at
 
-    def report_last_boot(self, name: str, at: ?int) -> None:
-        """Take when the device name last booted, by its clock, or None when
-        it does not tell. A boot before 0 counts as 0, as the controller has
-        no earlier times. Only a device that the controller knows keeps it:
-        configure() knows every member. The done time of a member done
-        without a release can follow the boot (done_time_of()). So when its
-        boot changes, the waiting members of its groups are looked at again,
-        also the ones that wait for the min-separation from its old done
-        time, and the quiet time ends."""
+    def report_last_boot(self, name: str, boot: ?int, at: int) -> None:
+        """Take when the device name last booted, by its clock, as its
+        device tells it at time at, or None when it does not tell. A boot
+        after at counts as at, so a device whose clock is ahead holds the
+        other members of its groups no longer than the min-separation after
+        when it tells that boot. The same boot told again keeps the time
+        that it counts as. A boot before 0 counts as 0, as the controller
+        has no earlier times. A device that is no member yet keeps it too,
+        such as a member that has no estimate before its device tells its
+        os. The other members of the groups of a member wait the
+        min-separation after its boot (separation_start()). So when the boot
+        of a member that is not in flight changes, the waiting members of
+        its groups are looked at again, also the ones that wait for a time
+        that has not come, and the quiet time ends."""
         k = self.known(name)
         if k < 0:
+            if boot is None:
+                return
+            k = self.number(name)
+        told = NO_TIME
+        if boot is not None:
+            told = boot
+        if told == self.told_boot[k]:
             return
-        boot = NO_TIME
-        if at is not None:
-            boot = imax(0, at)
-        if boot == self.last_boot[k]:
+        self.told_boot[k] = told
+        counted = NO_TIME
+        if boot is not None:
+            counted = imax(0, imin(boot, at))
+        if counted == self.last_boot[k]:
             return
-        self.last_boot[k] = boot
-        if self.done_unreleased(k) and self.in_group(k):
+        self.last_boot[k] = counted
+        if self.in_group(k) and not self.flying[k]:
             self.wake_waiting(k)
             self.quiet_until = 0
 
@@ -2720,13 +2739,12 @@ class Controller(object):
         The time is when the members before it were done (prior()), and the
         group's min-separation after that. It is also not before the
         group's min-separation after each other member of the group, before
-        or after it in the group, that ran an upgrade in the run, that was
-        done without a release before it waited again or left, or that is
-        done without a release with a final status other than up-to-date:
-        after its done time, or, while that member is not done, after the
-        end of that upgrade, after that done time, or after the answer
-        upgrade-needed that ended a run that it started
-        (separation_start())."""
+        or after it in the group: after the last boot of that member, or the
+        end of its last upgrade that the run saw when that is later or its
+        device tells no boot. A member done without a release with a final
+        status other than up-to-date, such as a success from before a
+        restart, counts from its done time (separation_start(),
+        done_time_of())."""
         if not self.answered[k] or self.down[k] or self.vetoed[k] != "":
             return -1
         if not self.in_group(k):
@@ -2755,23 +2773,26 @@ class Controller(object):
         """The time from which the other waiting members of the groups of
         the device with number k wait their group's min-separation after it
         in gate(), whether they come before or after it in the group, or
-        NO_TIME when they do not wait for it. It is when the device was
-        done, while it keeps its release. While it is done without a
-        release, it is its done time (done_time_of()) when it ran an upgrade
-        in the run, or was done before it waited again or left, or when its
-        final status is not up-to-date: it succeeded or failed, for example
-        before a restart. Else it is the end of the last upgrade that it ran
-        in the run, or its done time without a release, which it keeps after
-        it waits again or leaves, or the answer upgrade-needed that ended a
-        run that it started (ran_end), or NO_TIME when it has none. So the
-        others do not wait for a member that is up to date, ran no upgrade
-        in the run and was not done before it waited again or left."""
+        NO_TIME when they do not wait for it. While it keeps its release, it
+        is when the device was done, or its last boot (report_last_boot())
+        when that is later. While it is done without a release, it is its
+        done time (done_time_of()) when it ran an upgrade in the run, or was
+        done before it waited again or left, or when its final status is not
+        up-to-date: it succeeded or failed, for example before a restart.
+        Else it is the end of the last upgrade that it ran in the run, or its
+        done time without a release, which it keeps after it waits again or
+        leaves, or the answer upgrade-needed that ended a run that it started
+        (ran_end), or its last boot when that is later or it has no such
+        end, or NO_TIME when it has neither. So the others do not wait for a
+        member that is up to date, ran no upgrade in the run, was not done
+        before it waited again or left, and whose device tells no boot."""
+        boot = self.last_boot[k]
         if self.done_at[k] != NO_TIME:
-            return self.done_at[k]
+            return imax(self.done_at[k], boot)
         if self.done_unreleased(k) \
            and (self.ran_end[k] != NO_TIME or self.final_status[k] != "up-to-date"):
             return self.done_time_of(self.name_of(k))
-        return self.ran_end[k]
+        return imax(self.ran_end[k], boot)
 
     def wake_members(self, k: int) -> None:
         """Look again at the devices of the groups of the device with
@@ -3560,6 +3581,7 @@ class Controller(object):
         c.ran_until = self.ran_until.copy()
         c.ran_end = self.ran_end.copy()
         c.last_boot = self.last_boot.copy()
+        c.told_boot = self.told_boot.copy()
         c.promised = self.promised.copy()
         c.promise_seq = self.promise_seq.copy()
         c.seq = self.seq
@@ -3711,11 +3733,13 @@ class Controller(object):
 
     def ends_by(self, k: int, t: int) -> int:
         """When the device with number k is done at the latest, as far as
-        the plan knows: when it was done, also without a release
-        (done_time_of()), when its upgrade is expected to end, or else when
-        the window promised to it closes; -1 without one."""
+        the plan knows: when it was done, or its last boot when that is
+        later, as gate() counts it (separation_start()), or its done time
+        without a release (done_time_of()), when its upgrade is expected to
+        end, or else when the window promised to it closes; -1 without
+        one."""
         if self.done_at[k] != NO_TIME:
-            return self.done_at[k]
+            return imax(self.done_at[k], self.last_boot[k])
         if self.done_unreleased(k):
             return self.done_time_of(self.name_of(k))
         if self.released[k]:

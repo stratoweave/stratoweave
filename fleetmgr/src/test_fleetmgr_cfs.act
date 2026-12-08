@@ -4171,44 +4171,44 @@ actor _test_campaign_counts_the_min_separation_from_the_answer(t: testing.AsyncT
 
 
 
-actor _test_campaign_forgets_the_last_boot_when_the_state_goes(t: testing.AsyncT):
+actor _test_campaign_keeps_the_last_boot_when_the_state_goes(t: testing.AsyncT):
     """cpe-1's device booted 30 days ago, and then cpe-1's state goes, as
-    when its flotilla restarts. cpe-1 keeps its answer, but the campaign
-    forgets its boot, so cpe-2 waits the hour from cpe-1's answer."""
+    when its flotilla restarts. cpe-1 keeps its answer and its boot, so
+    cpe-2 need not wait: it starts now."""
 
     def __startup__():
-        _SecondMemberStart(t, "boot-gone", 30 * 86400, 3540, 3660, then="gone")
+        _SecondMemberStart(t, "boot-gone", 30 * 86400, 0, 60, then="gone")
 
 
 
-actor _test_campaign_forgets_the_last_boot_when_the_device_tells_none(t: testing.AsyncT):
+actor _test_campaign_keeps_the_last_boot_when_the_device_tells_none(t: testing.AsyncT):
     """cpe-1's device booted 30 days ago, and then answers again without a
     boot, as before its flotilla reads its platform again. The campaign
-    forgets the boot, so cpe-2 waits the hour from cpe-1's answer."""
+    keeps the boot, so cpe-2 need not wait: it starts now."""
 
     def __startup__():
-        _SecondMemberStart(t, "boot-unread", 30 * 86400, 3540, 3660, then="no boot")
+        _SecondMemberStart(t, "boot-unread", 30 * 86400, 0, 60, then="no boot")
 
 
 
-actor _test_campaign_forgets_the_last_boot_when_the_subscription_fails(t: testing.AsyncT):
+actor _test_campaign_keeps_the_last_boot_when_the_subscription_fails(t: testing.AsyncT):
     """cpe-1's device booted 30 days ago, and then the campaign's
     subscription fails. cpe-1 keeps its answer. When cpe-2's device tells
-    its os, the campaign takes its members again and forgets cpe-1's boot,
-    so cpe-2 waits the hour from cpe-1's answer."""
+    its os, the campaign takes its members again and keeps cpe-1's boot,
+    so cpe-2 need not wait: it starts now."""
 
     def __startup__():
-        _SecondMemberStart(t, "boot-error", 30 * 86400, 3540, 3660, then="error")
+        _SecondMemberStart(t, "boot-error", 30 * 86400, 0, 60, then="error")
 
 
 
 actor _test_campaign_plans_a_member_before_an_up_to_date_member_that_booted(t: testing.AsyncT):
     """cpe-2 goes first in the group, and cpe-1, after it, is up to date and
-    its device booted 10 minutes ago. cpe-2 does not wait for cpe-1: it
-    starts now."""
+    its device booted 10 minutes ago. cpe-2 waits the hour from that boot:
+    the rest of the hour."""
 
     def __startup__():
-        _SecondMemberStart(t, "boot-after", 600, 0, 60, ahead="cpe-2")
+        _SecondMemberStart(t, "boot-after", 600, 2940, 3060, ahead="cpe-2")
 
 
 
@@ -8416,7 +8416,11 @@ class _Step(object):
     - stored: the database keeps the dynstate want[0] of campaign, as
       _request_text() gives it.
     - acquired, rows, state, results, requests, row, held, apart, kept,
-      later: check want."""
+      later: check want. apart: device starts seconds after want[0]
+      finished; with want[1] "boot", seconds after the last boot that a
+      report told for want[0]; with want[1] "before the boot", at least
+      seconds after want[0] finished, and less than seconds after that
+      boot."""
     kind: str
     campaign: str
     campaigns: list[(str, str, list[(str, str, int, int)], str)]
@@ -8529,6 +8533,8 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
     var done = False
     var kept_completed: dict[str, u64] = {}
     var marks: dict[str, (int, list[str])] = {}
+    # The last boot that a report step told for each device.
+    var boots: dict[str, int] = {}
     var verdict: ?str = None
 
     def finish(error: ?str) -> None:
@@ -8685,7 +8691,9 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
                 state.veto.create(s.veto, reason="held")
             boot = s.boot
             if boot is not None:
-                state.platform.last_boot = u64(time.time().unix_s() + boot)
+                booted = time.time().unix_s() + boot
+                boots[s.device] = booted
+                state.platform.last_boot = u64(booted)
             a.on_rfs((rfs_name=cfs.flotilla_of(s.device), device_name=s.device), state, None)
             advance()
         elif k == "gone":
@@ -8741,8 +8749,16 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
                 f = mate.finished
                 if f is not None:
                     finished = int(f)
-            check(start >= 0 and finished >= 0 and start - finished == int(s.seconds),
-                  "{s.device} starts at {start}, {s.want[0]} finished at {finished}")
+            sep = int(s.seconds)
+            booted = boots.get_def(s.want[0], -1)
+            got = "{s.device} starts at {start}, {s.want[0]} finished at {finished}, booted at {booted}"
+            if s.want[1:] == ["boot"]:
+                check(start >= 0 and booted >= 0 and start - booted == sep, got)
+            elif s.want[1:] == ["before the boot"]:
+                check(start >= 0 and finished >= 0 and booted >= 0 and start - finished >= sep
+                      and start < booted + sep, got)
+            else:
+                check(start >= 0 and finished >= 0 and start - finished == sep, got)
         else:
             finish("step {step}: unknown kind {k}")
 
@@ -10622,10 +10638,12 @@ proc def _test_a_complete_campaign_holds_a_new_attempt_by_its_results(t: testing
     group-mates waits for them by their results, not by what their devices
     report: behind a group-mate that failed in a group that holds, one
     whose rollback failed, and one that is down, and for the
-    min-separation from when the group-mate was done. This also holds when
-    the group-mate's device reports a later boot, in the future or one
-    second ago, after the group-mate was freed, when it reports a boot
-    from before the group-mate was done, and after a restart. A
+    min-separation from when the group-mate was done, also after a
+    restart. When the group-mate's device reports a boot after the
+    group-mate was freed, the member waits the min-separation from that
+    boot: from one second ago, or, for a boot in the future, from when the
+    campaign got it. A boot from before the group-mate was done does not
+    count, also when the device reports it again after a restart. A
     group-mate whose device's state goes holds no one. A freed failure
     counts against the failure budget."""
     cases: list[(str, list[_Step])] = [
@@ -10642,7 +10660,7 @@ proc def _test_a_complete_campaign_holds_a_new_attempt_by_its_results(t: testing
         ("the min-separation from the group-mate",
          _tried_after("apart", "", _do_report("A", "cpe-1", "succeeded"), [
              _do_report("A", "cpe-1", "succeeded", tag="-", boot=600)]) + [
-             _step("apart", "A", "cpe-2", seconds=3600.0, want=["cpe-1"]),
+             _step("apart", "A", "cpe-2", seconds=3600.0, want=["cpe-1", "before the boot"]),
              _step("restart"),
              _step("row", "A", "cpe-2", want=["pending"]),
              _do_report("A", "cpe-2", "upgrade-needed", attempt=1),
@@ -10652,7 +10670,7 @@ proc def _test_a_complete_campaign_holds_a_new_attempt_by_its_results(t: testing
          _tried_after("apart", "", _do_report("A", "cpe-1", "succeeded"), [
              _step("wait", seconds=2.0),
              _do_report("A", "cpe-1", "succeeded", tag="-", boot=-1)]) + [
-             _step("apart", "A", "cpe-2", seconds=3600.0, want=["cpe-1"])]),
+             _step("apart", "A", "cpe-2", seconds=3600.0, want=["cpe-1", "boot"])]),
         ("the min-separation from the group-mate, booted before it was done",
          _tried_after("apart", "", _do_report("A", "cpe-1", "succeeded"), [
              _do_report("A", "cpe-1", "succeeded", tag="-", boot=-600)]) + [
