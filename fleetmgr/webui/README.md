@@ -374,7 +374,10 @@ newly set deadline must lie ahead, and the pace comes from a deadline or a
 number of devices at once, not both. Status tracks live device state
 until the campaign is complete. Pause merges `admin-state: plan`:
 members that upgrade stop before their install and go on when the
-campaign runs again.
+campaign runs again. The campaign's header counts its failures against
+`failure-budget`, in whole devices as the campaign rounds them: amber
+when two more failures, or a fifth of the budget, would stop it, and red
+once more have failed than it allows, when no more devices start.
 
 With `allow-staging` (Prepare ahead), members copy their image before
 their window. A member's prepare is scheduled, preparing, retrying,

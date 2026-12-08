@@ -324,6 +324,9 @@
   done at the end of its upgrade, also when its device booted later. The
   campaign forgot a boot when the device's state went or it told none, and
   ignored the boot of a freed member.
+- The web UI's campaign page counts the failures against the failure
+  budget in its header ("5 of 11 allowed failures"), amber near the
+  limit and red over it.
 
 ### Dependencies
 

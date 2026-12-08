@@ -41,6 +41,7 @@
     type PrepareView
   } from '#lib/software/prepare.ts';
   import { formatClock, formatDayClock } from '#lib/core/time.ts';
+  import { budgetText, budgetTip, failureBudget } from '#lib/software/budget.ts';
   import { upgradeCounts } from '#lib/software/campaign-images.ts';
   import type { CatalogImage } from '#lib/software/images.ts';
   import { HELD_KINDS, HELD_KIND_LABEL, heldCounts, heldKind, type HeldKind } from '#lib/software/device-state.ts';
@@ -264,14 +265,9 @@
     return { ...plan, windows };
   });
 
-  // The failure budget in whole devices, rounded down as the campaign
-  // rounds it: 0.5 percent of 1000 members is 5.
-  let budget = $derived.by(() => {
-    const percent = campaign?.failureBudget ?? null;
-    if (percent === null || counters === null) return null;
-    const allowed = Math.floor((counters.total * Math.round(percent * 100)) / 10000);
-    return { percent, allowed, failed: counters.failed, over: counters.failed > allowed };
-  });
+  let budget = $derived(
+    counters === null ? null : failureBudget(campaign?.failureBudget ?? null, counters.total, counters.failed)
+  );
 
   /** When the first window the campaign may use opens at the earliest:
    * its notification period after it first ran, or after now before. */
@@ -342,11 +338,12 @@
   );
 
   /** The stored pace and limits, and when the campaign first ran, as the
-   * header's icons say them; each tip has the whole of it. */
-  let limits = $derived.by((): { icon: NavIconName; text: string; tip: string }[] => {
+   * header's icons say them; each tip has the whole of it. The failure
+   * budget counts the failures, amber near it and red over it. */
+  let limits = $derived.by((): { icon: NavIconName; text: string; tip: string; tone?: 'warning' | 'danger' }[] => {
     if (!campaign || !savedPlanning) return [];
     const p = savedPlanning;
-    const out: { icon: NavIconName; text: string; tip: string }[] = [];
+    const out: { icon: NavIconName; text: string; tip: string; tone?: 'warning' | 'danger' }[] = [];
     const pace =
       p.deadline !== null
         ? `Deadline ${formatClock(p.deadline)}`
@@ -356,9 +353,11 @@
     out.push({ icon: 'pace', text: pace, tip: capitalized(paceText(p)) });
     if (p.failureBudget === null) {
       out.push({ icon: 'shield', text: 'No failure budget', tip: 'Failures do not hold the campaign' });
+    } else if (budget === null) {
+      out.push({ icon: 'shield', text: `Failure budget ${p.failureBudget}%`, tip: `Failure budget ${p.failureBudget}%` });
     } else {
-      const may = budget === null ? '' : `: ${budget.allowed.toLocaleString()} devices may fail`;
-      out.push({ icon: 'shield', text: `Failure budget ${p.failureBudget}%`, tip: `Failure budget ${p.failureBudget}%${may}` });
+      const tone = budget.over ? 'danger' : budget.near ? 'warning' : undefined;
+      out.push({ icon: 'shield', text: budgetText(budget), tip: budgetTip(budget), tone });
     }
     if (campaign.notificationPeriod > 0) {
       const n = campaign.notificationPeriod;
@@ -727,7 +726,7 @@
       {#if limits.length > 0}
         <ul class="limits">
           {#each limits as l (l.icon)}
-            <li title={l.tip}><NavIcon name={l.icon} size={14} />{l.text}</li>
+            <li class={l.tone} title={l.tip}><NavIcon name={l.icon} size={14} />{l.text}</li>
           {/each}
         </ul>
       {/if}
@@ -1199,6 +1198,16 @@
 
   .limits :global(svg) {
     color: var(--sw-text-muted);
+  }
+
+  .limits .warning,
+  .limits .warning :global(svg) {
+    color: var(--sw-warning);
+  }
+
+  .limits .danger,
+  .limits .danger :global(svg) {
+    color: var(--sw-danger-text);
   }
 
   /* One line; more images than fit scroll sideways, and fade out at the
