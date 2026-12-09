@@ -1,0 +1,269 @@
+"""The debug dump of a failed upgrade, devices/<name>.debug.txt in the log
+folder; see Debug dump in docs/reference/software-upgrade.md."""
+
+import file
+import logging
+import time
+
+import logs as swlogs
+
+
+## Seconds that a rollback waits for the snapshot before it.
+ROLLBACK_WAIT = 15.0
+
+## Seconds that a snapshot after a failure reads the device.
+AFTER_WAIT = 300.0
+
+## The most characters of one read that a snapshot keeps.
+MAX_READ = 1048576
+
+## The bytes at the end of the device's log file that a dump reads.
+LOG_TAIL = 2097152
+
+## Seconds of the device's log before its run that a dump keeps.
+LOG_BEFORE = 60
+
+## A log line longer than LONG_LINE bytes keeps its first and last
+## LINE_KEEP bytes: its end has the result.
+LONG_LINE = 4096
+LINE_KEEP = 1024
+
+
+## The end of the file name of a debug dump, after the device's name.
+SUFFIX = ".debug.txt"
+
+
+def file_name(name: str) -> str:
+    """Return the file name of the debug dump of device name."""
+    return swlogs.device_file_name(name, SUFFIX)
+
+
+def cut(text: str, limit: int) -> str:
+    """Return text, or its first limit characters and a line that says how
+    many are left out."""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n[" + str(len(text) - limit) + " more characters left out]\n"
+
+
+def log_time(epoch: int) -> str:
+    """Return a time in seconds since 1970-01-01 UTC as the log writes it,
+    in local time, to the second: 2026-12-09T09:54:02."""
+    year, month, day, hour, minute, second, wday, yday, dst, zone, offset = time.localtime(epoch)
+    return f"{year:04d}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:{second:02d}"
+
+
+def _line_time(log: bytes, i: int, end: int) -> bytes:
+    """Return the time of the log line from i to end, to the second, or
+    nothing when it has none."""
+    if log[i:i + 1].isdigit():
+        return log[i:i + 19]
+    if log[i:i + 1] == b"{":
+        t = log.find(b'"time":"', i, end)
+        if t >= 0:
+            return log[t + 8:t + 27]
+    return b""
+
+
+def _char_start(data: bytes, i: int) -> int:
+    """Return i, or the start of the UTF-8 character that byte i of data is
+    in."""
+    while i > 0 and data[i] >= 0x80 and data[i] < 0xC0:
+        i -= 1
+    return i
+
+
+def shorten_line(line: bytes) -> bytes:
+    """Return line, or its first and last LINE_KEEP bytes when it is longer
+    than LONG_LINE, without splitting a UTF-8 character."""
+    if len(line) <= LONG_LINE:
+        return line
+    head = _char_start(line, LINE_KEEP)
+    tail = _char_start(line, len(line) - LINE_KEEP)
+    return line[:head] + (" [" + str(tail - head) + " bytes left out] ").encode() + line[tail:]
+
+
+def trim_log(log: bytes, since: str) -> bytes:
+    """Return the lines of log from the first one logged at since or later,
+    all when since is empty, with long lines shortened. A line without a
+    time goes with the one before it."""
+    pos = 0
+    if since != "":
+        s = since.encode()
+        pos = len(log)
+        i = 0
+        while i < len(log):
+            nl = log.find(b"\n", i)
+            end = len(log) if nl < 0 else nl
+            t = _line_time(log, i, end)
+            if t != b"" and t >= s:
+                pos = i
+                break
+            if nl < 0:
+                break
+            i = nl + 1
+    parts: list[bytes] = []
+    while pos < len(log):
+        nl = log.find(b"\n", pos)
+        end = len(log) if nl < 0 else nl + 1
+        parts.append(shorten_line(log[pos:end]))
+        pos = end
+    return b"".join(parts)
+
+
+def section(title: str, text: str) -> str:
+    """Return a part of a snapshot: a line with the title, then text."""
+    body = text if text == "" or text.endswith("\n") else text + "\n"
+    return "--- " + title + " ---\n" + body + "\n"
+
+
+def render_snapshot(title: str, started: str, seconds: float, state: str,
+                    reads: list[str], note: str) -> str:
+    """Return a snapshot: its title, when it started and how long it took,
+    what StratoWeave knows, then the reads and a note, if any."""
+    parts = ["=== " + title + " ===\n",
+             "Started " + started + ", took " + f"{seconds:.1f}" + " s.\n\n",
+             section("StratoWeave", state)]
+    parts.extend(reads)
+    if note != "":
+        parts.append(note + "\n\n")
+    return "".join(parts)
+
+
+def render(name: str, snapshots: list[str], log_name: str, log_tail: bytes) -> bytes:
+    """Return the dump of device name: the snapshots, then the end of its
+    log file."""
+    head = "StratoWeave debug dump of device " + name + "\n\n"
+    end = "=== The end of the log file " + log_name + " ===\n"
+    return (head + "".join(snapshots) + end).encode() + log_tail
+
+
+actor DebugDump(cap: file.FileCap, log_dir: str, name: str, log_handler: ?logging.Handler=None):
+    """Takes the snapshots of the debug dump of device name and writes it in
+    log_dir. A new snapshot ends the one under way."""
+    _log = logging.Logger(log_handler)
+    fs = file.FS(cap)
+    rcap = file.ReadFileCap(cap)
+    wcap = file.WriteFileCap(cap)
+    devices_dir = file.join_path([log_dir, "devices"])
+    dump_path = file.join_path([devices_dir, file_name(name)])
+    log_name = swlogs.device_file_name(name)
+    log_path = file.join_path([devices_dir, log_name])
+
+    # The snapshots of the dump that have ended.
+    var taken: list[str] = []
+    # The snapshot under way; gen drops the replies to an earlier one.
+    var running = False
+    var gen = 0
+    var title = ""
+    var started = 0
+    var started_at = ""
+    var state = ""
+    var reads: list[str] = []
+    var waiting: list[action() -> None] = []
+    # The device's log when the last snapshot started.
+    var log_tail = b""
+
+    def snapshot(new_title: str, new_state: str,
+                 read: action(action(str, str) -> None, action() -> None, float) -> None,
+                 seconds: float, new: bool, then: action() -> None, since: int=0) -> None:
+        """Write the dump with a snapshot of new_state and what read gets in
+        seconds, then call then. new drops the earlier snapshots. The log
+        starts LOG_BEFORE seconds before since, the run's start."""
+        if running:
+            _end("A later snapshot started before this one ended.")
+        if new:
+            taken = []
+        gen += 1
+        g = gen
+        running = True
+        title = new_title
+        started = time.monotonic_ns()
+        epoch, nanos = time.get_realtime()
+        started_at = log_time(epoch)
+        state = new_state
+        reads = []
+        waiting = [then]
+        log_tail = _log_tail(since)
+        read(_read_received(g), _reads_done(g), seconds)
+        after now seconds: _timed_out(g, seconds)
+
+    def _read_received(g: int) -> action(str, str) -> None:
+        """Add each read of snapshot g to it while it runs."""
+        def cb(read_title: str, text: str) -> None:
+            if g == gen and running:
+                reads.append(section(read_title + " (at " + f"{_secs():.1f}" + " s)",
+                                     cut(swlogs.redact_urls(text), MAX_READ)))
+        return cb
+
+    def _reads_done(g: int) -> action() -> None:
+        """End snapshot g when its reads end while it runs."""
+        def cb() -> None:
+            if g == gen and running:
+                _end("")
+        return cb
+
+    def _timed_out(g: int, seconds: float) -> None:
+        if g == gen and running:
+            _end("The snapshot stopped after " + f"{seconds:.0f}" + " s, before the adapter read everything.")
+
+    def _secs() -> float:
+        """Seconds since the snapshot under way started."""
+        return float(time.monotonic_ns() - started) / 1000000000.0
+
+    def _end(note: str) -> None:
+        """End the snapshot under way, write the dump and call what waits."""
+        running = False
+        taken.append(render_snapshot(title, started_at, _secs(),
+                                     swlogs.redact_urls(state), reads, note))
+        reads = []
+        _write()
+        w = waiting
+        waiting = []
+        for then in w:
+            then()
+
+    def _read_end(path: str, n: int) -> bytes:
+        """Return the last n bytes of the file at path, from the start of a
+        line; nothing when the file cannot be read."""
+        try:
+            await async fs.stat(path)
+            rf = file.ReadFile(rcap, path)
+            data = b""
+            try:
+                data = rf.read()
+            finally:
+                rf.close()
+            if len(data) <= n:
+                return data
+            end = data[len(data) - n:]
+            return end[end.find(b"\n") + 1:]
+        except OSError:
+            pass
+        return b""
+
+    def _log_tail(since: int) -> bytes:
+        """Return the device's log from LOG_BEFORE seconds before since: the
+        last LOG_TAIL bytes of its log file and the rotated one before it."""
+        tail = _read_end(log_path, LOG_TAIL)
+        if len(tail) < LOG_TAIL:
+            tail = _read_end(log_path + ".1", LOG_TAIL - len(tail)) + tail
+        return trim_log(tail, log_time(since - LOG_BEFORE) if since > 0 else "")
+
+    def _write() -> None:
+        """Write the dump to a temporary file, then rename it to its name,
+        so a reader never gets half a dump."""
+        content = render(name, taken, log_name, log_tail)
+        tmp = dump_path + ".tmp"
+        try:
+            swlogs.make_dir(cap, devices_dir)
+            f = file.WriteFile(wcap, tmp)
+            try:
+                await async f.write(content)
+            finally:
+                await async f.close()
+            await async fs.rename(tmp, dump_path)
+        except OSError as e:
+            _log.error("Debug dump not written", {"device": name, "file": dump_path, "error": e.error_message})
+            return
+        _log.info("Debug dump written", {"device": name, "file": dump_path, "bytes": len(content)})

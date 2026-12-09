@@ -316,6 +316,11 @@ and text, and follows what the device writes, and
 [HTTP inspection API](http-api.md). The Fleet Manager web UI shows the log
 on the device page, where the level can be set and the file downloaded.
 
+When an upgrade fails or rolls back, the device writes a debug dump,
+`devices/<name>.debug.txt`, with what StratoWeave and the device tell about
+it; see [Debug dump](../reference/software-upgrade.md#debug-dump). The
+`debug/dump` leaf turns it off for one device.
+
 ## RFS models still define the service-specific southbound data
 
 The built-in device list already comes from the StratoWeave RFS schema. Your

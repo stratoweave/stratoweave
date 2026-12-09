@@ -93,8 +93,17 @@
 - Implement basic (top-level) NACM for transforms managed via TMF service API.
   The user needs `create` and `update` on `/stratoweave-tmf:tmf-store` and on
   the top-level node of the service.
+- `GET /device/<name>/debug-dump` sends the debug dump of a device's last
+  failed upgrade, `devices/<name>.debug.txt` in the log directory. A
+  system that manages the device for another gets the request as for
+  `log-entries`.
 
 ### Devices & Adapters
+- A software upgrade that fails or rolls back writes a debug dump,
+  `devices/<name>.debug.txt` in the log folder: what StratoWeave knows of
+  the device, what its software adapter reads in `read_debug` (IOS XE: show
+  commands and NETCONF gets) and the device's log. A device's `debug/dump`
+  leaf, true by default, turns it off.
 - The IOS XE CLI adapter has a `show` RPC: it runs a `show` or `dir`
   command and returns what the command printed.
 - An empty algorithm list in a device's `ssh` container offers each

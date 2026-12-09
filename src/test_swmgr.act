@@ -8,13 +8,18 @@
 # the same payload the TTT device entry receives.
 #
 
+import file
 import logging
 import testing
 
 import device as swdev
 import device_oper as swdevoper
+import logs as swlogs
 import adapters.software_mock as swmock
 import yang.gdata as ygdata
+from device_meta_config import \
+    stratoweave_rfs__device_entry as DeviceMetaConfig, \
+    stratoweave_rfs__device__credentials as Credentials
 
 OLD = "17.15.01a"
 NEW = "17.18.03a"
@@ -2685,6 +2690,185 @@ actor _test_a_failed_install_says_why_in_the_job(t: testing.EnvT):
 
     def __startup__():
         dev.set_update_oper(on_state)
+        mgr = dev.get_swmgr()
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+actor _DumpReader(fc: file.FileCap, fs: file.FS, path: str):
+    """Reads the debug dump file of a test."""
+    def text() -> str:
+        try:
+            await async fs.stat(path)
+        except OSError:
+            return ""
+        data = b""
+        rf = file.ReadFile(file.ReadFileCap(fc), path)
+        try:
+            data = rf.read()
+        finally:
+            rf.close()
+        return data.decode()
+
+    def wait_for(wants: list[str], tries: int, then: action(str) -> None) -> None:
+        """Call then with the text of the dump once it has each of wants,
+        or after tries more reads."""
+        found = text()
+        if all([w in found for w in wants]) or tries <= 0:
+            then(found)
+            return
+        after 0.02: wait_for(wants, tries - 1, then)
+
+
+def _dump_logs(fc: file.FileCap, tmp: str) -> swlogs.DeviceLogs:
+    return swlogs.DeviceLogs(fc, tmp, "text", 0, 0, logging.INFO)
+
+
+proc def _test_a_failed_run_writes_a_debug_dump(t: testing.EnvT):
+    """A failed run writes a debug dump: the reason, what StratoWeave
+    knows and what the adapter read from the device."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    _FailedRunDump(t, fc, fs, fs.mktmpdir("test_swmgr_dump_"))
+
+
+actor _FailedRunDump(t: testing.EnvT, fc: file.FileCap, fs: file.FS, tmp: str):
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD, fail_job="install",
+                                         debug_reads=[("show version", "Cisco IOS XE Software, Version 17.15.01a")])
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry(),
+                          None, _dump_logs(fc, tmp))
+    reader = _DumpReader(fc, fs, tmp + "/devices/test-device.debug.txt")
+    var checking = False
+
+    def check(text: str) -> None:
+        fs.rmtree(tmp)
+        try:
+            for want in ["=== The run failed: mock: install failed ===", "--- StratoWeave ---", NEW,
+                         "--- show version (at ", "Version 17.15.01a"]:
+                testing.assertTrue(want in text, "no " + want + " in the dump: " + text)
+            testing.assertEqual(adapter.calls(), ["check", "prepare", "install", "debug"])
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if _pub_status(oper) == "failed" and not checking:
+            checking = True
+            reader.wait_for(["Version 17.15.01a"], 100, check)
+
+    def __startup__():
+        dev.set_update_oper(on_state)
+        mgr = dev.get_swmgr()
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+proc def _test_a_rollback_writes_snapshots_before_and_after_it(t: testing.EnvT):
+    """A post-check that fails takes a snapshot before the rollback, while
+    the device runs the release that failed, and one after it, in the
+    same dump."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    _RollbackDump(t, fc, fs, fs.mktmpdir("test_swmgr_dump_"), False)
+
+
+proc def _test_the_rollback_waits_for_its_snapshot_at_most_the_rollback_wait(t: testing.EnvT):
+    """A snapshot before the rollback that does not end lets the rollback
+    go on after the rollback wait, and the dump has what it read."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    _RollbackDump(t, fc, fs, fs.mktmpdir("test_swmgr_dump_"), True)
+
+
+actor _RollbackDump(t: testing.EnvT, fc: file.FileCap, fs: file.FS, tmp: str, hangs: bool):
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD, debug_reads=[("show clock", "10:00:00 UTC")],
+                                         debug_hangs=hangs)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry(),
+                          None, _dump_logs(fc, tmp))
+    reader = _DumpReader(fc, fs, tmp + "/devices/test-device.debug.txt")
+    var checking = False
+
+    def bad(done: action(bool, str) -> None) -> None:
+        done(False, "peer down")
+
+    def check(text: str) -> None:
+        fs.rmtree(tmp)
+        try:
+            before = text.find("=== Before the rollback: post-check failed: a: peer down ===")
+            testing.assertTrue(before >= 0, "no snapshot before the rollback: " + text)
+            if hangs:
+                testing.assertTrue("The snapshot stopped after 0 s" in text, "the dump must say it stopped: " + text)
+            else:
+                later = text.find("=== After the rollback ===")
+                testing.assertTrue(later > before, "no snapshot after the rollback: " + text)
+                testing.assertEqual(text.count("--- show clock (at "), 2, "a read in each snapshot")
+            # The snapshot after the rollback may not have started yet.
+            testing.assertEqual(adapter.calls()[:5], ["check", "prepare", "install", "debug", "rollback"])
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if _pub_status(oper) == "rolled-back" and not checking:
+            checking = True
+            reader.wait_for(["The snapshot stopped"] if hangs else ["=== After the rollback ==="], 100, check)
+
+    def __startup__():
+        t.timeout(10.0)
+        dev.set_update_oper(on_state)
+        mgr = dev.get_swmgr()
+        mgr.set_rollback_wait(0.3)
+        mgr.add_postcheck("a", bad)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+proc def _test_no_debug_dump_when_debug_dump_is_off(t: testing.EnvT):
+    """A device whose debug/dump is off writes no debug dump."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    _NoDump(t, fc, fs, fs.mktmpdir("test_swmgr_dump_"))
+
+
+actor _NoDump(t: testing.EnvT, fc: file.FileCap, fs: file.FS, tmp: str):
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD, fail_job="install")
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry(),
+                          None, _dump_logs(fc, tmp))
+    reader = _DumpReader(fc, fs, tmp + "/devices/test-device.debug.txt")
+    var checking = False
+
+    def check(text: str) -> None:
+        fs.rmtree(tmp)
+        try:
+            testing.assertEqual(text, "", "no dump")
+            testing.assertEqual(adapter.calls(), ["check", "prepare", "install"])
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if _pub_status(oper) == "failed" and not checking:
+            checking = True
+            # A dump would be there after a few reads.
+            reader.wait_for(["never"], 10, check)
+
+    def __startup__():
+        dev.set_update_oper(on_state)
+        dmc = DeviceMetaConfig("test-device", Credentials("", None))
+        dmc.debug.dump = False
+        await async dev.set_dmc(dmc)
         mgr = dev.get_swmgr()
         mgr.set_adapter(adapter)
         mgr.set_config("camp-1", NEW, False, {})

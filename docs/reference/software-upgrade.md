@@ -183,6 +183,59 @@ until `prepare-attempt` changes. Turning `allow-staging` off does not stop a
 prepare that runs. When the veto goes, the run prepares again, since the IOS
 XE adapter copies the image every time, and fills the same job entry.
 
+## Debug dump
+
+When a run fails or rolls back, the manager writes a debug dump of the
+device for troubleshooting: `devices/<name>.debug.txt` in the log
+directory. A new failure overwrites the dump of the one before.
+`GET /device/<name>/debug-dump` sends it; see the
+[HTTP inspection API](../operations/http-api.md).
+
+The dump has one or two snapshots and then the device's log from a minute
+before the run started. A log line longer than 4 KB keeps its first and
+last kilobyte: such a line is mostly the whole output of a command or a
+reply, such as the progress dots of `verify` or the configuration that the
+device sends, and its end has the result. A snapshot has what StratoWeave
+knows of the device (its device type, the adapters that are not connected,
+the software intent and the device's state) and what the platform adapter
+reads from the device at that moment.
+
+| When | Snapshots |
+| --- | --- |
+| The run fails | `The run failed` |
+| A prepare ahead of the install fails, other than with a `TransientError` | `The prepare ahead of the install failed` |
+| The run rolls back | `Before the rollback`, while the device runs the release that failed, then `After the rollback` |
+| The run rolls back because no time is left to commit | `After the rollback` only |
+| The rollback fails | `After the rollback, which failed` |
+
+The rollback waits for the snapshot before it at most 15 seconds. A
+snapshot after the run stops after 5 minutes. Reads that have not ended by
+then are left out, and the snapshot says it stopped.
+
+The IOS XE adapter first says how each step of an upgrade runs at that
+moment, over the CLI or NETCONF, as the connected adapters and
+`install-protocol` decide; see [Steps](#steps). Then it runs the show
+commands of `DEBUG_COMMANDS` in `src/adapters/software_iosxe.act` over the
+IOS XE CLI adapter: the clock, the version, the last 1000 lines of the
+syslog buffer, the install summary, log and rollback points, the boot
+variable, the files on bootflash, interfaces, BGP and OSPF neighbors, the
+platform and its resources, redundancy, the inventory and the NETCONF
+server. At the same time it gets the operational data of `DEBUG_GETS` over
+NETCONF: hardware, install, bootflash, interfaces, BGP and OSPF. Each reply
+goes in the dump as the device sent it, without the elements in
+`DEBUG_LEAVE_OUT`, which tell little about an upgrade: the files on
+bootflash, which `dir bootflash:` lists, the sub-packages of each release,
+the policies and capabilities of BGP neighbors, and the protocol and storm
+control counters of interfaces. Each read goes to an adapter that is
+connected at the time, and a read without one says so. A device with
+NETCONF only has the NETCONF reads, and one with the CLI only has the show
+commands.
+
+The `debug/dump` leaf of a device, true by default, turns the dump off. A
+system with an empty `log.dir` writes no dumps. The user and password of a
+URL are left out, as in the log, but the output of the show commands is as
+the device prints it.
+
 ## Adapter API
 
 A platform adapter is an actor that inherits `SoftwareAdapter` in `src/device.act`.
@@ -197,6 +250,7 @@ A platform adapter is an actor that inherits `SoftwareAdapter` in `src/device.ac
 | `commit_window(done)` | Seconds left before the device goes back on its own, or `None`. |
 | `rollback(done, previous)` | Go back to `previous`. Call `done` only once the device runs it. |
 | `cleanup(done)` | Remove old images. The manager calls it after the commit, once the device runs the target. |
+| `read_debug(add, done, seconds)` | Read the device for the [debug dump](#debug-dump): `add(title, text)` for each read, then `done()`. The default reads nothing. |
 | `supports_mocking()` | Whether the adapter works with the device mock. |
 
 A `SoftwareType` gives the adapter of an OS:

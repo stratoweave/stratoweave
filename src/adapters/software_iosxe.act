@@ -72,11 +72,15 @@
 # of a transfer; "waiting for the device to boot" while it reloads; and
 # "waiting for iosxe to connect" while it waits for adapters.
 #
+# For the debug dump of a failed upgrade, read_debug runs DEBUG_COMMANDS
+# over the CLI adapter and DEBUG_GETS over NETCONF.
+#
 # See src/adapters/test_software_iosxe.act for the device side, mocked.
 #
 
 import logging
 import time
+import std.xml as xml
 
 import yang.gdata as ygdata
 
@@ -442,6 +446,67 @@ INSTALL_PROTOCOL_NETCONF = "netconf"
 # The software/uncommitted-release that keeps another release that the
 # device runs activated and not committed, with no abort timer.
 UNCOMMITTED_LEAVE = "leave"
+INSTALL_OPER_MODULE = "Cisco-IOS-XE-install-oper"
+NS_NC_1_0 = "urn:ietf:params:xml:ns:netconf:base:1.0"
+
+## The show commands of the debug dump, run over the IOS XE CLI adapter.
+DEBUG_COMMANDS = [
+    "show clock",
+    "show version",
+    "show logging last 1000",
+    "show install summary",
+    "show install log",
+    "show install rollback",
+    "show bootvar",
+    "dir bootflash:",
+    "show ip interface brief",
+    "show bgp all summary",
+    "show ip ospf neighbor",
+    "show platform",
+    "show platform resources",
+    "show redundancy",
+    "show inventory",
+    "show netconf-yang status",
+    "show netconf-yang sessions",
+    "show platform software yang-management process",
+]
+
+## Elements the debug dump drops from NETCONF replies, at any depth: they
+## tell little about an upgrade.
+DEBUG_LEAVE_OUT = {"partition-content", "install-packages", "install-package-state-info", "peer-policy",
+                   "negotiated-cap", "v4-protocol-stats", "v6-protocol-stats", "storm-control", "intf-ext-state"}
+
+## The NETCONF gets of the debug dump. Raw XML, so the dump also has what
+## the models of StratoWeave leave out.
+DEBUG_GETS: list[(module: str, select: str)] = [
+    (module=HARDWARE_MODULE, select='<device-hardware-data xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-device-hardware-oper"><device-hardware><device-system-data/></device-hardware></device-hardware-data>'),
+    (module=INSTALL_OPER_MODULE, select='<install-oper-data xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-install-oper"/>'),
+    (module=FILES_MODULE, select='<cisco-platform-software xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-platform-software-oper"><q-filesystem><partitions><name>bootflash:</name></partitions></q-filesystem></cisco-platform-software>'),
+    (module="Cisco-IOS-XE-interfaces-oper", select='<interfaces xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-interfaces-oper"/>'),
+    (module="Cisco-IOS-XE-bgp-oper", select='<bgp-state-data xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-bgp-oper"><neighbors/></bgp-state-data>'),
+    (module="Cisco-IOS-XE-ospf-oper", select='<ospf-oper-data xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-ospf-oper"/>'),
+]
+
+
+def get_request(select: str) -> xml.Node:
+    """Return a NETCONF get with select as its subtree filter."""
+    filt = xml.Node("filter", attributes=[("type", "subtree")], children=[xml.decode(select)])
+    return xml.Node("get", [(None, NS_NC_1_0)], children=[filt])
+
+
+def leave_out(n: xml.Node, names: set[str]) -> xml.Node:
+    """Return n without the elements under it whose tag is in names."""
+    return xml.Node(n.tag, n.nsdefs, n.prefix, n.attributes,
+                    [leave_out(c, names) for c in n.children if c.tag not in names], n.text, n.tail)
+
+
+def reply_text(reply: xml.Node) -> str:
+    """Return the data of the reply to a get as indented XML, or the whole
+    reply when it has no data."""
+    for c in reply.children:
+        if c.tag == "data":
+            return xml.encode_nodes(c.children, True)
+    return reply.encode(True)
 
 
 def upgrade_plan(modules: set[str], vrf: bool=False,
@@ -474,6 +539,15 @@ def upgrade_plan(modules: set[str], vrf: bool=False,
         install = cli if cli != "" else install_netconf
         delete = cli if cli != "" else delete_netconf
     return (check=check, transfer=transfer, listing=listing, verify=cli, install=install, delete=delete)
+
+
+def plan_text(plan: (check: str, transfer: str, listing: str, verify: str, install: str, delete: str)) -> str:
+    """Return how each step of an upgrade runs by plan, a line a step, with
+    "none" for a step that no connected adapter can run."""
+    steps = [("read the release", plan.check), ("list bootflash", plan.listing),
+             ("transfer the image", plan.transfer), ("check the image", plan.verify),
+             ("add, activate, commit, abort, remove", plan.install), ("delete a refused image", plan.delete)]
+    return "\n".join([step.0 + ": " + (step.1 if step.1 != "" else "none") for step in steps])
 
 
 def fetch_transfer(modules: set[str], vrf: bool=False) -> str:
@@ -1160,6 +1234,69 @@ def remove_inactive_input(uuid: str) -> ixrpc.Cisco_IOS_XE_install_rpc__remove__
 #############################################################################
 # The adapter
 #############################################################################
+
+actor DebugReads(dev: swdev.DeviceMgr, modules: set[str], steps: str, add: action(str, str) -> None,
+                 done: action() -> None, seconds: float):
+    """The reads of one IosXeSoftwareAdapter.read_debug, after steps. The
+    CLI and NETCONF reads run side by side and start none after seconds."""
+    _cli = xecli_data.rpc_root(swdev.DeviceTreeProvider(dev))
+    until = time.monotonic_ns() + int(seconds * 1000000000.0)
+    var left = 2
+
+    def _end() -> None:
+        left -= 1
+        if left == 0:
+            done()
+
+    def _time_left() -> bool:
+        return time.monotonic_ns() < until
+
+    def _command(i: int) -> None:
+        if i >= len(DEBUG_COMMANDS) or not _time_left():
+            _end()
+            return
+        command = DEBUG_COMMANDS[i]
+        def shown(out: ?xecli_data.stratoweave_iosxe_cli__show__output, err: ?Exception) -> None:
+            text = ""
+            if err is not None:
+                text = "error: " + swdev.error_text(err!)
+            elif out is not None:
+                t = out.text
+                if t is not None:
+                    text = t
+            add(command, text)
+            _command(i + 1)
+        _cli.show(shown, xecli_data.stratoweave_iosxe_cli__show__input(command))
+
+    def _get(i: int) -> None:
+        if i >= len(DEBUG_GETS) or not _time_left():
+            _end()
+            return
+        read = DEBUG_GETS[i]
+        title = "NETCONF " + read.module
+        if read.module not in modules:
+            add(title, "not read: no connected adapter of the device has " + read.module)
+            _get(i + 1)
+            return
+        def reply_received(reply: ?xml.Node, err: ?Exception) -> None:
+            text = ""
+            if err is not None:
+                text = "error: " + swdev.error_text(err!)
+            elif reply is not None:
+                text = reply_text(leave_out(reply, DEBUG_LEAVE_OUT))
+            add(title, text)
+            _get(i + 1)
+        dev.rpc_xml(reply_received, get_request(read.select))
+
+    def __startup__():
+        add("How each step runs", steps)
+        if xecli_yang.MODULE in modules:
+            _command(0)
+        else:
+            add("CLI commands", "not read: the device has no connected IOS XE CLI adapter")
+            _end()
+        _get(0)
+
 
 actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                            log_handler: logging.Handler, env: ?Env,
@@ -2905,6 +3042,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _finish(None)
             return
         _when_connected(_gen, False, "cleanup")
+
+    def read_debug(add: action(str, str) -> None, done: action() -> None, seconds: float) -> None:
+        """Read for the debug dump: how each step runs, then DEBUG_COMMANDS
+        and DEBUG_GETS. A read whose adapter is not connected says so."""
+        DebugReads(dev, _modules(), plan_text(_plan()), add, done, seconds)
 
 
 def software_type(adapter_type: proc(swdev.DeviceMgr, DeviceMetaConfig, logging.Handler, ?Env) -> swdev.SoftwareAdapter) -> swdev.SoftwareType:

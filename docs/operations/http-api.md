@@ -249,6 +249,20 @@ flotilla, as for `log-entries`.
 curl -u admin:admin -fOJ "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/log-file"
 ```
 
+### `GET /device/<name>/debug-dump`
+Returns the debug dump of the device's last failed upgrade,
+`devices/<name>.debug.txt` in the log directory: `text/plain`, with
+`Content-Disposition` naming the file, such as `AMS-CORE-1.debug.txt`. See
+[Debug dump](../reference/software-upgrade.md#debug-dump).
+
+A device that has no debug dump answers `404`, as does a system with an
+empty `log.dir`. On a Fleet Manager top, the request goes on to the
+flotilla, as for `log-entries`.
+
+```sh
+curl -u admin:admin -fOJ "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/debug-dump"
+```
+
 ### `GET /device/<name>/q`
 Returns the device's configuration queue as JSON.
 

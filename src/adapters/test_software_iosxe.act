@@ -513,6 +513,57 @@ def _test_redact_url_strips_credentials():
                         "a URL with no credentials is left alone")
 
 
+def _test_debug_get_requests():
+    """Each debug read is a get with a subtree filter in its module."""
+    for read in swxe.DEBUG_GETS:
+        text = swxe.get_request(read.select).encode()
+        testing.assertTrue(text.startswith('<get xmlns="urn:ietf:params:xml:ns:netconf:base:1.0"><filter type="subtree">'),
+                           "not a get with a subtree filter: " + text)
+        testing.assertTrue('xmlns="http://cisco.com/ns/yang/' + read.module + '"' in text,
+                           "the filter is not in " + read.module + ": " + text)
+
+
+def _test_reply_text_is_the_data():
+    data = xml.decode('<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1">'
+                      + '<data><a xmlns="urn:x"><b>1</b></a></data></rpc-reply>')
+    text = swxe.reply_text(data)
+    testing.assertTrue(text.startswith('<a xmlns="urn:x">') and "<b>1</b>" in text and "rpc-reply" not in text,
+                       "the data of the reply: " + text)
+    other = xml.decode('<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><ok/></rpc-reply>')
+    testing.assertTrue("<ok/>" in swxe.reply_text(other), "a reply without data is given whole")
+
+
+def _test_debug_leave_out():
+    """The debug dump removes the elements of DEBUG_LEAVE_OUT at any depth
+    and keeps the rest of the reply."""
+    reply = xml.decode('<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><data>'
+                       + '<interfaces xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-interfaces-oper"><interface>'
+                       + '<name>GigabitEthernet1</name><storm-control><broadcast><filter-state>forwarding</filter-state>'
+                       + '</broadcast></storm-control><oper-status>if-oper-state-ready</oper-status>'
+                       + '<v4-protocol-stats><in-pkts>5</in-pkts></v4-protocol-stats></interface></interfaces>'
+                       + '<partition-content/></data></rpc-reply>')
+    want = xml.decode('<rpc-reply xmlns="urn:ietf:params:xml:ns:netconf:base:1.0" message-id="1"><data>'
+                      + '<interfaces xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-interfaces-oper"><interface>'
+                      + '<name>GigabitEthernet1</name><oper-status>if-oper-state-ready</oper-status></interface>'
+                      + '</interfaces></data></rpc-reply>')
+    testing.assertEqual(xml.encode(want), xml.encode(swxe.leave_out(reply, swxe.DEBUG_LEAVE_OUT)))
+
+
+def _test_plan_text():
+    """The debug dump says how each step runs: the install operations over
+    the CLI by default, over NETCONF with install-protocol netconf, and none
+    for a step that no connected adapter can run."""
+    modules = {xecli_yang.MODULE, swxe.HARDWARE_MODULE, swxe.FILES_MODULE, swxe.INSTALL_MODULE, swxe.CISCO_RPC_MODULE}
+    transfer = swxe.fetch_transfer(modules)
+    testing.assertEqual("read the release: netconf\nlist bootflash: netconf\ntransfer the image: " + transfer
+                        + "\ncheck the image: cli\nadd, activate, commit, abort, remove: cli\ndelete a refused image: cli",
+                        swxe.plan_text(swxe.upgrade_plan(modules)))
+    testing.assertTrue("add, activate, commit, abort, remove: netconf\ndelete a refused image: netconf"
+                       in swxe.plan_text(swxe.upgrade_plan(modules, install_protocol="netconf")), "over NETCONF")
+    testing.assertTrue("check the image: none" in swxe.plan_text(swxe.upgrade_plan({swxe.HARDWARE_MODULE})),
+                       "no CLI adapter checks the image")
+
+
 def _test_mock_bgp_follows_the_failure():
     """bgp-down keeps the mock's BGP session idle, bgp-lost only while the
     activated release runs uncommitted; every other failure leaves it up."""
@@ -3150,6 +3201,122 @@ actor _test_iosxe_checksum_mismatch_fails_in_prepare(t: testing.EnvT):
     def __startup__():
         _StagingRun(t, "d-mismatch", DIR_STAGED, VERIFY_DIFFERS, settled)
 
+
+
+actor _DebugReadRun(t: testing.EnvT, dev: swdev.DeviceMgr, cli: bool,
+                    read: action(list[(str, str)], ?xecli.CliMock) -> None):
+    """Run the debug reads on a mock device with NETCONF and, with cli, the
+    IOS XE CLI adapter beside it, and give what they read to read. The reads
+    start once NETCONF serves the data of the software mock."""
+    var reads: list[(str, str)] = []
+    var cli_mock: ?xecli.CliMock = None
+
+    def add(title: str, text: str) -> None:
+        reads.append((title, text))
+
+    def done() -> None:
+        read(reads, cli_mock)
+
+    def start() -> None:
+        mods = dev.get_modules().0
+        if "Cisco-IOS-XE-install-oper" not in mods or (cli and xecli_yang.MODULE not in mods):
+            after 0.01: start()
+            return
+        dev_adapter = dev.get_adapter()
+        if isinstance(dev_adapter, swna.NetconfAdapter):
+            ms = dev_adapter.get_mock_server()
+            if ms is not None:
+                swxemock.IosXeSoftwareMock(ms, t.log_handler).attach()
+        if cli:
+            extra = dev.get_extra_adapter("iosxe-cli")
+            if isinstance(extra, xecli.IosXeCliAdapter):
+                c = extra.get_mock()
+                if c is not None:
+                    c.set_reply("show install log", "[0|install_add]: START\r\n[0|install_add]: END SUCCESS\r\n")
+                    cli_mock = c
+        read_when_published()
+
+    def read_when_published() -> None:
+        """Start the reads once the software mock's data is in the NETCONF
+        mock server: attach sends it there in a later message."""
+        def hardware_received(reply: ?xml.Node, err: ?Exception) -> None:
+            text = ""
+            if reply is not None:
+                text = swxe.reply_text(reply)
+            if "17.18.2" not in text:
+                after 0.01: read_when_published()
+                return
+            modules = set(dev.get_connected_modules().keys())
+            swxe.DebugReads(dev, modules, swxe.plan_text(swxe.upgrade_plan(modules)), add, done, 5.0)
+        dev.rpc_xml(hardware_received, swxe.get_request(swxe.DEBUG_GETS[0].select))
+
+    def __startup__():
+        t.timeout(10.0)
+        after 0.01: start()
+
+
+def _debug_text(reads: list[(str, str)], title: str) -> str:
+    for r in reads:
+        if r.0 == title:
+            return r.1
+    raise ValueError("no read " + title + " in " + str([r.0 for r in reads]))
+
+
+actor _test_iosxe_debug_reads_cli_and_netconf(t: testing.EnvT):
+    """The debug reads run each show command over the CLI adapter and get
+    the oper data over NETCONF. A module that no adapter has is not read."""
+    def read(reads: list[(str, str)], c: ?xecli.CliMock) -> None:
+        try:
+            titles = [r.0 for r in reads]
+            testing.assertEqual("How each step runs", titles[0], "the plan comes first")
+            testing.assertTrue("add, activate, commit, abort, remove: cli" in reads[0].1,
+                               "the install operations run over the CLI: " + reads[0].1)
+            commands = [r for r in titles[1:] if not r.startswith("NETCONF ")]
+            testing.assertEqual(swxe.DEBUG_COMMANDS, commands, "every command, in order")
+            testing.assertEqual("[0|install_add]: START\n[0|install_add]: END SUCCESS", _debug_text(reads, "show install log"))
+            testing.assertTrue("% Invalid input detected" in _debug_text(reads, "show clock"),
+                               "a command that the device refuses gives its error")
+            testing.assertTrue("Version 17.18.2" in _debug_text(reads, "NETCONF " + swxe.HARDWARE_MODULE),
+                               "the hardware data: " + _debug_text(reads, "NETCONF " + swxe.HARDWARE_MODULE))
+            testing.assertEqual("not read: no connected adapter of the device has Cisco-IOS-XE-ospf-oper",
+                                _debug_text(reads, "NETCONF Cisco-IOS-XE-ospf-oper"))
+            if c is not None:
+                sent = c.get_commands()
+                testing.assertEqual([], [x for x in swxe.DEBUG_COMMANDS if x not in sent], "commands not sent")
+            else:
+                raise ValueError("no CliMock")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def on_reconf(n: str) -> None:
+        pass
+
+    def __startup__():
+        _DebugReadRun(t, new_iosxe_cli_mock_device_mgr(t, "d-debug", on_reconf), True, read)
+
+
+actor _test_iosxe_debug_reads_without_the_cli(t: testing.EnvT):
+    """On a device with only NETCONF, the debug reads say that the CLI
+    commands were not read and still get the oper data."""
+    def read(reads: list[(str, str)], c: ?xecli.CliMock) -> None:
+        try:
+            testing.assertEqual("not read: the device has no connected IOS XE CLI adapter",
+                                _debug_text(reads, "CLI commands"))
+            testing.assertTrue("Version 17.18.2" in _debug_text(reads, "NETCONF " + swxe.HARDWARE_MODULE),
+                               "the hardware data over NETCONF")
+            testing.assertTrue("check the image: none" in _debug_text(reads, "How each step runs"),
+                               "no adapter checks the image: " + _debug_text(reads, "How each step runs"))
+            testing.assertEqual(2 + len(swxe.DEBUG_GETS), len(reads), "nothing else is read")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def on_reconf(n: str) -> None:
+        pass
+
+    def __startup__():
+        _DebugReadRun(t, new_iosxe_mock_device_mgr(t, "d-debug-nc", on_reconf), False, read)
 
 
 # The live test upgrades a real IOS XE device through the software manager,
