@@ -508,7 +508,7 @@
       if (plan !== null && (plan.windows.length > 0 || plan.unplaced.length > 0 || plan.done.length > 0)) {
         const placed = c.devices.length - plan.unplaced.length - plan.done.length;
         const windows = `${plan.windows.length} window${plan.windows.length === 1 ? '' : 's'}`;
-        const missing = plan.unplaced.length > 0 ? `, ${plan.unplaced.length.toLocaleString()} in no window yet` : '';
+        const missing = plan.unplaced.length > 0 ? `, ${plan.unplaced.length.toLocaleString()} in no window` : '';
         const done = plan.done.length > 0 ? `, ${plan.done.length.toLocaleString()} already done` : '';
         return `${placed.toLocaleString()} of ${c.devices.length.toLocaleString()} placed in ${windows}${missing}${done}.`;
       }

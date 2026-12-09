@@ -1,14 +1,15 @@
 // Window occurrences of a maintenance schedule on the absolute clock, the
 // way fleetmgr's planner generates them (fleetmgr/src/fleetmgr/cfs.act,
 // occurrences): each rule opens at its local time of day on its date, or
-// else on its listed weekdays, every day when none are listed, over a
-// fixed horizon, and a window open for any part of a frozen day is left
-// out. The calendar cuts them into the viewer's local days.
+// else on its listed weekdays, every day when none are listed, up to
+// PLANNER_DAYS days ahead, and a window open for any part of a frozen day
+// is left out. The calendar cuts them into the viewer's local days.
 
 import type { Freeze, MaintenanceWindow, Schedule } from '#lib/software/model.ts';
 
-/** How far ahead the planner generates occurrences. */
-export const HORIZON_DAYS = 9;
+/** How far ahead the planner generates occurrences, in days (SUPPLY_DAYS
+ * in src/fleet_ctl.act). */
+export const PLANNER_DAYS = 730;
 
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
@@ -92,10 +93,11 @@ function dayIndexes(days: string[]): number[] {
   return days.map((d) => WEEKDAYS.indexOf(d as Weekday)).filter((i) => i >= 0);
 }
 
-/** The occurrences whose local day lies within `horizonDays` of the
+/** The occurrences whose local day lies within `days` days of the
  * schedule's local day of `from`, and those that opened on an earlier day
  * and may still be open then, in start order: as the planner does, each
- * rule reaches back as many days as its window lasts, and one more. With
+ * rule reaches back as many days as its window lasts, and one more, but
+ * not more than `days` days. With
  * `closedBefore`, occurrences already closed at that time are left out,
  * as the planner leaves out the ones closed now. An occurrence open for
  * any part of a frozen day is left out. Rules that open at the same time
@@ -103,7 +105,7 @@ function dayIndexes(days: string[]): number[] {
 export function occurrences(
   schedule: Schedule,
   from: number,
-  horizonDays = HORIZON_DAYS,
+  days = PLANNER_DAYS,
   closedBefore?: number
 ): Occurrence[] {
   const frozen = frozenSpans(schedule);
@@ -113,15 +115,15 @@ export function occurrences(
   const day0 = localFrom - mod(localFrom, DAY);
   const out: Occurrence[] = [];
   for (const rule of schedule.windows) {
-    const days = dayIndexes(rule.days);
+    const weekdays = dayIndexes(rule.days);
     const once = rule.date ? dateDay(rule.date) : null;
     if (rule.date && once === null) continue;
-    const back = Math.min(Math.floor(rule.duration / DAY) + 1, horizonDays);
-    for (let k = -back; k < horizonDays; k++) {
+    const back = Math.min(Math.floor(rule.duration / DAY) + 1, days);
+    for (let k = -back; k < days; k++) {
       const localDay = day0 + k * DAY;
       if (once !== null) {
         if (Math.floor(localDay / DAY) !== once) continue;
-      } else if (days.length > 0 && !days.includes(weekdayOf(localDay))) continue;
+      } else if (weekdays.length > 0 && !weekdays.includes(weekdayOf(localDay))) continue;
       const start = localDay + rule.at - off;
       const end = start + rule.duration;
       if (frozen.some((f) => start < f.end && end > f.start)) continue;
@@ -250,9 +252,9 @@ export function frozenBlocks(schedules: Schedule[], days: DayColumn[]): FrozenBl
 export function calendarOccurrences(schedules: Schedule[], days: DayColumn[]): Occurrence[] {
   if (days.length === 0) return [];
   const from = days[0].start - DAY;
-  const horizon = days.length + 2;
+  const count = days.length + 2;
   return schedules
-    .flatMap((s) => occurrences(s, from, horizon))
+    .flatMap((s) => occurrences(s, from, count))
     .filter((o) => o.end > days[0].start && o.start < days[days.length - 1].end)
     .sort((a, b) => a.start - b.start || a.end - b.end);
 }

@@ -1143,6 +1143,149 @@ def _test_promises_raise_the_concurrency_when_upgrades_run_slow():
     testing.assertTrue(c.c > 10, "the concurrency must rise above the target")
 
 
+def _startable_after(c: Controller, until: int, failing: list[str]=[]) -> Controller:
+    """c after a run to until, every upgrade on its estimate."""
+    sim.drive(c, 0, {}, until, failing=failing)
+    return c
+
+
+def _startable_apart(sep: int) -> Controller:
+    """d0 on schedule a with a window at [0, 1 h) and d1 on b with a
+    window at [1 d, 1 d + 1 h), in a group that packs with a
+    min-separation of sep seconds, after a run to 700: d0 is done at 600,
+    and no step looks at d1 before b opens."""
+    return _startable_after(controller([("a", 0, HOUR), ("b", DAY, DAY + HOUR)],
+                                       [("d0", 600, "a"), ("d1", 600, "b")], 1, 1,
+                                       groups={"g": ["d0", "d1"]},
+                                       separation={"g": (False, sep)}), 700)
+
+
+def _test_startable():
+    """startable() says whether a device can still start after a step: the
+    run ahead stops when none can, however many windows follow."""
+    two = daily("w", 0, HOUR, 2)
+    one = [("w", 0, HOUR)]
+    # d1 does not fit after d0 in the first window.
+    short = [("w", 0, 1000), ("w", DAY, DAY + HOUR)]
+    d0 = devices("d", 1, 600, "w")
+    pair = {"g": ["d0", "d1"]}
+    sep = {"g": (False, HOUR)}
+    down = controller(two, d0, 1, 1)
+    down.set_live("d0", False)
+    vetoed = controller(two, d0, 1, 1)
+    vetoed.set_vetoed("d0", "other")
+    flying = controller(one, d0, 1, 1)
+    flying.decide(0)
+    # (case, controller, time, expected)
+    cases: list[(str, Controller, int, bool)] = [
+        ("a later window", controller(two, d0, 1, 1), 2 * HOUR, True),
+        ("every window closed", controller(two, d0, 1, 1), DAY + 2 * HOUR, False),
+        ("a window that never closes", open_window(1, 1, 1), 1000 * DAY, True),
+        ("a later window after a member that started",
+         _startable_after(controller(short, devices("d", 2, 600, "w"), 1, 1), 1100), 1100, True),
+        ("in flight after its window closed", flying, 2 * HOUR, True),
+        ("fits no window", controller(two, [("d0", 3000, "w")], 1, 1), 0, False),
+        ("fits no window, before a member that fits",
+         controller(two, [("big", 3000, "w"), ("d0", 600, "w")], 1, 1), 0, True),
+        ("bound to no schedule, before a member that fits",
+         controller(two, [("a0", 600, ""), ("d0", 600, "w")], 1, 1), 0, True),
+        ("too little time left in the last window", controller(one, d0, 1, 1), HOUR - 100,
+         False),
+        ("down", down, 0, False),
+        ("vetoed", vetoed, 0, False),
+        ("behind a member that fits no window",
+         controller(two, [("big", 3000, "w"), ("d0", 600, "w")], 1, 1,
+                    groups={"g": ["big", "d0"]}, separation={"g": (False, 0)}), 0, False),
+        ("a min-separation past the last window",
+         _startable_after(controller(one, devices("d", 2, 600, "w"), 1, 1, groups=pair,
+                                     separation=sep), 4300), 4300, False),
+        ("a min-separation that a later window takes",
+         _startable_after(controller(two, devices("d", 2, 600, "w"), 1, 1, groups=pair,
+                                     separation=sep), 4300), 4300, True),
+        ("a min-separation that ends in a window ahead", _startable_apart(HOUR), 700, True),
+        ("a min-separation that ends after every window", _startable_apart(2 * DAY), 700,
+         False),
+        ("over the failure budget",
+         _startable_after(controller(short, devices("d", 2, 600, "w"), 1, 1, failure_budget=0),
+                          1100, ["d0"]), 1100, False),
+        ("within the failure budget",
+         _startable_after(controller(short, devices("d", 2, 600, "w"), 1, 1, failure_budget=1),
+                          1100, ["d0"]), 1100, True),
+    ]
+    for case in cases:
+        testing.assertEqual(case.1.startable(case.2), case.3, case.0)
+
+
+def _test_time_left():
+    """time_left() gives the most time left from t in a window of a
+    schedule that has not closed, with t that grows from call to call: a
+    window of 10 h that the window of 1 h at 1 h overlaps, and a window of
+    1 h on the next day."""
+    c = controller([("w", 0, 10 * HOUR), ("w", HOUR, 2 * HOUR), ("w", DAY, DAY + HOUR)],
+                   devices("d", 1, 600, "w"), 1, 1)
+    # (case, time, expected)
+    cases: list[(str, int, int)] = [
+        ("the long window is open", 0, 10 * HOUR),
+        ("the long window is open after the short one closed", 8 * HOUR, 2 * HOUR),
+        ("the next day's window is ahead", 10 * HOUR, HOUR),
+        ("the next day's window is open", DAY + 1800, 1800),
+        ("every window closed", DAY + HOUR, -1),
+    ]
+    for case in cases:
+        testing.assertEqual(c.time_left(0, case.1), case.2, case.0)
+    testing.assertEqual(open_window(1, 1, 1).time_left(0, 1000 * DAY), fleet_ctl.OPEN_END,
+                        "a window that never closes")
+
+
+def _test_later_moves():
+    """later_moves() counts the moves of the promises when no device
+    starts any more: one at the close of each window, from the promised
+    one to the last, and none for a window that never closes. d0 and d1
+    of 600 s, one at a time: d0 starts at 0, and d1 is promised the
+    first window."""
+    # (case, the windows, and the moves)
+    cases: list[(str, list[(str, int, int)], int)] = [
+        ("a window that never closes", [("w", 0, fleet_ctl.OPEN_END)], 0),
+        ("one window", [("w", 0, HOUR)], 1),
+        ("three windows", daily("w", 0, HOUR, 3), 3),
+    ]
+    for case in cases:
+        c = controller(case.1, devices("d", 2, 600, "w"), 1, 1)
+        testing.assertEqual(c.decide(0).started, ["d0"], case.0)
+        testing.assertEqual((c.promised_window("d1"), c.later_moves()), (case.1[0], case.2),
+                            case.0)
+
+
+def _test_a_new_supply_configures_again():
+    """configure() with the same windows and devices takes another window
+    supply: a schedule whose windows go on past SUPPLY_DAYS, and then one
+    that makes no window any more."""
+    devs = devices("d", 1, 600, "w")
+    none: list[(str, int, int)] = []
+    c = Controller()
+    c.configure(none, devs, 1, 1, False, 0, 600, supply={"w": (HOUR, "supply")})
+    testing.assertEqual(c.supply_grows(), True, "past SUPPLY_DAYS")
+    c.configure(none, devs, 1, 1, False, 0, 600, supply={"w": (0, "")})
+    testing.assertEqual(c.supply_grows(), False, "no window")
+
+
+def _test_a_promise_past_nine_days_stays():
+    """100 devices of 600 s, two at a time, in a 1 h window every day for
+    30 days. Each window starts 10 devices, and the ramp fewer on day 0,
+    so the run promises d99 the window on day 10. The run goes on to day
+    1, and the list of windows moves on a day, as fleetmgr makes it then:
+    d99 keeps its window."""
+    devs = devices("d", 100, 600, "w")
+    c = controller(daily("w", 0, HOUR, 30), devs, 2, 2)
+    c.plan(0)
+    day10 = ("w", 10 * DAY, 10 * DAY + HOUR)
+    testing.assertEqual(c.promised_window("d99"), day10, "day 0")
+    sim.drive(c, 0, {}, DAY + 7200)
+    edit(c, daily("w", 0, HOUR, 31)[1:], devs)
+    testing.assertEqual((c.decide(DAY + 7201).plan.alarms, c.promised_window("d99")), ([], day10),
+                        "day 1")
+
+
 def _test_alarm_names_the_devices():
     """A window that one round fills cannot take 10 devices at max 1: the
     plan says which 9 do not fit."""

@@ -21,6 +21,7 @@ from stratoweave.device_meta_config import \
 import stratoweave.fleet_ctl as fctl
 import stratoweave.fleet_ctl_sim as sim
 import stratoweave.image_list as image_list
+import stratoweave.plan_timeline as plan_timeline
 import yang.adata as yadata
 import fleetmgr.cfs as cfs
 import fleetmgr.rfs as rfs
@@ -232,6 +233,9 @@ OTHER_IMAGE = "c8000v-universalk9.17.18.04.SPA.bin"
 # The image list of _rules_inventory() before an edit: (name, version,
 # file, size).
 RULES_IMAGES = [(IMAGE, "17.18.03a", "", IMAGE_SIZE), (OTHER_IMAGE, "17.18.04", "", IMAGE_SIZE)]
+
+# Tuesday 2026-12-08 00:00 UTC.
+DEC08 = 1796688000
 
 
 def _with_images(linked: y_0.root) -> y_0.root:
@@ -2634,7 +2638,7 @@ def _test_windows_open_at_the_same_time():
         want.append((p.0 * 86400 + 22 * 3600, p.0 * 86400 + (22 + p.1) * 3600))
     s = linked.schedules.schedule.get("split")
     if s is not None:
-        testing.assertEqual(cfs.occurrences(s, 4 * 86400), want)
+        testing.assertEqual(cfs.occurrences(s, 4 * 86400, 0, [], 9), want)
     else:
         testing.assertTrue(False, "the schedule must exist")
 
@@ -2652,8 +2656,8 @@ def _test_date_day():
 def _test_one_time_window():
     """A window with a date opens on that local date only, its weekdays
     left aside. On the date, a daily window opens at the same time, and
-    the longer one counts. A date past the horizon, gone or not a date
-    gives no window."""
+    the longer one counts. A date past the 9 days asked for, gone or not a
+    date gives no window."""
     linked = y_0.root()
     sched = linked.schedules.schedule.create("once")
     sched.utc_offset = 60
@@ -2671,7 +2675,7 @@ def _test_one_time_window():
         want.append((d * 86400 + 3600, d * 86400 + (1 + hours) * 3600))
     s = linked.schedules.schedule.get("once")
     if s is not None:
-        testing.assertEqual(cfs.occurrences(s, 4 * 86400), want)
+        testing.assertEqual(cfs.occurrences(s, 4 * 86400, 0, [], 9), want)
     else:
         testing.assertTrue(False, "the schedule must exist")
 
@@ -2693,11 +2697,224 @@ def _test_freeze():
         want.append((d * 86400 + 21 * 3600, d * 86400 + 25 * 3600))
     s = linked.schedules.schedule.get("frozen")
     if s is not None:
-        testing.assertEqual(cfs.occurrences(s, 4 * 86400), want)
+        testing.assertEqual(cfs.occurrences(s, 4 * 86400, 0, [], 9), want)
         s.freeze.create(u64(3), start="1970-02-30", end="1970-03-01")
         testing.assertEqual(cfs.occurrences(s, 4 * 86400), [])
     else:
         testing.assertTrue(False, "the schedule must exist")
+
+
+def _test_occurrences_reach_730_days():
+    """Without days, the occurrences reach 730 local days past now. A
+    window that opened days ago and is still open is one of them. A date
+    rule gives its one window when its date lies in the 730 days, and none
+    when it has passed or lies past them. until leaves out the windows
+    that open from then on."""
+    now = DEC08
+    day = 86400
+    # (case, the rule's duration, its date or None for every day, until,
+    # and the occurrences as (days from now to the first opening, days
+    # from now to the last opening, how many))
+    cases: list[(str, int, ?str, int, (int, int, int))] = [
+        ("every day", 3600, None, 0, (0, 729, 730)),
+        ("every day, until day 5", 3600, None, now + 5 * day, (0, 4, 5)),
+        ("a date 20 days ahead", 3600, "2026-12-28", 0, (20, 20, 1)),
+        ("a date on the last of the 730 days", 3600, "2028-12-06", 0, (729, 729, 1)),
+        ("a date on the day after them", 3600, "2028-12-07", 0, (0, 0, 0)),
+        ("a date that has passed", 3600, "2026-12-01", 0, (0, 0, 0)),
+        ("a date 15 days ago, open for 30 days", 30 * day, "2026-11-23", 0, (-15, -15, 1)),
+    ]
+    for case in cases:
+        linked = y_0.root()
+        sched = linked.schedules.schedule.create("s")
+        w = sched.window.create(u64(1), at=u64(0), duration=u64(case.1))
+        w.date = case.2
+        got = cfs.occurrences(sched, now, 0, [], fctl.SUPPLY_DAYS, case.3)
+        want = case.4
+        testing.assertEqual(len(got), want.2, case.0)
+        if len(got) > 0:
+            testing.assertEqual(((got[0].0 - now) // day, (got[-1].0 - now) // day),
+                                (want.0, want.1), case.0)
+            testing.assertEqual(got[0].1 - got[0].0, case.1, case.0)
+
+
+def _test_occurrences_keep_their_first_days():
+    """The occurrences of the 730 days begin with those of 9 days, and two
+    calls on one local day give the same list: a 1 h window at 00:00 every
+    day and a 3 h window at 22:00 on Tuesdays, at UTC+1."""
+    linked = y_0.root()
+    sched = linked.schedules.schedule.create("s")
+    sched.utc_offset = 60
+    sched.window.create(u64(1), at=u64(0), duration=u64(3600))
+    w = sched.window.create(u64(2), at=u64(22 * 3600), duration=u64(3 * 3600))
+    w.day = ["tue"]
+    now = DEC08 + 7200
+    long = cfs.occurrences(sched, now, 0, [])
+    nine = cfs.occurrences(sched, now, 0, [], 9)
+    testing.assertEqual(long[:len(nine)], nine, "9 days")
+    testing.assertEqual(cfs.occurrences(sched, now + 3600, 0, []), long, "an hour later")
+
+
+def _test_schedule_supply():
+    """supply() gives the longest window that a rule makes after now and
+    why the windows end. A weekday rule makes windows without end, so they
+    end at the deadline when it comes first, else at the 730 days. A date
+    rule makes one window: one that has opened, or that a freeze or the cut
+    leaves out, counts for neither. A freeze with a day that does not exist
+    leaves nothing."""
+    now = DEC08
+    day = 86400
+    # (case, the rules as (duration, date or None), the freezes, the cut,
+    # the deadline, and the supply)
+    cases: list[(str, list[(int, ?str)], list[(str, str)], int, int, (int, str))] = [
+        ("no rule", [], [], 0, 0, (0, "")),
+        ("every day", [(3600, None)], [], 0, 0, (3600, "supply")),
+        ("every day, a deadline", [(3600, None)], [], 0, now + 30 * day, (3600, "deadline")),
+        ("every day, a deadline at the end of the 730 days", [(3600, None)], [], 0,
+         now + 730 * day, (3600, "deadline")),
+        ("every day, a deadline past the 730 days", [(3600, None)], [], 0, now + 800 * day,
+         (3600, "supply")),
+        ("the longest rule", [(3600, None), (7200, "2026-12-20")], [], 0, 0, (7200, "supply")),
+        ("a date ahead", [(7200, "2026-12-20")], [], 0, 0, (7200, "")),
+        ("a date past the deadline", [(7200, "2026-12-20")], [], 0, now + 5 * day,
+         (7200, "deadline")),
+        ("a date on the last of the 730 days", [(7200, "2028-12-06")], [], 0, 0, (7200, "")),
+        ("a date on the day after them", [(7200, "2028-12-07")], [], 0, 0, (7200, "supply")),
+        ("a date past the 730 days", [(7200, "2028-12-20")], [], 0, 0, (7200, "supply")),
+        ("a date that opened", [(7200, "2026-12-07")], [], 0, 0, (0, "")),
+        ("a date before the cut", [(7200, "2026-12-20")], [], now + 20 * day, 0, (0, "")),
+        ("a frozen date", [(7200, "2026-12-20")], [("2026-12-19", "2026-12-21")], 0, 0, (0, "")),
+        ("a frozen day", [(3600, None)], [("2026-12-08", "2026-12-31")], 0, 0, (3600, "supply")),
+        ("every day frozen", [(3600, None)], [("2026-02-30", "2026-03-01")], 0, 0, (0, "")),
+    ]
+    for case in cases:
+        linked = y_0.root()
+        sched = linked.schedules.schedule.create("s")
+        for j in range(len(case.1)):
+            w = sched.window.create(u64(j + 1), at=u64(0), duration=u64(case.1[j].0))
+            w.date = case.1[j].1
+        for j in range(len(case.2)):
+            sched.freeze.create(u64(j + 1), start=case.2[j].0, end=case.2[j].1)
+        testing.assertEqual(cfs.supply(sched, now, case.3, [], case.4), case.5, case.0)
+
+
+def _why_campaign(rule: ?str, big: bool, pair: bool, unbound: bool,
+                  long: ?str) -> (InputCampaign, y_0.root):
+    """d0 and d1 of 10 min in a campaign whose schedule s has a 1 h window
+    at 00:00 on the date rule, or every day for None, and a 2 h window on
+    the date long. With big, the member big of 50 min fits in no 1 h
+    window; with pair, big and d0 are in a redundancy group that packs,
+    big first. With unbound, d1 is bound to no schedule: the campaign has
+    no default, and d0 is bound to s."""
+    campaign, linked = _supply_campaign(2, 2, 2)
+    _supply_rule(linked, 1, 3600, date=rule)
+    if long is not None:
+        _supply_rule(linked, 2, 7200, date=long)
+    if big:
+        dev = linked.fleet.device.create("big", type="iosxe",
+                                         credentials=InputCredentials(username="admin"))
+        dev.mock.enabled = True
+        dev.mock.software.upgrade_duration = u64(3000)
+        campaign.device.create("big", image=IMAGE)
+        if pair:
+            dev.redundancy_group = ["pair"]
+            d0 = linked.fleet.device.get("d0")
+            if d0 is not None:
+                d0.redundancy_group = ["pair"]
+            linked.redundancy_groups.redundancy_group.create("pair", separation_policy="pack")
+    if unbound:
+        campaign.default_schedule = None
+        _bind(linked, "d0", "s")
+    return (campaign, linked)
+
+
+def _test_campaign_says_why_devices_start_in_no_window():
+    """A device that the plan starts in no window gets an alarm that says
+    why. The schedule s has a 1 h window at 00:00 every day, or on a date
+    only."""
+    big = "1 device(s) fit in no window: 150 percent of their slow time, 1400 s at the " \
+        + "campaign's estimate, is longer than the time left in every window of their " \
+        + "schedule: big"
+    # (case, the date rule or None, big, pair, unbound, the date of the
+    # 2 h window or None, and the alarms)
+    cases: list[(str, ?str, bool, bool, bool, ?str, list[str])] = [
+        ("every day", None, False, False, False, None, []),
+        ("a date that has passed", "2026-12-01", False, False, False, None,
+         ["2 device(s) have no window left in their schedule: d0, d1"]),
+        ("a date past the 730 days", "2028-12-20", False, False, False, None,
+         ["2 device(s) cannot start in the 730 days ahead: d0, d1"]),
+        ("a device that fits in no window", None, True, False, False, None, [big]),
+        ("a device that fits only a window past the 730 days", None, True, False, False,
+         "2028-12-20", ["1 device(s) cannot start in the 730 days ahead: big"]),
+        ("behind a device that fits in no window", None, True, True, False, None,
+         [big, "1 device(s) wait behind a redundancy group member that starts in no "
+          + "window: d0"]),
+        ("bound to no schedule", None, False, False, True, None,
+         ["1 device(s) are bound to no schedule: d1"]),
+    ]
+    for case in cases:
+        campaign, linked = _why_campaign(case.1, case.2, case.3, case.4, case.5)
+        layout, alarms, conc = _plan(campaign, linked, DEC08)
+        testing.assertEqual(alarms, case.6, case.0)
+
+
+def _test_next_wake():
+    """A step without a wake arms no decision, unless the windows go on
+    past the 730 days: then the next decision comes a day later. A step
+    with a wake keeps it."""
+    t = DEC08
+    # (case, the step's wake, whether the windows go on, and the wake)
+    cases: list[(str, int, bool, int)] = [
+        ("no wake", -1, False, -1),
+        ("no wake, the windows go on", -1, True, t + 86400),
+        ("a wake", t + 60, False, t + 60),
+        ("a wake, the windows go on", t + 60, True, t + 60),
+    ]
+    for case in cases:
+        testing.assertEqual(cfs.next_wake(case.1, case.2, t), case.3, case.0)
+
+
+def _test_campaign_deadline_counts_when_the_windows_reach_it():
+    """Every device must start before the deadline when the windows reach
+    it, and not when it lies past the 730 days: the devices that start
+    after those may still start before it."""
+    # (case, the deadline in days from now or 0, and whether every device
+    # must start before it)
+    cases: list[(str, int, bool)] = [
+        ("no deadline", 0, False),
+        ("30 days", 30, True),
+        ("at the end of the 730 days", 730, True),
+        ("3 years", 1095, False),
+    ]
+    for case in cases:
+        campaign, linked = _supply_campaign(1, 1, 1)
+        _supply_rule(linked, 1, 3600)
+        if case.1 > 0:
+            campaign.deadline = u64(DEC08 + case.1 * 86400)
+        ctl = fctl.Controller()
+        cfs.configure_campaign(ctl, campaign, linked, DEC08, _members(campaign, linked))
+        testing.assertEqual(ctl.must_place, case.2, case.0)
+
+
+def _test_campaign_supply_grows():
+    """The window supply grows as the days pass when a schedule makes
+    windows past the 730 days, and no deadline cuts them off first."""
+    # (case, the date rule or None for every day, the deadline in days from
+    # now or 0, and whether the supply grows)
+    cases: list[(str, ?str, int, bool)] = [
+        ("every day", None, 0, True),
+        ("every day, a deadline", None, 30, False),
+        ("a date ahead", "2026-12-20", 0, False),
+        ("a date past the 730 days", "2028-12-20", 0, True),
+    ]
+    for case in cases:
+        campaign, linked = _supply_campaign(1, 1, 1)
+        _supply_rule(linked, 1, 3600, date=case.1)
+        if case.2 > 0:
+            campaign.deadline = u64(DEC08 + case.2 * 86400)
+        ctl = fctl.Controller()
+        cfs.configure_campaign(ctl, campaign, linked, DEC08, _members(campaign, linked))
+        testing.assertEqual(ctl.supply_grows(), case.3, case.0)
 
 
 def _test_campaign_skips_the_days_of_a_freeze_of_all_schedules():
@@ -2715,7 +2932,7 @@ def _test_campaign_skips_the_days_of_a_freeze_of_all_schedules():
     ctl = fctl.Controller()
     cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
     # Day 12 is 1970-01-13; the window of day 10 closed at 00:10 local.
-    testing.assertEqual([w.1 for w in ctl.current],
+    testing.assertEqual([w.1 for w in ctl.current][:6],
                         [d * 86400 - 3600 for d in [11, 14, 15, 16, 17, 18]])
 
 
@@ -3041,16 +3258,15 @@ def _test_campaign_device_without_a_window_keeps_the_concurrency():
     testing.assertEqual(alarms, ["1 device(s) cannot start before the deadline: d99"])
 
 
-def _test_campaign_deadline_beyond_the_horizon_keeps_the_concurrency():
-    """500 devices that need more windows than the planner looks ahead,
-    and a deadline 30 days out. The planner does not see the windows
-    that reach the deadline, so it does not raise the concurrency for
-    it."""
+def _test_campaign_far_deadline_keeps_the_concurrency_that_reaches_it():
+    """500 devices that need 11 windows at 10 at once, and a deadline 30
+    days out. The plan sees the windows up to the deadline, and at 10 at
+    once every device starts before it."""
     campaign, linked = _daily_campaign("far", 500, 30 * 86400, 10, 50)
     layout, alarms, conc = _plan(campaign, linked, 0)
     testing.assertEqual(conc, 10)
-    testing.assertEqual(len(alarms), 1)
-    testing.assertTrue(alarms[0].startswith("65 device(s) are in no window yet: "), alarms[0])
+    testing.assertEqual(_window_sizes(layout), [35, 50, 50, 50, 50, 50, 50, 50, 50, 50, 15])
+    testing.assertEqual(alarms, [])
 
 
 def _test_notice_cut():
@@ -3088,24 +3304,24 @@ def _test_campaign_uses_the_windows_from_the_notice_cut():
     """A 1 h window at 02:00 every day, and now is midnight. The campaign
     uses only the windows that open at the cut or later. It leaves out a
     window that opens before the cut, also when the window closes after it.
-    The horizon starts at the cut, so a notice longer than the horizon
-    still gives windows."""
+    The windows reach 730 days past the cut, so a long notice still gives
+    windows."""
     now = 10 * 86400
     tonight = now + 7200
     # (case, the notification period in days, run-since, the first and the
     # last window's opening, and the number of windows)
     cases: list[(str, int, ?int, int, int, int)] = [
-        ("no notice", 0, None, tonight, tonight + 8 * 86400, 9),
-        ("no notice, in a run", 0, now - 86400, tonight, tonight + 8 * 86400, 9),
-        ("a day, before the first run", 1, None, tonight + 86400, tonight + 9 * 86400, 9),
-        ("the cut at the opening", 1, tonight - 86400, tonight, tonight + 8 * 86400, 9),
+        ("no notice", 0, None, tonight, tonight + 729 * 86400, 730),
+        ("no notice, in a run", 0, now - 86400, tonight, tonight + 729 * 86400, 730),
+        ("a day, before the first run", 1, None, tonight + 86400, tonight + 730 * 86400, 730),
+        ("the cut at the opening", 1, tonight - 86400, tonight, tonight + 729 * 86400, 730),
         ("the cut in the window", 1, tonight - 86400 + 1, tonight + 86400,
-         tonight + 8 * 86400, 8),
+         tonight + 729 * 86400, 729),
         ("the cut at the close", 1, tonight - 86400 + 3600, tonight + 86400,
-         tonight + 8 * 86400, 8),
-        ("the cut passed", 1, now - 2 * 86400, tonight, tonight + 8 * 86400, 9),
-        ("a week", 7, None, tonight + 7 * 86400, tonight + 15 * 86400, 9),
-        ("past the horizon", 12, None, tonight + 12 * 86400, tonight + 20 * 86400, 9),
+         tonight + 729 * 86400, 729),
+        ("the cut passed", 1, now - 2 * 86400, tonight, tonight + 729 * 86400, 730),
+        ("a week", 7, None, tonight + 7 * 86400, tonight + 736 * 86400, 730),
+        ("a year", 365, None, tonight + 365 * 86400, tonight + 1094 * 86400, 730),
     ]
     for case in cases:
         windows = _notice_windows(case.1, case.2, now)
@@ -3148,9 +3364,8 @@ def _test_campaign_without_a_schedule_opens_at_the_notice_cut():
 def _test_campaign_deadline_and_the_notice_cut():
     """Two devices, a notification period of 5 days, and a deadline. A
     deadline before the cut leaves the campaign no window, and the plan says
-    that the devices cannot start before the deadline. The planner sees
-    every window before the deadline when the deadline is at most 8 days
-    after the cut, so every device must start then."""
+    that the devices cannot start before the deadline. With a deadline,
+    every device must start before it."""
     now = 10 * 86400
     # (case, the schedule, or None for none, the deadline, whether every
     # device must start, and the alarms)
@@ -3160,7 +3375,7 @@ def _test_campaign_deadline_and_the_notice_cut():
         ("no schedule, the deadline before the cut", None, now + 3 * 86400, True,
          ["2 device(s) cannot start before the deadline even at max-concurrency 1: d0, d1"]),
         ("a schedule, the deadline 7 days after the cut", "day", now + 12 * 86400, True, []),
-        ("a schedule, the deadline 10 days after the cut", "day", now + 15 * 86400, False, []),
+        ("a schedule, the deadline 10 days after the cut", "day", now + 15 * 86400, True, []),
     ]
     for case in cases:
         campaign, linked = _daily_campaign("dl", 2, case.2, 1, 1)
@@ -3171,6 +3386,129 @@ def _test_campaign_deadline_and_the_notice_cut():
         ctl = fctl.Controller()
         cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
         testing.assertEqual(ctl.must_place, case.3, case.0)
+
+
+#############################################################################
+# The window supply: how far ahead the plan sees
+#############################################################################
+
+def _supply_campaign(n: int, target: int, maxc: int) -> (InputCampaign, y_0.root):
+    """n devices of 10 min, d0, d1 and so on, in a campaign whose default
+    schedule s has no window yet, target at once, max at most, without a
+    stagger."""
+    names = ["d{i}" for i in range(n)]
+    linked = _flat_inventory(names, upgrade_duration=600)
+    linked.schedules.schedule.create("s")
+    campaign = InputCampaign(name="supply", admin_state="plan", default_schedule="s",
+                             target_concurrency=u64(target), max_concurrency=u64(maxc))
+    campaign.stagger = u64(0)
+    for name in names:
+        campaign.device.create(name, image=IMAGE)
+    return (campaign, linked)
+
+
+def _supply_rule(linked: y_0.root, wid: int, duration: int, days: list[str]=[],
+                 date: ?str=None) -> None:
+    """Give the schedule s the window rule wid: it opens at 00:00 UTC for
+    duration seconds on date, or else on days, every day when none."""
+    sched = linked.schedules.schedule.get("s")
+    if sched is not None:
+        w = sched.window.create(u64(wid), at=u64(0), duration=u64(duration))
+        w.day = days
+        if date is not None:
+            w.date = date
+
+
+def _supply_panel(label: str, campaign: InputCampaign, linked: y_0.root, now: int,
+                  shown: list[str]=[]) -> str:
+    """Return a panel of the plan of the campaign at time now, before a
+    run, with every member answered that it needs the upgrade: the label,
+    how many windows the controller gets from the schedules and the day of
+    the last one's opening, counted from now, the concurrency of the plan,
+    the drawing of the plan on the UTC clock, the day each device in shown
+    starts on, and the alarms of the plan."""
+    ctl = fctl.Controller()
+    cfs.configure_campaign(ctl, campaign, linked, now, _members(campaign, linked))
+    sim.answer_all(ctl, now)
+    p = ctl.plan(now)
+    layout = ctl.layout(p)
+    wins = ctl.current
+    last = "" if len(wins) == 0 else ", the last on day {(wins[-1].1 - now) // 86400}"
+    out = "{label}\n\nthe controller gets {len(wins)} window(s){last}; " \
+        + "the plan runs at concurrency {p.c}\n\n" + plan_timeline.render(layout, 0, now)
+    for name in shown:
+        day = "starts in no window"
+        for win in layout:
+            for entry in win.3:
+                if entry.0 == name:
+                    day = "starts on day {(entry.1 - now) // 86400}"
+        out += "{name} {day}\n"
+    for a in p.alarms:
+        out += "alarm: {a}\n"
+    return out
+
+
+def _test_snapshot_supply_low_pace() -> str:
+    """100 devices of 10 min, a 1 h window at 00:00 every day, 2 at once.
+    The first window takes 9, 1 and then 2 every ten minutes, and each
+    later window 10. The controller gets the windows of 730 days, and the
+    plan uses 11 of them."""
+    campaign, linked = _supply_campaign(100, 2, 2)
+    _supply_rule(linked, 1, 3600)
+    return _supply_panel("100 devices, 2 at once, a 1 h window every day", campaign, linked,
+                         DEC08)
+
+
+def _test_snapshot_supply_date_rule() -> str:
+    """Three devices and one window on 2026-12-28, 20 days ahead. The plan
+    starts them there."""
+    campaign, linked = _supply_campaign(3, 2, 2)
+    _supply_rule(linked, 1, 3600, date="2026-12-28")
+    return _supply_panel("3 devices, one window on Mon 28", campaign, linked, DEC08)
+
+
+def _test_snapshot_supply_deadline() -> str:
+    """100 devices of 10 min, a 1 h window at 00:00 every Tuesday, target
+    2, max 20, and a deadline 30 days out, before the window of Tue 12
+    opens. The controller gets the five windows before the deadline. At 2
+    at once they take 49, so the plan runs at 5, the least concurrency at
+    which every device starts before the deadline."""
+    campaign, linked = _supply_campaign(100, 2, 20)
+    _supply_rule(linked, 1, 3600, days=["tue"])
+    campaign.deadline = u64(DEC08 + 30 * 86400)
+    return _supply_panel("100 devices, target 2, max 20, a 1 h window every Tuesday, "
+                         + "a deadline 30 days out", campaign, linked, DEC08)
+
+
+def _test_snapshot_supply_fits_no_rule() -> str:
+    """Four devices of 10 min and big, of 50 min, in a 1 h window every
+    day. With the close margin of 150 percent, big needs 75 min left in
+    its window to start, so it fits in no window, and the plan says
+    so."""
+    campaign, linked = _supply_campaign(4, 2, 2)
+    _supply_rule(linked, 1, 3600)
+    dev = linked.fleet.device.create("big", type="iosxe",
+                                     credentials=InputCredentials(username="admin"))
+    dev.mock.enabled = True
+    dev.mock.software.upgrade_duration = u64(3000)
+    campaign.device.create("big", image=IMAGE)
+    return _supply_panel("4 devices of 10 min and big of 50 min, a 1 h window every day",
+                         campaign, linked, DEC08, ["big"])
+
+
+def _test_snapshot_supply_spread_pair() -> str:
+    """The 100 devices of the low pace, 2 at once, with d0 and d1 in the
+    redundancy group pair, which spreads. The plan puts the members of a
+    spread group as far apart as the windows it uses allow: d0 starts on
+    the first day, and d1 on day 10, the last day the plan uses."""
+    campaign, linked = _supply_campaign(100, 2, 2)
+    _supply_rule(linked, 1, 3600)
+    for name in ["d0", "d1"]:
+        dev = linked.fleet.device.get(name)
+        if dev is not None:
+            dev.redundancy_group = ["pair"]
+    return _supply_panel("the low pace with d0 and d1 in a spread group", campaign, linked,
+                         DEC08, ["d0", "d1"])
 
 
 def _test_campaign_notice_raised_in_a_run():

@@ -20,6 +20,10 @@ CLOSE_MARGIN = 150
 # How many device names an alarm gives.
 ALARM_NAMES = 5
 
+# How many days ahead a campaign takes the windows of its schedules, from
+# the later of now and its notice cut.
+SUPPLY_DAYS = 730
+
 # How many times plan() runs ahead until its promises stop changing.
 PLAN_ROUNDS = 3
 
@@ -1058,9 +1062,10 @@ class Controller(object):
     nothing by a higher one.
 
     A plan runs the step ahead, from the current state, every upgrade
-    ending when it is expected to, until nothing more starts. During a
-    run, the controller promises each waiting device the window that the
-    plan starts it in, in the order of those starts. A window starts the
+    ending when it is expected to, until nothing more can start, however
+    many windows follow (startable()). During a run, the controller
+    promises each waiting device the window that the plan starts it in,
+    in the order of those starts. A window starts the
     devices promised to it first, in the order of the promises, then the
     others in their order. A device that misses its window keeps its
     place in that order and is promised the next window of its schedule.
@@ -1082,7 +1087,15 @@ class Controller(object):
     concurrency only rises, until the target falls: then it starts over at
     the target. A lower max-concurrency caps it. The promises a plan
     breaks are its alarms. A device that the run ahead starts in no window
-    keeps its promise, and the plan shows it in that window.
+    keeps its promise, and the plan shows it in that window. The plan
+    gives an alarm for each other device that the run ahead starts in no
+    window, and says why, the first of these that applies: it fits in no
+    window (windows_too_short()), it waits behind a member of its
+    redundancy groups that starts in no window, the deadline cuts off the
+    windows of its schedule, it starts in none of the windows of the
+    SUPPLY_DAYS days and its schedule makes windows after them, it is
+    bound to no schedule, or its schedule has no window left
+    (configure()).
 
     A plan places the members of a spread group in windows as far apart
     as the windows its run ahead uses allow. When it promises windows, a
@@ -1217,8 +1230,11 @@ class Controller(object):
     order: list[str]
     est: dict[str, int]
     schedule_of: dict[str, str]
-    # The windows the schedules give.
+    # The windows the schedules give, and per schedule the longest window
+    # that its rules make from now on, in seconds, and why its windows end
+    # (configure()).
     current: list[(str, int, int)]
+    supply: dict[str, (int, str)]
     # The redundancy groups: each group's members, campaign or not; each
     # device's priority; and per group whether it spreads and its
     # min-separation in seconds.
@@ -1236,8 +1252,7 @@ class Controller(object):
     spreads: bool
     target: int
     maxc: int
-    # True when every device must start in a window: a deadline that the
-    # windows show in full.
+    # True when every device must start in a window: a deadline.
     must_place: bool
     debounce: int
     # The campaign's estimated duration: the scale of observed_s.
@@ -1301,10 +1316,17 @@ class Controller(object):
     # Per window: the place of its schedule in waiting and waiting_est, or
     # -1 when the schedules do not give it. Per schedule with a window: how
     # many of its devices wait (waits()), and their estimates in total. The
-    # windows of a schedule have the same waiting devices.
+    # windows of a schedule have the same waiting devices. Per schedule: the
+    # smallest estimate of its devices, and its windows by start. Per
+    # window of a schedule: the longest time from the start to the end of
+    # that window or of a window of its schedule after it, OPEN_END when
+    # one never closes.
     sched_at: list[int]
     waiting: list[int]
     waiting_est: list[int]
+    least_est: list[int]
+    sched_wins: list[list[int]]
+    longest_from: list[int]
     # Per window: the place of its schedule among the schedules of the
     # windows; whether the schedules give it; and whether its promises
     # have moved on since it closed or the schedules stopped giving it.
@@ -1451,6 +1473,13 @@ class Controller(object):
     # How many promises moved on, or ended with no window left: a run
     # ahead counts its own.
     moves: int
+    # In a run ahead: the place in order_n before which no member with a
+    # window waits (startable()). A member that starts in the run ahead
+    # does not wait again in it, and the windows of a member change only
+    # in rebuild(). Per schedule, at its place in waiting: the place in its
+    # windows before which every window has closed (time_left()).
+    waits_from: int
+    closed_to: list[int]
     # The last slow_samples(maxc) upgrades' times, at the scale of the
     # campaign's estimate, the place of the next one, and the sum of the
     # last pace_samples() of them. The observed pace is their mean, and
@@ -1494,6 +1523,7 @@ class Controller(object):
         self.est = {}
         self.schedule_of = {}
         self.current = []
+        self.supply = {}
         self.groups = {}
         self.priority = {}
         self.separation = {}
@@ -1536,6 +1566,9 @@ class Controller(object):
         self.sched_at = []
         self.waiting = []
         self.waiting_est = []
+        self.least_est = []
+        self.sched_wins = []
+        self.longest_from = []
         self.wsched = []
         self.is_current = []
         self.moved = []
@@ -1589,6 +1622,8 @@ class Controller(object):
         self.seq = 1
         self.lost_promises = set()
         self.moves = 0
+        self.waits_from = 0
+        self.closed_to = []
         self.observed_s = 1
         self.took_s = [1]
         self.took_at = 0
@@ -1731,7 +1766,8 @@ class Controller(object):
                   prepare_est: dict[str, int]={}, failure_budget: int=-1,
                   hold_failed: ?set[str]=None, prepare_size: dict[str, int]={},
                   prepare_first: bool=True, prepare_between: ?bool=None,
-                  prepare_during: bool=False, prepare_cap: int=-1) -> None:
+                  prepare_during: bool=False, prepare_cap: int=-1,
+                  supply: dict[str, (int, str)]={}) -> None:
         """Take the windows the schedules give, the devices as (name,
         estimated duration, schedule) in the order they start, the target
         and the max concurrency, whether every device must start in a
@@ -1745,10 +1781,14 @@ class Controller(object):
         groups that hold on a failure, none when None, the size of each
         member's image in bytes, whether the members may prepare before the
         first window, between windows (None for automatic) and during
-        windows, and the cap of the bandwidth of the prepares in bits per
-        second, below 0 for none. A group without a separation packs with
-        none. A lower target starts the concurrency over at the target, and
-        the ramp at most at the target. Other new limits keep the
+        windows, the cap of the bandwidth of the prepares in bits per
+        second, below 0 for none, and per schedule the longest window that
+        its rules make from now on, in seconds, and why its windows end:
+        "deadline" when the deadline cuts them off, "supply" when it makes
+        windows past SUPPLY_DAYS days, and "" when it makes no window after
+        them. A group without a separation packs with none. A lower target
+        starts the concurrency over at the target, and the ramp at most at
+        the target. Other new limits keep the
         concurrency: the next plan keeps it between the target and the max
         concurrency. New limits keep the last upgrade times, and the pace
         and the slow time are taken from them again. Prepare and the
@@ -1787,7 +1827,8 @@ class Controller(object):
         if groups == self.groups and priority == self.priority and separation == self.separation \
            and hold == self.hold_failed:
             same_groups = True
-        if windows == self.current and devices == self.devices and target == self.target \
+        if windows == self.current and supply == self.supply and devices == self.devices \
+           and target == self.target \
            and m == self.maxc and must_place == self.must_place \
            and debounce == self.debounce and e == self.estimate_s and same_groups \
            and margin == self.close_margin and st == self.stagger \
@@ -1809,6 +1850,7 @@ class Controller(object):
             self.estimate_s = e
         self.stagger = st
         self.current = windows
+        self.supply = supply
         self.devices = devices
         self.order = [d.0 for d in devices]
         est: dict[str, int] = {}
@@ -2132,6 +2174,7 @@ class Controller(object):
         sched_at: list[int] = []
         waiting: list[int] = []
         waiting_est: list[int] = []
+        least_est: list[int] = []
         by_schedule: dict[str, list[int]] = {}
         place: dict[str, int] = {}
         for i in range(len(windows)):
@@ -2144,10 +2187,20 @@ class Controller(object):
                     place[w.0] = len(waiting)
                     waiting.append(0)
                     waiting_est.append(0)
+                    least_est.append(-1)
                 by_schedule[w.0].append(i)
                 sched_at.append(place[w.0])
             else:
                 sched_at.append(-1)
+        sched_wins: list[list[int]] = [[] for _q in waiting]
+        longest_from = [-1 for _w in windows]
+        for name, ws in by_schedule.items():
+            sched_wins[place[name]] = ws
+            longest = -1
+            for p in range(len(ws) - 1, -1, -1):
+                w = windows[ws[p]]
+                longest = imax(longest, OPEN_END if w.2 == OPEN_END else w.2 - w.1)
+                longest_from[ws[p]] = longest
         # Each released device keeps its window, at its new index.
         for k in range(self.size):
             if self.released[k]:
@@ -2170,6 +2223,9 @@ class Controller(object):
             if len(ws) > 0:
                 # The windows of a schedule share one queue.
                 queue[ws[0]].append(k)
+                q = sched_at[ws[0]]
+                if least_est[q] < 0 or self.est[name] < least_est[q]:
+                    least_est[q] = self.est[name]
             pending = not self.released[k] and self.final_at[k] == NO_TIME
             if len(ws) > 0 and pending:
                 q = sched_at[ws[0]]
@@ -2252,6 +2308,11 @@ class Controller(object):
         self.sched_at = sched_at
         self.waiting = waiting
         self.waiting_est = waiting_est
+        self.least_est = least_est
+        self.sched_wins = sched_wins
+        self.longest_from = longest_from
+        self.waits_from = 0
+        self.closed_to = [0 for _q in waiting]
         self.wsched = wsched
         self.is_current = [w in current for w in windows]
         self.moved = [False for _w in windows]
@@ -3491,6 +3552,7 @@ class Controller(object):
         c.est = self.est
         c.schedule_of = self.schedule_of
         c.current = self.current
+        c.supply = self.supply
         c.groups = self.groups
         c.priority = self.priority
         c.separation = self.separation
@@ -3533,6 +3595,11 @@ class Controller(object):
         c.sched_at = self.sched_at
         c.waiting = self.waiting.copy()
         c.waiting_est = self.waiting_est.copy()
+        c.least_est = self.least_est
+        c.sched_wins = self.sched_wins
+        c.longest_from = self.longest_from
+        c.waits_from = self.waits_from
+        c.closed_to = self.closed_to.copy()
         c.parked = copy_set(self.parked)
         c.retry = [r.copy() for r in self.retry]
         c.retrying = copy_set(self.retrying)
@@ -3601,12 +3668,15 @@ class Controller(object):
 
     def project(self, t: int, c: int, skip: set[int]) -> Run:
         """Run ahead from time t at concurrency c, every upgrade ending
-        when it is expected to. The devices in skip keep no promise in the
-        run, so their promises do not move in it. Return where and when
-        each device that the run starts starts, and how many promises move
-        on in the run."""
+        when it is expected to, until no device can start any more
+        (startable()). The devices in skip keep no promise in the run, so
+        their promises do not move in it. Return where and when each device
+        that the run starts starts, and how many promises move on in the
+        run, also after it stops (later_moves())."""
         s = self.copy()
         s.moves = 0
+        s.waits_from = 0
+        s.closed_to = [0 for _q in s.waiting]
         for k in skip:
             s.promised[k] = -1
         run = Run(self.unset.copy(), self.unset.copy())
@@ -3618,6 +3688,9 @@ class Controller(object):
                 run.at[k] = now
             if wake < 0 or finished:
                 break
+            if not s.startable(now):
+                s.moves += s.later_moves()
+                break
             now = wake
             for k in s.take_due(now):
                 # A member that is down while it upgrades comes back up.
@@ -3627,6 +3700,128 @@ class Controller(object):
                 s.report_n(k, "succeeded", s.due[k])
         run.moves = s.moves
         return run
+
+    def startable(self, t: int) -> bool:
+        """True when a device can still start after the step at time t: a
+        device is in flight, a report or a min-separation is still to
+        count, or the stagger holds a start; or else the failure budget
+        lets devices start, and a waiting device that its groups, its
+        answer, a veto or a down device do not hold fits in a window of its
+        schedule that has not closed, from the time its groups let it
+        start. Without such a device, nothing changes any more, however
+        many windows follow."""
+        if self.flights > 0 or len(self.reports) > 0 or len(self.timed) > 0 or self.held:
+            return True
+        if self.over_budget():
+            return False
+        # Per schedule, at its place in waiting: the most time left in one
+        # of its windows that has not closed, from t.
+        most: dict[int, int] = {}
+        # True once some_window_fits() is known to be True.
+        checked = False
+        # Skip the members that no longer wait or have no window once, not
+        # at each step.
+        p = self.waits_from
+        while p < len(self.order_n) and (not self.waits(self.order_n[p])
+                                         or len(self.wins_of(self.order_n[p])) == 0):
+            p += 1
+        self.waits_from = p
+        for q in range(p, len(self.order_n)):
+            k = self.order_n[q]
+            if not self.waits(k):
+                continue
+            ws = self.wins_of(k)
+            if len(ws) == 0:
+                continue
+            sq = self.sched_at[ws[0]]
+            left = most.get_def(sq, -2)
+            if left == -2:
+                left = self.time_left(sq, t)
+                most[sq] = left
+            # A device that fits in no window from t fits in none from a
+            # later time either.
+            if left != OPEN_END and (left < 0 or left * 100 < self.slow(k) * self.close_margin):
+                if not checked:
+                    checked = True
+                    if not self.some_window_fits(t):
+                        return False
+                continue
+            at = self.gate(k)
+            if at < 0:
+                continue
+            if at <= t:
+                return True
+            # The windows before closed_to closed before t. From the first
+            # window that opens at or after at, the longest one counts.
+            p = self.closed_to[sq]
+            while p < len(ws) and self.windows[ws[p]].1 < at:
+                w = self.windows[ws[p]]
+                if at < w.2 and self.fits(k, at, w.2):
+                    return True
+                p += 1
+            if p < len(ws):
+                longest = self.longest_from[ws[p]]
+                if longest == OPEN_END or longest * 100 >= self.slow(k) * self.close_margin:
+                    return True
+        return False
+
+    def time_left(self, q: int, t: int) -> int:
+        """The most time left from t in one window of the schedule at place
+        q in waiting that has not closed: OPEN_END when one never closes,
+        and -1 when every window has closed. t is at or after the time of
+        each call before, since the last rebuild() or run ahead."""
+        ws = self.sched_wins[q]
+        p = self.closed_to[q]
+        while p < len(ws) and self.windows[ws[p]].2 != OPEN_END and self.windows[ws[p]].2 <= t:
+            p += 1
+        self.closed_to[q] = p
+        left = -1
+        # The windows that have opened; the others are whole.
+        while p < len(ws) and self.windows[ws[p]].1 <= t:
+            w = self.windows[ws[p]]
+            if w.2 == OPEN_END:
+                return OPEN_END
+            if t < w.2:
+                left = imax(left, w.2 - t)
+            p += 1
+        if p < len(ws):
+            left = imax(left, self.longest_from[ws[p]])
+        return left
+
+    def some_window_fits(self, t: int) -> bool:
+        """True when a schedule with devices that wait has a window that has
+        not closed at time t with the close margin left from t, or from its
+        start, for the device of the schedule with the smallest estimate."""
+        for q in range(len(self.waiting)):
+            if self.waiting[q] == 0:
+                continue
+            left = self.time_left(q, t)
+            slow = imax(1, self.least_est[q] * self.slow_s // self.estimate_s)
+            if left == OPEN_END or (left >= 0 and left * 100 >= slow * self.close_margin):
+                return True
+        return False
+
+    def later_moves(self) -> int:
+        """How many times the promises of the waiting devices move on when
+        no device starts any more: a promise moves at the close of its
+        window, to the first window of its schedule that has not closed
+        then, until none is left (move_promises())."""
+        n = 0
+        for k in self.order_n:
+            i = self.promised[k]
+            if i < 0 or not self.waits(k):
+                continue
+            ws = self.wins_of(k)
+            a = 0
+            while i >= 0:
+                end = self.windows[i].2
+                if end == OPEN_END:
+                    break
+                n += 1
+                while a < len(ws) and self.windows[ws[a]].2 <= end:
+                    a += 1
+                i = ws[a] if a < len(ws) else -1
+        return n
 
     def breaks(self, run: Run, t: int, skip: set[int]) -> (list[str], list[str], int):
         """The promises a run breaks: the waiting devices not in skip that
@@ -3991,22 +4186,18 @@ class Controller(object):
         if len(missed) > 0:
             alarms.append("{len(missed)} device(s) will miss the window they were "
                           + "promised{at_max}: {names_text(missed)}")
-        # The devices with no promise that start in no window. One with a
-        # promise stays in the window promised to it.
+        # The devices with no promise that start in no window, and their
+        # numbers. One with a promise stays in the window promised to it.
         unplaced: list[str] = []
+        unplaced_n: list[int] = []
         for name in b.1:
-            i = s.promise(s.names.num[name], t)
+            k = s.names.num[name]
+            i = s.promise(k, t)
             if i < 0:
                 unplaced.append(name)
+                unplaced_n.append(k)
             else:
                 held[name] = (i, imax(t, s.windows[i].1))
-        if len(unplaced) > 0:
-            if self.must_place:
-                alarms.append("{len(unplaced)} device(s) cannot start before the deadline"
-                              + "{at_max}: {names_text(unplaced)}")
-            else:
-                alarms.append("{len(unplaced)} device(s) are in no window yet: "
-                              + names_text(unplaced))
         # Why devices start in no window, at the slow time after the reports
         # that count by now.
         short = s.windows_too_short(missed + unplaced, t)
@@ -4015,6 +4206,47 @@ class Controller(object):
                           + "of their slow time, {s.slow_s} s at the campaign's estimate, is "
                           + "longer than the time left in every window of their schedule: "
                           + names_text(short))
+        ends: list[(str, str)] = [
+            ("behind", "wait behind a redundancy group member that starts in no window"),
+            ("deadline", "cannot start before the deadline{at_max}"),
+            ("supply", "cannot start in the {SUPPLY_DAYS} days ahead"),
+            ("unbound", "are bound to no schedule"),
+            ("", "have no window left in their schedule"),
+        ]
+        # Per device number: True when it fits in no window.
+        fit_none = [False for _k in range(s.size)] if len(short) > 0 else []
+        for name in short:
+            fit_none[s.names.num[name]] = True
+        by_end: list[list[str]] = [[] for _e in ends]
+        # Per schedule, at its place in waiting: the place in ends of why
+        # its devices start in no window, or -1 until it is known.
+        sched_end = [-1 for _q in s.waiting]
+        for p in range(len(unplaced)):
+            name = unplaced[p]
+            k = unplaced_n[p]
+            if len(short) > 0 and fit_none[k]:
+                continue
+            e = 0
+            if not s.behind_unplaced(k, run):
+                ws = s.wins_of(k)
+                q = s.sched_at[ws[0]] if len(ws) > 0 else -1
+                e = sched_end[q] if q >= 0 else -1
+                if e < 0:
+                    sched = s.schedule_of.get_def(name, "")
+                    end = s.supply.get_def(sched, (0, "deadline" if s.must_place else "")).1
+                    if sched == "":
+                        end = "unbound"
+                    e = len(ends) - 1
+                    for x in range(len(ends)):
+                        if ends[x].0 == end:
+                            e = x
+                    if q >= 0:
+                        sched_end[q] = e
+            by_end[e].append(name)
+        for x in range(len(ends)):
+            ns = by_end[x]
+            if len(ns) > 0:
+                alarms.append("{len(ns)} device(s) {ends[x].1}: {names_text(ns)}")
         p = Plan(c, starts, held, why, alarms)
         self.last_plan = p if self.running and settled and len(alarms) == n_hold else None
         return p
@@ -4022,12 +4254,14 @@ class Controller(object):
     def windows_too_short(self, names: list[str], t: int) -> list[str]:
         """The devices in names whose close margin is longer than the time
         left from t in every window of their schedule that has not closed,
-        when such a window is left and none of them stays open. They start
-        in no window until the slow time falls, which only upgrades of
-        other devices can bring about, or until the windows or the close
+        and than the longest window that its rules make (supply), when such
+        a window or rule is left and none of the windows stays open. They
+        start in no window until the slow time falls, which only upgrades
+        of other devices can bring about, or until the windows or the close
         margin change."""
-        # Per schedule, the most time left in one of its windows, or -1
-        # when none is left.
+        # Per schedule, the most time left in one of its windows, or the
+        # longest window that its rules make when that is longer, or -1
+        # when neither is left.
         most: dict[str, int] = {}
         out: list[str] = []
         for name in names:
@@ -4035,7 +4269,9 @@ class Controller(object):
             sched = self.schedule_of.get_def(name, "")
             left = most.get_def(sched, -2)
             if left == -2:
-                left = -1
+                left = self.supply.get_def(sched, (0, "")).0
+                if left <= 0:
+                    left = -1
                 for j in self.wins_of(k):
                     w = self.windows[j]
                     if w.2 == OPEN_END:
@@ -4047,6 +4283,18 @@ class Controller(object):
                and left * 100 < self.slow(k) * self.close_margin:
                 out.append(name)
         return out
+
+    def behind_unplaced(self, k: int, run: Run) -> bool:
+        """True when the waiting device with number k waits in one of its
+        redundancy groups for a waiting member that the run run starts in
+        no window."""
+        if not self.in_group(k):
+            return False
+        for b in self.prior(self.name_of(k)):
+            j = self.names.num[b.0]
+            if self.waits(j) and run.win[j] < 0:
+                return True
+        return False
 
     def decide(self, t: int) -> Step:
         """Plan at time t and take the plan's first step. The last plan
@@ -5113,6 +5361,14 @@ class Controller(object):
         counts it: its final status is a failure."""
         k = self.known(name)
         return k >= 0 and self.failing[k]
+
+    def supply_grows(self) -> bool:
+        """True when a schedule makes windows past SUPPLY_DAYS days, and no
+        deadline cuts them off: the windows come in as the days pass."""
+        for e in self.supply.values():
+            if e.1 == "supply":
+                return True
+        return False
 
     def is_finished(self) -> bool:
         """True when every device of the campaign is done, also without a

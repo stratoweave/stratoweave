@@ -121,11 +121,11 @@
   }
 
   /** This device's start in the plan, real once released, else the
-   * planner's estimate; "no window yet" when the plan has the campaign but
+   * planner's estimate; "no window" when the plan has the campaign but
    * no window for it, unless its status is final and it needs none. */
   function plannedStart(campaign: DeviceCampaign): string {
     if (campaign.start === null) return '—';
-    if (campaign.start === 'unplaced') return isFinalStatus(campaign.row.status) ? '—' : 'no window yet';
+    if (campaign.start === 'unplaced') return isFinalStatus(campaign.row.status) ? '—' : 'no window';
     return formatClock(campaign.start);
   }
 

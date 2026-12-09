@@ -170,6 +170,15 @@
   most calls to an actor that held the state. [#912]
 
 ### Fleet Manager
+- A campaign plans its members over as many windows as they need, for 730
+  days from now, or from the end of `notification-period` when that is
+  later, or up to its `deadline`. Each member that the plan places keeps
+  its promised window. Before, the plan saw 9 days of windows, and a
+  member past them was in no window. A member that starts in no window
+  gets a plan alarm that says why. A `deadline` more than 9 days out now
+  raises the concurrency so that every member starts before it. The web
+  UI lists the upcoming windows of a schedule for 730 days, and its plan
+  timeline scrolls when the windows do not fit.
 - The flotillas write device logs at `debug`. A device's `debug/log-level`
   still sets another level. [#953]
 - The web UI's device log has a Download button that saves the device's

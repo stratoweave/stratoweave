@@ -17,7 +17,7 @@
   } from '#lib/core/restconf/client.ts';
   import FreezeRows from '#lib/maintenance/FreezeRows.svelte';
   import WeekCalendar from '#lib/maintenance/WeekCalendar.svelte';
-  import { HORIZON_DAYS, WEEKDAYS, occurrences } from '#lib/maintenance/occurrences.ts';
+  import { PLANNER_DAYS, WEEKDAYS, occurrences } from '#lib/maintenance/occurrences.ts';
   import { scheduleColors } from '#lib/maintenance/palette.ts';
   import {
     REPEAT_OPTIONS,
@@ -122,7 +122,7 @@
   let previewName = $derived(preview.name || 'new schedule');
   let previewSchedule = $derived<Schedule>({ ...preview, name: previewName, sharedFreezes });
   let colors = $derived(scheduleColors([...existingNames, previewName]));
-  let upcomingAll = $derived(occurrences(previewSchedule, now, HORIZON_DAYS, now));
+  let upcomingAll = $derived(occurrences(previewSchedule, now, PLANNER_DAYS, now));
   let upcoming = $derived(upcomingAll.slice(0, 8));
 
   let usageText = $derived.by(() => {
@@ -525,7 +525,7 @@
     <p class="sr-only" role="status">{calendarMessage}</p>
     <h2 class="panel-title upcoming-title">Upcoming windows</h2>
     {#if upcoming.length === 0}
-      <p class="hint">None within the planner's {HORIZON_DAYS} days.</p>
+      <p class="hint">None in the next {PLANNER_DAYS} days.</p>
     {:else}
       <div class="table-wrap">
         <table class="dense">
@@ -550,7 +550,7 @@
         </table>
       </div>
       <p class="hint">
-        {upcomingAll.length.toLocaleString()} window{upcomingAll.length === 1 ? '' : 's'} in the planner's {HORIZON_DAYS}-day horizon{upcomingAll.length > upcoming.length ? `, first ${upcoming.length.toLocaleString()} shown` : ''}.
+        {upcomingAll.length.toLocaleString()} window{upcomingAll.length === 1 ? '' : 's'} in the next {PLANNER_DAYS} days{upcomingAll.length > upcoming.length ? `, first ${upcoming.length.toLocaleString()} shown` : ''}.
       </p>
     {/if}
   </section>
