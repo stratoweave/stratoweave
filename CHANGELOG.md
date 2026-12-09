@@ -163,6 +163,15 @@
   of the transactions of a record in `install-oper-hist`, so an add failed
   after 30 minutes with `add did not finish in time`, although the device
   had added the image in 42 seconds. [#967]
+- The IOS XE software adapter runs the install operations (add, activate,
+  commit, abort and remove) over the IOS XE CLI adapter when the device has
+  it, and reads the versions there too. Before, it ran them over NETCONF
+  when the device had `Cisco-IOS-XE-install-rpc`. An install command ends
+  when the operation ends, and prints the reason of a failure. A device
+  that runs another install operation refuses the command at once. With
+  the new `software/install-protocol` set to `netconf`, the adapter runs
+  them over NETCONF as before. It deletes an image that the device refused
+  to add over the same protocol. [#972]
 - `adapters.adapter.DeviceAdapter`, `device.SoftwareAdapter` and
   `yp.engine.YangPushBackend` are abstract actors instead of classes. Each
   device adapter, software adapter and YANG-push backend is one actor that
@@ -455,6 +464,9 @@
 - Over RESTCONF and NETCONF, only the bootstrap user, or a user that a NACM
   rule in `/nacm` permits, changes `/users`. Add a rule for the users who
   manage users. [#946] [#958]
+- A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
+  Set `software/install-protocol` to `netconf` to install over NETCONF.
+  [#972]
 
 ## [26.11] - 2026-11-30
 
@@ -2434,6 +2446,7 @@ next. Give it a spin. We’d love to hear what you think.
 [#958]: https://github.com/stratoweave/stratoweave/pull/958
 [#967]: https://github.com/stratoweave/stratoweave/pull/967
 [#970]: https://github.com/stratoweave/stratoweave/pull/970
+[#972]: https://github.com/stratoweave/stratoweave/pull/972
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
