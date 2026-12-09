@@ -471,11 +471,12 @@ over NETCONF goes:
    `install-oper-hist`. A failed operation fails the step with the
    `txn-sub-state` of the transaction that failed. Activate goes on as in
    install step 6, and roll back reads only the release.
-4. When 6 reads find no record with the uuid, send the RPC once more, under
-   a new uuid, from 1. When that one gets no record in 6 reads either, it
-   fails with `<op> failed: the device accepted it and did not start it`. Roll back
-   is not sent again: the device ends an uncommitted release when its abort
-   timer runs out.
+4. When 6 reads find no record with the uuid, the job says `no record of
+   <op> on the device yet`. The RPC is not sent again: IOS XE 17.9.3a
+   writes no record of an activate while it runs, and runs a second
+   activate together with the first. If no read finds a record before the
+   wait in 3 ends, the step fails with `<op> failed: the device accepted it
+   and wrote no record of it`.
 
 #### An install command over the CLI
 

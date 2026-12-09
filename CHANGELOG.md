@@ -147,9 +147,11 @@
   without a record, so the adapter waited 30 minutes for it and failed
   with `remove did not finish in time`. The job now says `waiting for
   install operation <uuid> (<status>)` until the other operation ends.
-  When no record of an install RPC appears within 6 reads, the adapter
-  sends it once more. When none appears again, the job fails with `<op>
-  failed: the device accepted it and did not start it`. [#941]
+  After 6 reads without a record of an install RPC, the job says `no
+  record of <op> on the device yet`. IOS XE 17.9.3a writes no record of an
+  activate while it runs, so its job says so until the device reloads.
+  If no record appears before the wait ends, the job fails with `<op>
+  failed: the device accepted it and wrote no record of it`. [#941] [#970]
 - After a remove that makes room for an image, the IOS XE software adapter
   lists bootflash again until the room is there, for up to a minute. A
   C1111 frees the space of the deleted files up to 30 seconds after the
@@ -2378,6 +2380,8 @@ next. Give it a spin. We’d love to hear what you think.
 [#955]: https://github.com/stratoweave/stratoweave/pull/955
 [#956]: https://github.com/stratoweave/stratoweave/pull/956
 [#958]: https://github.com/stratoweave/stratoweave/pull/958
+[#967]: https://github.com/stratoweave/stratoweave/pull/967
+[#970]: https://github.com/stratoweave/stratoweave/pull/970
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78

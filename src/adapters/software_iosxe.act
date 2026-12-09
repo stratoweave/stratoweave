@@ -118,9 +118,10 @@ SUBSCRIBE_WAIT = 30.0
 XCOPY_OWNER = "iosxe-software-xcopy"
 # Generous: the transfer and the add each take minutes.
 MAX_POLLS = 180
-# Reads of the records after an accepted install RPC that may find no
-# record of it. A C1111 lists the operation at once. One that IOS XE 17.15
-# accepts while another install operation runs gets no record.
+# Reads of the records after an accepted install RPC that find no record
+# of it before the job says so. A C1111 lists the operation at once. IOS XE
+# 17.15 writes no record of one that it accepts while another install
+# operation runs, and IOS XE 17.9.3a none of an activate while it runs.
 RECORD_POLLS = 6
 # Times that the adapter lists bootflash again, a poll period apart, after
 # a remove that made room, until the room is there. A C1111 freed the space
@@ -1100,9 +1101,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     # The last poll of the records of the phase got no answer.
     var _unreachable = False
     # Reads of the records since the install RPC of the phase went out that
-    # found no record of it, and whether it went out a second time.
+    # found no record of it, and whether a read found one.
     var _unseen = 0
-    var _resent = False
+    var _seen = False
     # The version that activate boots.
     var _act_version = ""
     # Monotonic seconds when activate was sent; the device timer runs from there.
@@ -1298,7 +1299,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _activate_booting = False
         _unreachable = False
         _unseen = 0
-        _resent = False
+        _seen = False
 
     def _on_rpc(gen: int, period: float) -> action(?Exception) -> None:
         """Reply handler for an input-only RPC: start polling once accepted."""
@@ -1354,23 +1355,6 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _rpcs.install_commit(_on_rpc(gen, poll_period), commit_input(_uuid))
         elif _phase == "abort":
             _rpcs.abort(_on_rpc(gen, reload_poll_period), abort_input(_uuid))
-
-    def _not_started() -> None:
-        """The device accepted the install RPC of the phase and wrote no
-        record of it in RECORD_POLLS reads: it dropped the RPC. Send it once
-        more under a new uuid, else fail."""
-        if _resent:
-            _fail("the device accepted it and did not start it")
-            return
-        _log.warning("software: the device did not start the operation, sending it again",
-                     {"phase": _phase, "uuid": _uuid})
-        _gen += 1
-        _uuid = job_uuid(_phase, _release, _new_token())
-        _polls = 0
-        _unseen = 0
-        _unreachable = False
-        _resent = True
-        _send_install()
 
     ####################################################################
     # check
@@ -2469,7 +2453,10 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _polls += 1
         limit = VERSION_MAX_POLLS if (_phase == "activate" or _phase == "abort") else MAX_POLLS
         if _polls > limit:
-            _finish(timeout_error(operation_name(_phase), _unreachable))
+            if _unseen > 0 and not _seen and not _activate_booting:
+                _fail("the device accepted it and wrote no record of it")
+            else:
+                _finish(timeout_error(operation_name(_phase), _unreachable))
             return
         if _phase == "abort":
             _poll_version(gen)
@@ -2497,7 +2484,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _report_record_step(root)
             v = aggregate(root, _uuid)
             if not v.done:
-                _unless_dropped(v.detail)
+                _note_record(v.detail)
                 return
             if v.failed:
                 _fail(v.detail)
@@ -2505,16 +2492,21 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _booting()
         dev.get(on_oper, records_filter())
 
-    def _unless_dropped(detail: str) -> None:
-        """Count a read that found no record of the install RPC of the
-        phase, and after RECORD_POLLS such reads take the RPC as dropped. An
-        xcopy is not an install RPC: IOS XE 17.9.5a writes no record of
-        it."""
-        if detail != NO_RECORDS or _phase == "stage":
+    def _note_record(detail: str) -> None:
+        """Note whether a read found a record of the install RPC of the
+        phase. After RECORD_POLLS reads without one, say so in the step.
+        The adapter sends an install RPC once: IOS XE 17.9.3a writes no
+        record of an activate while it runs, and runs a second activate
+        with the first. An xcopy is not an install RPC: IOS XE 17.9.5a
+        writes no record of it."""
+        if _phase == "stage":
+            return
+        if detail != NO_RECORDS:
+            _seen = True
             return
         _unseen += 1
-        if _unseen >= RECORD_POLLS:
-            _not_started()
+        if _unseen == RECORD_POLLS:
+            _step("no record of {operation_name(_phase)} on the device yet")
 
     def _poll_records(gen: int) -> None:
         # Schedule the next poll before starting the read so a missing callback
@@ -2538,7 +2530,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 _report_record_step(root)
             v = aggregate(root, _uuid, _allow_noop)
             if not v.done:
-                _unless_dropped(v.detail)
+                _note_record(v.detail)
                 return
             if v.failed:
                 if _phase == "add" and v.detail in BAD_IMAGE_CAUSES:
