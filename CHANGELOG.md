@@ -270,6 +270,43 @@
   against the failure budget and holds its redundancy groups, and an edit
   can give it a new attempt. Before, such a member upgraded again in the
   same attempt, and an edit that gave it a new attempt failed.
+- A campaign member has started its run once it reports `in-progress` after
+  its release. It keeps its release and its slot, and holds its redundancy
+  groups, until its final status counts. This also holds while its status
+  is lost, as when its device's flotilla restarts, through a pause, and
+  through a veto of another holder. After a pause it keeps the campaign's
+  veto. The plan's alarm names such a member when it still has no status
+  after its expected end. When the member answers `upgrade-needed`, its run
+  stopped before its install, and the other members of its redundancy
+  groups wait the `min-separation` from that answer. Before, a pause or a
+  veto of another holder made a member whose status was lost wait again:
+  another member took its slot, and the members of its redundancy groups
+  could start while its device still upgraded. When it then reported
+  `in-progress` again, the campaign took it in flight a second time, past
+  the concurrency. A member that stopped before its install after a pause
+  or at a veto held its redundancy groups no longer.
+- A campaign member that was done without a release, such as one that was
+  up to date or whose failure a restart of fleetmgr kept, keeps its done
+  time when it gets a new attempt or another image or version of its image,
+  or leaves the campaign and joins it again. The other members of its
+  redundancy groups wait the `min-separation` from that time: the boot of
+  its device when the device tells it, else when its result came. Before,
+  the member forgot that time, so the members before it in its redundancy
+  groups could start at once, also just after its device rebooted.
+- A campaign member waits the `min-separation` of its redundancy groups
+  after each other member of a group from when that member's device last
+  booted, its `last-boot` in `state/platform`, or from the end of that
+  member's last upgrade that the campaign saw, when that end is later or
+  the device tells no boot. A boot that a device tells for a time after it
+  tells it counts as that time. The campaign keeps the last boot that the
+  device of each member told, also while the device's state is gone or
+  tells no boot. For a freed member, only a boot later than its `finished`
+  time counts. Before, only the boot of a member done without a release
+  counted, and only for the members after it, or when its final status
+  was not `up-to-date`: a member that upgraded in the run stayed
+  done at the end of its upgrade, also when its device booted later. The
+  campaign forgot a boot when the device's state went or it told none, and
+  ignored the boot of a freed member.
 
 ### Dependencies
 

@@ -1566,11 +1566,13 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     held member. A member has an estimate from the software type of the os
     of its platform, as the flotilla picks it from the os that the device
     reports. The actor keeps the last os that each device reported, also
-    when the device reports none, such as after its flotilla restarted. A
-    member that is not in the fleet, whose device has not reported an os,
-    or whose os has no software type, has no estimate: the plan puts it in
-    no window, and the actor holds it for not-in-fleet, no-platform or
-    no-software-type, with an alarm.
+    when the device reports none, such as after its flotilla restarted. The
+    controller keeps the last boot that the device of each member told in
+    the same way, also for a freed member (tell_boot()). A member that is
+    not in the fleet, whose device has not reported an os, or whose os has
+    no software type, has no estimate: the plan puts it in no window, and
+    the actor holds it for not-in-fleet, no-platform or no-software-type,
+    with an alarm.
 
     The actor writes the intent of every member that the campaign has not
     freed directly, in plan and in run, with the campaign's veto. So each
@@ -1582,20 +1584,21 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     not-started attempt counts as a failed rollback. The controller
     releases only the members that answer upgrade-needed. A member whose
     status is final while it waits is done at once, and the plan holds the
-    members that have not answered with an alarm. A member that still
-    upgrades from before a pause or a restart counts in flight, and keeps
-    the veto. A member whose run waits to try its prepare again gets the
-    veto back once a try no longer fits its window, and then waits for its
-    next window. A pause keeps the run: when the campaign runs again, the
-    members that are done keep their times, the promises, the ramp, the
-    pace and the prepare-starts stay, and a member released before the
-    pause that did not start its run waits again in its window. In plan,
-    the actor plans what run would do, again when what the members report
-    changes: before the first run a run that starts now, and in a pause the
-    run that carries on. A member that leaves the campaign is forgotten:
-    added again, it is a new member. So is a member with a new attempt. A
-    run of an earlier attempt or target release that is still under way
-    counts in flight until it ends.
+    members that have not answered with an alarm. A member that started
+    its run before a pause, or still upgrades from before a restart, counts
+    in flight, and keeps the veto, also while its status is lost. A member
+    whose run waits to try its prepare again gets the veto back once a try
+    no longer fits its window, and then waits for its next window. A pause
+    keeps the run: when the campaign runs again, the members that are done
+    keep their times, the promises, the ramp, the pace and the
+    prepare-starts stay, and a member released before the pause that did
+    not start its run, or stopped it before its install, waits again in
+    its window. In plan, the actor plans what run would do, again when what
+    the members report changes: before the first run a run that starts
+    now, and in a pause the run that carries on. A member that leaves the
+    campaign is forgotten: added again, it is a new member. So is a member
+    with a new attempt. A run of an earlier attempt or target release that
+    is still under way counts in flight until it ends.
 
     A member's result is the last final status that its device reported
     for the member's attempt (finals). A status that says nothing new
@@ -1647,8 +1650,9 @@ actor UpgradeCampaignTransform(path: ttt.Path,
     Then the actor frees the members (free()): it keeps each member's
     result, and asks the transform to keep the results through dynstate
     (request()). A freed member reports its result to the controller, done
-    at its finished time, and its device's reports count for nothing but
-    whether it is up. device-status shows the result. A new attempt
+    at its finished time, and its device's reports count only for whether
+    it is up and for a boot later than that time (tell_boot()).
+    device-status shows the result. A new attempt
     acquires a freed member again, as a new member, and so does adding a
     member. A campaign that does not run does not complete.
     """
@@ -1821,29 +1825,42 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                                  a.prepare.prepare_attempt) for a in observed.attempts])
         return None
 
+    def tell_boot(name: str, at: int) -> None:
+        """Tell the controller at time at when the device of the member
+        name last booted, when its device tells that. The controller keeps
+        the last boot that it was told: also while the device's state is
+        gone, as when its flotilla restarts, and while its platform tells no
+        boot, as before its flotilla reads the platform again. A freed
+        member is done at its finished time, so its boot counts only when it
+        is later than that time, also after a restart of fleetmgr."""
+        if name not in member_names:
+            return
+        observed = latest.get(name)
+        if observed is not None:
+            b = observed.last_boot
+            if b is not None:
+                r = results.get(name)
+                if r is not None and int(b) <= r.finished:
+                    return
+                ctl.report_last_boot(name, int(b), at)
+
     def report(name: str, at: int) -> None:
-        """Tell the controller the last boot of the device name, and its
-        status and prepare that count for the campaign, and whether its run
-        waits to try its prepare again. The controller gets None for a
-        device that has not answered the campaign, and for a device that
-        does not tell when it last booted. A final status of the member's
-        attempt is the member's result (finals), and the controller gets the
-        result in place of a status that says nothing new. A freed member
-        reports its result instead, done at its finished time, with no
-        prepare and no new boot, whether or not its device reports."""
+        """Tell the controller the last boot of the device name
+        (tell_boot()), and its status and prepare that count for the
+        campaign, and whether its run waits to try its prepare again. The
+        controller gets None for a device that has not answered the
+        campaign. A final status of the member's attempt is the member's
+        result (finals), and the controller gets the result in place of a
+        status that says nothing new. A freed member reports its result
+        instead, done at its finished time, or at a later boot, with no
+        prepare, whether or not its device reports."""
+        tell_boot(name, at)
         r = results.get(name)
         if r is not None:
             rs = controller_status(r.status, r.stage)
             ctl.report(name, rs.0, r.finished, rs.1)
             ctl.report_prepare(name, None)
             return
-        boot: ?int = None
-        observed = latest.get(name)
-        if observed is not None:
-            b = observed.last_boot
-            if b is not None:
-                boot = int(b)
-        ctl.report_last_boot(name, boot)
         a = counted(name)
         if a is not None:
             status = a.status
@@ -2077,7 +2094,7 @@ actor UpgradeCampaignTransform(path: ttt.Path,
 
     def forget(name: str) -> None:
         """Forget what the device name reports. A member keeps its
-        result."""
+        result, and the controller keeps its last boot (tell_boot())."""
         if name in latest:
             del latest[name]
         if name in connected:
@@ -2085,7 +2102,6 @@ actor UpgradeCampaignTransform(path: ttt.Path,
         if name not in results:
             ctl.lost(name)
             ctl.report_prepare(name, None)
-            ctl.report_last_boot(name, None)
             ctl.set_vetoed(name, "")
 
     def foreign_veto(name: str) -> str:
@@ -2339,14 +2355,22 @@ actor UpgradeCampaignTransform(path: ttt.Path,
                 # model and the last boot, so a delivery can change nothing
                 # it keeps. A freed member keeps its result: the statuses
                 # that its device reports go to the controller only when the
-                # member is acquired again.
-                if value != latest.get(name):
+                # member is acquired again. A boot later than its finished
+                # time goes to the controller (tell_boot()).
+                seen = latest.get(name)
+                seen_boot: ?u64 = None
+                if seen is not None:
+                    seen_boot = seen.last_boot
+                if value != seen:
                     latest[name] = value
                     if not freed:
                         report(name, time.time().unix_s())
                         relevant = name in member_names
                         if relevant:
                             ctl.set_vetoed(name, foreign_veto(name))
+                    elif value.last_boot is not None and value.last_boot != seen_boot:
+                        tell_boot(name, time.time().unix_s())
+                        relevant = name in member_names
                 os = state.platform.os
                 if os is not None and os != os_of.get(name):
                     os_of[name] = os

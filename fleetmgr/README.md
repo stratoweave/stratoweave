@@ -213,29 +213,36 @@ status, and the campaign releases a member only once it answers
 `upgrade-needed`. A member whose status is final while it waits, such as
 one that is up to date, or one that succeeded or failed before it left the
 campaign and joined it again with the same attempt, is done at once: it
-takes no window. The next member of its redundancy groups waits the
-group's `min-separation` from the answer of a member that is up to date,
-or, when that member upgraded in the run before it joined again, from the
-end of that upgrade. After one that succeeded or failed before, it waits
-the `min-separation` from that member's report. When the member's device
-tells when it last booted, its `last-boot` in `state/platform`, a later
-boot moves the end of that upgrade. For any other member the boot takes
-the place of its answer or report, for example after a restart of
-fleetmgr, when the campaign did not see its upgrade end: the next member
-need not wait for a device that has run the target for months. But the
-next member never waits less than the `min-separation` from the end of an
-upgrade that the member ran in the run. A failed one still counts as
-failed: it counts against `failure-budget` and holds its redundancy groups
-as their `failure-policy` says. A member that needs the upgrade also waits
-the `min-separation` from when each other member of its redundancy groups
-was done after an upgrade in the run, or with a final status other than
-`up-to-date`, also a member after it in the group. A member that shows
-`pending` or `unknown` has not answered. Until it answers, the plan holds
-the member in its window, and the plan's alarms name it. A campaign in
-`plan` plans again as the answers come in. Before the first run, its plan
-is that of a run that starts now, so it shows what `run` would do. A
-campaign created directly in `run` promises its windows in the order its
-members answer. Create it in `plan` first to keep the campaign's order.
+takes no window. A failed one still counts as failed: it counts against
+`failure-budget` and holds its redundancy groups as their `failure-policy`
+says. A member that needs the upgrade waits the group's `min-separation`
+after each other member of its redundancy groups, before or after it in
+the group. It waits from when that member's device last booted, its
+`last-boot` in `state/platform`, or from the end of that member's last
+upgrade that the campaign saw, when that end is later or the device tells
+no boot. A boot that a device tells for a time after it tells it, as from
+a clock that is ahead, counts as the time it tells it. The campaign keeps
+the last boot that the device of each member told, also while the
+device's state is gone, as when its flotilla restarts. For a freed member,
+only a boot later than its `finished` time counts. For a member done at
+once without an upgrade in the run, the boot takes the place of its
+answer or report, for example after a restart of fleetmgr,
+when the campaign did not see its upgrade end: the next member need not
+wait for a device that has run the target for months. Without a boot, the
+next member waits the `min-separation` from the answer of a member that
+is up to date, and each other member waits it from the report of one that
+succeeded or failed before. A member that was done at once, such as one whose
+failure a restart of fleetmgr kept, keeps its done time when it gets a new
+`attempt` or another image or version of its image, or leaves the campaign
+and joins it again, also when it was up to date: the other members of its
+redundancy groups wait the `min-separation` from that time, as from the
+end of an upgrade in the run. A member that shows `pending` or `unknown`
+has not answered. Until it answers, the plan holds the member in its
+window, and the plan's alarms name it. A campaign in `plan` plans again as
+the answers come in. Before the first run, its plan is that of a run that
+starts now, so it shows what `run` would do. A campaign created directly
+in `run` promises its windows in the order its members answer. Create it
+in `plan` first to keep the campaign's order.
 
 One campaign at most acquires a device in the fleet, in `plan` and in
 `run`. An edit that makes a second campaign acquire a device fails with
@@ -271,8 +278,8 @@ freed member that is removed and added again is acquired again too, and
 is done at once: its device keeps the final status of its attempt. A
 member with a new attempt waits for its freed group-mates by their
 results: behind one that failed in a group that holds, one whose rollback
-failed and one that is down, and for the group's `min-separation` from
-when the group-mate was done, also when its device reports a later boot.
+failed and one that is down, and for the group's `min-separation` after
+the group-mate, as after any other member.
 Freed failures still count against `failure-budget`. Nothing else
 acquires a freed member again: it keeps its result through a new
 `prepare-attempt`, a pause, and another image or version of its image
@@ -284,21 +291,25 @@ stops before its install and shows `upgrade-needed`. A member past its
 install finishes. The pause keeps the run: in `plan`, the plan shows what
 the run does when it goes on, and setting the campaign to `run` again
 carries the run on from there. The members that are done keep their start
-and finish, and the next members of their redundancy groups wait the
-`min-separation` from when they were done. The windows promised to the
+and finish, and the other members of their redundancy groups wait the
+`min-separation` after them. The windows promised to the
 waiting members and the order of the promises stay, and so do the
 concurrency, the ramp and the expected pace. A member released before the
 pause that stopped before its install waits again in the window it was
-released in, before the members promised that window after it. A member
-that still reports `in-progress` for the campaign when it runs again, or
-after a restart of fleetmgr, counts in flight and keeps the campaign's
-veto: it holds a slot and its redundancy groups until it is done, or until
-it stops before its install and waits again. After a long pause, the
-members whose window closed meanwhile get the next window of their
-schedule, in their place in the order of the promises: before the members
-promised that window after them. The campaign may raise its concurrency, up
-to `max-concurrency`, to keep the windows it promised. To start a campaign
-over, delete it and create it again.
+released in, before the members promised that window after it, and the
+other members of its redundancy groups wait the `min-separation` from when
+it stopped. A member has started its run once it reports `in-progress` for
+the campaign after its release. When the campaign runs again, such a
+member counts in flight and keeps the campaign's veto, also while its
+status is lost, as when its flotilla restarts. So does a member that
+reports `in-progress` after a restart of fleetmgr. It holds a slot and its
+redundancy groups until it is done, or until it stops before its install
+and waits again. After a long pause, the members whose window closed
+meanwhile get the next window of their schedule, in their place in the
+order of the promises: before the members promised that window after them.
+The campaign may raise its concurrency, up to `max-concurrency`, to keep
+the windows it promised. To start a campaign over, delete it and create it
+again.
 
 A change to a running campaign keeps its plan where it can. Once the
 concurrency has risen above `target-concurrency`, it stays there for the
@@ -382,11 +393,16 @@ to prepare again does: past the last start that fits its window, the
 campaign puts its veto back, and the member waits for its next window. A
 member that goes down while it upgrades, as in the reboot of its upgrade,
 keeps its slot, and the plan's alarm names it when it is still down after
-its expected end. When the window of a held member closes, the member gets
-the next window of its schedule, and the plan's alarm names it until it
-starts. Each held member's `device-status` says why in `held`, and
-`held-by` names the device or the flotilla that holds it. The state's
-`held` counts them.
+its expected end. So does a member that started its run and then has no
+status, as when its flotilla restarts: the plan's alarm names it when it
+still has no status after its expected end. Neither a pause nor a veto of
+another holder frees the slot of such a member, and the campaign refuses a
+new `attempt` while the member's attempt has not failed: only removing the
+member, or its device from the fleet, frees its slot. When the window of a
+held member closes, the member gets the next window of its schedule, and
+the plan's alarm names it until it starts. Each held member's
+`device-status` says why in `held`, and `held-by` names the device or the
+flotilla that holds it. The state's `held` counts them.
 
 The plan estimates a member's upgrade from the software type of the `os`
 of its platform, such as `ios-xe`, as its flotilla picks it. The campaign
@@ -414,15 +430,17 @@ the device while its redundant peer has not converged. `device-status`
 shows the device's vetoes, and the member is held as `vetoed`, with the
 veto's holder in `held-by`. The members after it in its redundancy groups
 are held behind it as `group-vetoed`, and the plan's alarms name both. It
-starts when the veto goes. A member that
-gets such a veto after its release waits again, unless its run is past
-its install: a veto never stops an install. A member that a veto stops
-before its install waits again too.
+starts when the veto goes. A member that gets such a veto after its
+release waits again, unless it has started its run: a veto never stops an
+install, and the member keeps its slot, also while its status is lost. A
+member that a veto stops before its install waits again too, and the
+other members of its redundancy groups wait the `min-separation` from
+when it stopped.
 
 A redundancy group's `failure-policy` says what a failed member does to
 the other members. With `continue`, the default, a member that failed or
-rolled back holds them only until it is done and up again; the next
-member starts after the group's `min-separation`. A member whose rollback
+rolled back holds them only until it is done and up again; they then wait
+the group's `min-separation` after it. A member whose rollback
 failed holds them until an operator acts, as all failures do with
 `hold`. So does a member that shows `not-started`, with the failed
 attempt in its `reason`: the run of another attempt on its device failed
