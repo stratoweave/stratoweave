@@ -155,6 +155,12 @@
   C1111 frees the space of the deleted files up to 30 seconds after the
   remove ends, so prepare failed with `bootflash: has <n> bytes free`
   although the remove had made the room. [#941]
+- The IOS XE software adapter ends an install operation when its record
+  says that the operation finished. Before, it also waited for the last
+  transaction of an add or an xcopy. IOS XE 17.9.3a sends an error in place
+  of the transactions of a record in `install-oper-hist`, so an add failed
+  after 30 minutes with `add did not finish in time`, although the device
+  had added the image in 42 seconds. [#967]
 - `adapters.adapter.DeviceAdapter`, `device.SoftwareAdapter` and
   `yp.engine.YangPushBackend` are abstract actors instead of classes. Each
   device adapter, software adapter and YANG-push backend is one actor that

@@ -465,8 +465,10 @@ over NETCONF goes:
    `<op>` is `add`, `activate`, `commit`, `abort` or `remove`.
 2. Send the RPC. The reply `<ok/>` says only that the device accepted it.
 3. Read the records every 10 seconds, for up to 30 minutes, until the
-   records with the uuid say that the operation ended. The add ends with
-   `install-txn-add-postchk`. A failed operation fails the step with the
+   record with the uuid says that the operation ended. Each RPC writes one
+   record. Its transactions do not decide the end, because IOS XE 17.9.3a
+   sends an error in place of the transactions of a record in
+   `install-oper-hist`. A failed operation fails the step with the
    `txn-sub-state` of the transaction that failed. Activate goes on as in
    install step 6, and roll back reads only the release.
 4. When 6 reads find no record with the uuid, send the RPC once more, under
