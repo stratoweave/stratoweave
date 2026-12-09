@@ -94,11 +94,6 @@ SUB_STATE_NONE = "none"
 # What a txn-cmd begins with: install-txn-extract.
 TXN_CMD_PREFIX = "install-txn-"
 
-# The stage that ends each records-polled job. A pure file copy really does
-# report through the install records.
-STAGE_DOWNLOAD = "install-txn-download"
-STAGE_ADD_END = "install-txn-add-postchk"
-
 POLL_PERIOD = 10.0
 RELOAD_POLL_PERIOD = 20.0
 # Seconds that an adapter can be without a connection before a step stops
@@ -369,20 +364,19 @@ def other_operation(root: ?ygdata.Node, uuid: str) -> ?str:
 NO_RECORDS = "no records yet"
 
 
-def aggregate(root: ?ygdata.Node, uuid: str, expect_stage: str,
+def aggregate(root: ?ygdata.Node, uuid: str,
               allow_noop: bool=True) -> (done: bool, failed: bool, detail: str):
     """Return completion and failure state for an operation UUID.
 
-    Completion requires terminal records and the expected final stage. A later
-    record may not have appeared yet even when all current records succeeded.
-    An empty `expect_stage` skips that wait, for operations with one record.
+    The operation is done when each record with the uuid is finished. Each
+    install RPC that the adapter sends writes one record, so the
+    transactions of a record do not decide completion.
     With `allow_noop` False, `install-op-marked-succ` is a failure: the device
     found nothing to do. A failure's detail is the device's cause.
     """
     recs = records_for(root, uuid)
     if len(recs) == 0:
         return (done=False, failed=False, detail=NO_RECORDS)
-    saw_end = False
     for r in recs:
         if r.done == OP_REVERTED or r.status == OP_FAIL_REVERT:
             return (done=True, failed=True, detail="operation reverted: {r.cause}")
@@ -393,11 +387,6 @@ def aggregate(root: ?ygdata.Node, uuid: str, expect_stage: str,
             return (done=True, failed=True, detail=r.cause)
         if not finished:
             return (done=False, failed=False, detail="still running")
-        for s in r.stages:
-            if s == expect_stage:
-                saw_end = True
-    if expect_stage != "" and not saw_end:
-        return (done=False, failed=False, detail="waiting for {expect_stage}")
     return (done=True, failed=False, detail="")
 
 
@@ -1073,8 +1062,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
 
     One job at a time. Install is two phases: add, then activate the added
     image by the version the device assigned it. Record phases poll
-    install-oper-data until the expected stage completes; version phases poll
-    the running release until it reaches the target.
+    install-oper-data until the record of the operation is finished; version
+    phases poll the running release until it reaches the target.
 
     The periods are parameters only so a test can drive them fast. A device
     type names a small factory that calls this with defaults; `_fast_adapter`
@@ -1100,7 +1089,6 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     var _release = ""
     var _uuid = ""
     var _filename = ""
-    var _expect_stage = ""
     var _allow_noop = True
     # Release a version phase waits for. None while aborting with the previous
     # release unknown: then any release but the aborted one will do.
@@ -1305,7 +1293,6 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _phase = phase
         _uuid = job_uuid(phase, _release, _new_token())
         _polls = 0
-        _expect_stage = ""
         _allow_noop = True
         _want = None
         _activate_booting = False
@@ -1741,7 +1728,6 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         if vrf is not None or not xcopy_has_status(_modules()):
             _transfer_copy(vrf)
             return
-        _expect_stage = STAGE_DOWNLOAD
         gen = _gen
         _log.info("software: staging image",
                   {"url": redact_url(_url), "uuid": _uuid})
@@ -1774,7 +1760,6 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         if gen != _gen or _xcopy_sent == gen:
             return
         _xcopy_sent = gen
-        _expect_stage = ""
         if _watching:
             _watching = False
             dev.remove_notif_subscriptions(XCOPY_OWNER)
@@ -2331,7 +2316,6 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _cli_install(added, xecli_data.stratoweave_iosxe_cli__install__input(
                 add=xecli_data.stratoweave_iosxe_cli__install__input__add("bootflash:" + _filename)))
             return
-        _expect_stage = STAGE_ADD_END
         _log.info("software: adding image", {"file": _filename, "uuid": _uuid})
         _send_install()
 
@@ -2511,7 +2495,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 _booting()
                 return
             _report_record_step(root)
-            v = aggregate(root, _uuid, "", True)
+            v = aggregate(root, _uuid)
             if not v.done:
                 _unless_dropped(v.detail)
                 return
@@ -2536,7 +2520,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         # Schedule the next poll before starting the read so a missing callback
         # does not stop polling.
         after now poll_period: _poll(gen)
-        if _expect_stage == STAGE_DOWNLOAD:
+        # The stage phase polls the records only for an xcopy, whose
+        # progress is the size of its file.
+        if _phase == "stage":
             _read_transfer(gen)
         def on_oper(root: ?ygdata.Node, err: ?Exception) -> None:
             if gen != _gen:
@@ -2550,7 +2536,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             # A transfer reports its bytes instead.
             if _phase != "stage":
                 _report_record_step(root)
-            v = aggregate(root, _uuid, _expect_stage, _allow_noop)
+            v = aggregate(root, _uuid, _allow_noop)
             if not v.done:
                 _unless_dropped(v.detail)
                 return
