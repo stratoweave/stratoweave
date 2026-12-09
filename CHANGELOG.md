@@ -95,6 +95,8 @@
   the top-level node of the service.
 
 ### Devices & Adapters
+- The IOS XE CLI adapter has a `show` RPC: it runs a `show` or `dir`
+  command and returns what the command printed.
 - An empty algorithm list in a device's `ssh` container offers each
   algorithm that the SSH library supports, except `none`. Before, it
   offered the library defaults only. The library defaults come first, so a
