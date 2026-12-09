@@ -74,6 +74,7 @@
     syncCheck: "Check that the device's configuration is in sync before applying edits.",
     logLevel: "Level of the device's log file. Default: the log.device.level setting.",
     connection: 'Log at trace, with every NETCONF message to and from the device, configuration data included.',
+    dump: 'When an upgrade fails or rolls back, save a debug dump that the campaign page downloads.',
     mock: 'Simulate the device instead of connecting to it.',
     duration: 'Seconds a whole mock upgrade takes, spread over its steps. Empty or 0 completes each step at once.',
     variance: "How much each upgrade's duration varies either way, in percent. 0 makes every upgrade take exactly the duration.",
@@ -430,6 +431,14 @@
     TIP.connection,
     draft.logging.connection,
     (connection) => set('logging', { ...draft.logging, connection }),
+    true
+  )}
+  {@render check(
+    'dump',
+    'Debug dump',
+    TIP.dump,
+    draft.logging.dump,
+    (dump) => set('logging', { ...draft.logging, dump }),
     true
   )}
 {/snippet}

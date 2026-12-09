@@ -94,6 +94,16 @@ export async function fetchDeviceLogFile(name: string, fetchFn: Fetch = fetch): 
   return response.blob();
 }
 
+/** The debug dump of a device's last failed upgrade. */
+export async function fetchDeviceDebugDump(name: string, fetchFn: Fetch = fetch): Promise<Blob> {
+  const response = await withLogin(fetchFn)(`/device/${encodeURIComponent(name)}/debug-dump`);
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    throw answerError(body, response.status, 'The debug dump could not be read');
+  }
+  return response.blob();
+}
+
 /** The error of a failed answer: the server's error text, else fallback. */
 function answerError(body: unknown, status: number, fallback: string): Error {
   const error = (body as { error?: unknown } | null)?.error;

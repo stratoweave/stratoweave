@@ -243,6 +243,9 @@
   log file.
 - A fleet device has `debug/dump`, true by default, which the flotilla
   copies to the device.
+- The web UI's device settings have a Debug dump checkbox for
+  `debug/dump`. The campaign page of a member that failed or rolled back
+  has a Download debug dump button.
 - The web UI removes devices from a campaign: those selected in the
   campaign page's device table, in one write, or one device from its page
   in the campaign. [#934]
