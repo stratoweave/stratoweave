@@ -241,6 +241,8 @@
   still sets another level. [#953]
 - The web UI's device log has a Download button that saves the device's
   log file.
+- A fleet device has `debug/dump`, true by default, which the flotilla
+  copies to the device.
 - The web UI removes devices from a campaign: those selected in the
   campaign page's device table, in one write, or one device from its page
   in the campaign. [#934]
