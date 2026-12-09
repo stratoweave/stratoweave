@@ -485,7 +485,10 @@ questions as the table says. The command ends when the prompt follows, after
 up to an hour, or when the session ends as the device reloads. While it
 runs, the adapter reads its last step line every 10 seconds. When another
 install operation runs, the command fails at once with `FAILED: cannot start
-new install operation, some operation is already running`.
+new install operation, some operation is already running`. When the SSH
+session ends while an add runs, the step fails, and the device goes on with
+the add. The next attempt reads the versions, finds the target added, and
+activates it.
 
 ### Image transfer
 

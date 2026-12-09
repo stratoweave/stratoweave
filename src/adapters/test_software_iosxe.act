@@ -3570,7 +3570,8 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
                   settled: action(xecli.CliMock, swdev.DeviceMgr, str) -> None,
                   short: bool=False, unsaved: bool=False, other_added: bool=False,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
-                  added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False):
+                  added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
+                  add_drops: bool=False, first_failure: ?action(str) -> None=None):
     """Drive a mock device whose NETCONF never connects, over the CLI only,
     from a software intent with a sha512 checksum to a settled status. The
     image is not on bootflash. The device runs OLD_RELEASE, in bundle mode
@@ -3588,7 +3589,10 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
     added the target release until a remove. When extract_fails, the add
     and the one command fail at the extract, and a reload boots the image
     in bundle mode. When one_shot_fails, the one command fails with no
-    reason."""
+    reason. When add_drops, the SSH session drops while the add runs, and
+    the device goes on with the add. A run that fails then runs once more,
+    with the next attempt, and first_failure gets the reason of the run
+    that failed."""
     schema = yang.compile(swxe_yang.models)
     cli_schema = yang.compile(xecli_yang.models)
     _CliOnlyRunActor(
@@ -3605,6 +3609,8 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
         added16=added16,
         extract_fails=extract_fails,
         one_shot_fails=one_shot_fails,
+        add_drops=add_drops,
+        first_failure=first_failure,
         schema=schema,
         cli_schema=cli_schema
     )
@@ -3615,14 +3621,28 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
                   short: bool=False, unsaved: bool=False, other_added: bool=False,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
+                  add_drops: bool=False, first_failure: ?action(str) -> None=None,
                   schema: yschema.DRoot,
                   cli_schema: yschema.DRoot):
     var dev_ref: ?swdev.DeviceMgr = None
     var cli: ?xecli.CliMock = None
     var finished = False
+    var attempt = 0
 
     def on_reconf(n: str) -> None:
         pass
+
+    def _dmc() -> DeviceMetaConfig:
+        """The intent of the attempt."""
+        software = Software("camp-1", NEW_REQUESTED, attempt=u64(attempt), image_path=IMAGE_PATH,
+                            url_base=URL_BASE)
+        software.image_checksum.create("sha512", HASH)
+        if short or staged_short:
+            software.image_size = u64(600000000)
+        dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe", software=software)
+        dmc.mock.enabled = True
+        dmc.extra_adapter.create("iosxe-cli")
+        return dmc
 
     def poll() -> None:
         c = cli
@@ -3631,6 +3651,15 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
             return
         st = d!.get_swmgr().get_status()
         if st == "unknown" or st == "in-progress":
+            after 0.02: poll()
+            return
+        if add_drops and st == "failed" and attempt == 0:
+            reason = d!.get_swmgr().get_reason()
+            f = first_failure
+            if f is not None:
+                f(reason if reason is not None else "")
+            attempt = 1
+            d!.set_dmc(_dmc())
             after 0.02: poll()
             return
         finished = True
@@ -3713,14 +3742,9 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         c.set_reply(clitest.STARTUP_CHANGE_COMMAND, clitest.CONFIG_CHANGE_SAVED)
         for command in [ADD_COMMAND, ACTIVATE_COMMAND, ONE_SHOT_COMMAND, "install commit", "install remove inactive"]:
             c.set_delay(command, 0.1)
-        software = Software("camp-1", NEW_REQUESTED, image_path=IMAGE_PATH, url_base=URL_BASE)
-        software.image_checksum.create("sha512", HASH)
-        if short or staged_short:
-            software.image_size = u64(600000000)
-        dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe", software=software)
-        dmc.mock.enabled = True
-        dmc.extra_adapter.create("iosxe-cli")
-        d.set_dmc(dmc)
+        if add_drops:
+            c.set_drop(ADD_COMMAND)
+        d.set_dmc(_dmc())
         # The intent builds the silent NETCONF adapter again, which drops
         # the platform read that waits to try again. Read it over the CLI,
         # which now answers show version.
@@ -3775,6 +3799,32 @@ actor _test_iosxe_cli_only_install_mode(t: testing.EnvT):
 
     def __startup__():
         _CliOnlyRun(t, "d-cli-install", False, settled)
+
+
+
+actor _test_iosxe_cli_add_session_drops(t: testing.EnvT):
+    """The SSH session drops while an add runs over the CLI, and the device
+    goes on with the add. The run fails. The next attempt finds the release
+    added, and activates it without a second add."""
+    var first = ""
+
+    def failed(reason: str) -> None:
+        first = reason
+
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual("add failed: SSH connection closed: Actor pipe closed by peer", first,
+                                 "the reason of the first run")
+            steps = [cmd for cmd in c.get_commands() if cmd.startswith("copy ") or cmd.startswith("install ")]
+            testing.assertEqual([COPY_COMMAND, ADD_COMMAND, ACTIVATE_COMMAND, "install commit",
+                                 "install remove inactive"], steps)
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-add-drops", False, settled, add_drops=True, first_failure=failed)
 
 
 
