@@ -181,7 +181,8 @@
 ### Fleet Manager
 - A fleet device has `software/install-protocol`, which fleetmgr gives to
   its flotilla. `netconf` makes the device install over NETCONF when it
-  also has the IOS XE CLI adapter. Absent, it installs over the CLI.
+  also has the IOS XE CLI adapter. Absent, it installs over the CLI. The
+  web UI sets it on a device's page, under Software. [#972]
 - A campaign plans its members over as many windows as they need, for 730
   days from now, or from the end of `notification-period` when that is
   later, or up to its `deadline`. Each member that the plan places keeps

@@ -281,8 +281,8 @@ and the logo in the CSS.
   `iosxe-cli` (IOS XE CLI) and `scp` (SCP, on by default), both with the
   port typed, only to a device with an address.
 - A device's page sets its settings in one form, `file-transfer/vrf`
-  among them, and its `extra-adapter` list, which offers `iosxe-cli` and
-  `scp`.
+  and `software/install-protocol` among them, and its `extra-adapter`
+  list, which offers `iosxe-cli` and `scp`.
 - A device binds to a schedule with the `schedule` leaf on its fleet
   entry. Binding merges, so one PATCH binds any number of devices (1000
   in about a second). Unbinding PUTs each entry back without the leaf,

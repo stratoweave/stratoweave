@@ -267,6 +267,11 @@ export const transferLeaves = leafSection({
   vrf: { path: ['file-transfer', 'vrf'], kind: 'text' }
 });
 
+// No install protocol: install over the IOS XE CLI adapter when the device has it.
+export const softwareLeaves = leafSection({
+  installProtocol: { path: ['software', 'install-protocol'], kind: 'enum' }
+});
+
 // No schedule: each campaign's default schedule.
 export const scheduleLeaves = leafSection({
   schedule: { path: ['schedule'], kind: 'enum' }
@@ -594,6 +599,7 @@ export const SECTIONS = {
   general: generalLeaves,
   connection: connectionSection,
   transfer: transferLeaves,
+  software: softwareLeaves,
   schedule: scheduleLeaves,
   membership: membershipSection,
   checks: checkLeaves,
