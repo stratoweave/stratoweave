@@ -133,9 +133,6 @@ export interface CampaignGroup {
   /** Its members outside the campaign, which the campaign does not pace. */
   outside: number;
   state: GroupState;
-  /** Its failed members that other members wait behind: taking them out
-   * lets the others go on. */
-  holders: string[];
 }
 
 /** Whether the member's device is in an unknown state: its run failed its
@@ -170,13 +167,6 @@ function nextStart(group: CampaignGroup): number {
     if (m.state === 'waiting' && m.time !== null && m.time < next) next = m.time;
   }
   return next;
-}
-
-/** Whether member waits behind failed for its failure: under the group's
- * failure policy hold until an operator acts, and under continue only when
- * the rollback of failed failed. */
-function holdsBack(member: CampaignMember, failed: string): boolean {
-  return member.row.held === 'group-failed' && member.heldBy.includes(failed);
 }
 
 /** The groups of a campaign's members: held and failed ones first, then
@@ -219,10 +209,7 @@ export function campaignGroups(
       policy: entries.get(name) ?? defaultPolicy(name),
       members: inCampaign,
       outside: devices.length - inCampaign.length,
-      state,
-      holders: inCampaign
-        .filter((m) => m.state === 'failed' && inCampaign.some((o) => holdsBack(o, m.device.name)))
-        .map((m) => m.device.name)
+      state
     });
   }
   const rank = (g: CampaignGroup) => GROUP_STATES.indexOf(g.state);

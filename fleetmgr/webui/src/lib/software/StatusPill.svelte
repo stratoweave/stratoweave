@@ -6,11 +6,21 @@
     /** The wire value; shown as a tooltip when the pill does not read as
      * it. */
     raw?: string;
+    /** A failed run whose rollback failed too: says so, as it needs an
+     * operator. */
+    rollbackFailed?: boolean;
   }
 
-  let { status, raw = '' }: Props = $props();
+  let { status, raw = '', rollbackFailed = false }: Props = $props();
   let tone = $derived(STATUS_TONE[status]);
-  let label = $derived(STATUS_LABEL[status]);
+  let label = $derived(rollbackFailed ? 'rollback failed' : STATUS_LABEL[status]);
+  let tip = $derived(
+    rollbackFailed
+      ? 'The install and its rollback failed: check the device by hand before you try it again.'
+      : raw && raw !== label
+        ? raw
+        : undefined
+  );
 </script>
 
 <span
@@ -20,7 +30,7 @@
   class:warning={tone === 'warning'}
   class:danger={tone === 'danger'}
   class:muted={tone === 'muted'}
-  title={raw && raw !== label ? raw : undefined}
+  title={tip}
 >
   <span class="dot"></span>
   {label}

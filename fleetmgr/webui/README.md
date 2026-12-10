@@ -125,26 +125,35 @@ and the logo in the CSS.
   `held-by`. While a `prepare` job transfers the image, its `progress`
   draws a bar and the UI drops the bytes from its `message`. The progress bar comes from the counters `total`,
   `in-progress`, `succeeded`, `up-to-date`, `failed` and `held`, read with
-  `fields` between state reads of a large campaign, and splits `held` into
-  not answered and the rest by the last rows read. The redundancy groups card and the timeline's colours take
+  `fields` between state reads of a large campaign, and splits `failed`
+  into failed and rolled back, and `held` into down, not answered and the
+  rest, by the last rows read. Its legend counts each share in the plan
+  timeline's colours, and is the key to the timeline's cells too.
+  The redundancy groups card and the timeline's colours take
   `held` and `held-by` as they are; the UI does not work out holds itself.
   `state/plan` is the planner's layout: the windows it places devices into
   (`start`/`end` as seconds since the Unix epoch, one `device` entry per
   member with `estimated-start` and `estimated-duration`), plus an `alarm`
   list for what does not fit, with one entry per device that fits no
-  window. A released device stays in the window it was released in, with
+  window; the campaign page counts the alarms in a pill by its state,
+  which opens to them and to the held devices by why they are held.
+  A released device stays in the window it was released in, with
   `started`, and `finished` once done, instead of `estimated-start`.
   Members in no plan window are not actuated; the UI shows them as one
   count that expands to the device list. The plan timeline draws these
-  times on the wall clock with a marker for now. With `allow-staging`,
+  times on the wall clock with a marker for now, and the campaign's
+  device tables show each member's times in a When column: its start and
+  finish, ~ before an estimate, and the day when it is not today.
+  With `allow-staging`,
   each plan `device` that prepares ahead also has `prepare-start`, and the
   plan has `prepare-concurrency`, the most members that prepare at once.
   For a campaign that leaves them to the plan and the image list, the form
   shows the plan's `prepare-between-windows` next to an automatic Between
   windows, and its `prepare-max-bandwidth` in an empty Max bandwidth.
 - A campaign's `state/completed` says when it was complete: every member
-  done, and freed for other campaigns. The campaign page shows it and
-  offers no Pause then.
+  done, and freed for other campaigns. The campaign page and list then
+  show the campaign as complete in place of its `admin-state`, which
+  stays `run`, and the page offers no Pause.
 - Reads of the fleet and of the campaigns ask with the RFC 8040 `fields`
   parameter for only what the page shows; `src/lib/software/model.ts` has
   one constant per selection. The fleet list (`data/fleetmgr:fleet`
@@ -353,11 +362,17 @@ are visible before anything is actuated. In run the
 controller releases devices a few at a time as their window opens and
 completions come in; the estimated starts follow that release schedule, and
 the campaign page draws them on a timeline, one cell per device, that takes
-the live status as the run passes them. Below it, each device's run is a
+the live status as the run passes them. Pointing at a cell, tapping it,
+or moving to it with the arrow keys names the device and its times under
+the chart; a click, a second tap or Enter opens the device.
+Below it, each device's run is a
 chain of its steps, prepare, pre-check, install, post-check and commit: the
 step running now pulses, a failed step is red with a cross, and a rollback
-shows as ↺ after it; the device's `reason` says why the run stopped. A
-run whose prepare failed for a transient reason waits at prepare, and its
+shows as ↺ after it; the device's `reason` says why the run stopped. The
+campaign page lists its failed devices right under the plan. A run whose
+rollback failed too is rollback failed, and comes first: its device needs
+an operator.
+A run whose prepare failed for a transient reason waits at prepare, and its
 detail says that it waits to prepare again, with the device's message. A
 device that a campaign freed after a rollback keeps no check verdicts: its
 post-check and commit show as not known, with a dashed ring. A
@@ -374,7 +389,13 @@ newly set deadline must lie ahead, and the pace comes from a deadline or a
 number of devices at once, not both. Status tracks live device state
 until the campaign is complete. Pause merges `admin-state: plan`:
 members that upgrade stop before their install and go on when the
-campaign runs again.
+campaign runs again. The campaign's header counts its failures against
+`failure-budget`, in whole devices as the campaign rounds them: amber
+when two more failures, or a fifth of the budget, would stop it, and red
+once more have failed than it allows, when no more devices start.
+A campaign in run that is over its budget then shows as over budget in
+place of running, on its page and in the campaigns list, which reads each
+campaign's `failure-budget` for it.
 
 With `allow-staging` (Prepare ahead), members copy their image before
 their window. A member's prepare is scheduled, preparing, retrying,
@@ -393,8 +414,9 @@ bar over the timeline counts the prepared, preparing, retrying and failed
 members; its tooltip adds when the last prepare starts and names the
 failed ones. On the timeline, a waiting member's cell shows its prepare
 once it has started, and a window that has not opened says how many of its
-members that prepare ahead are ready. The Prepare chip in front of the bar
-hides the bar, the cells' prepare colours and the plan's prepare alarms;
+members that prepare ahead are ready. The Prepare chip, after the
+timeline's zoom buttons, hides the bar, the cells' prepare colours and the
+plan's prepare alarms;
 the browser keeps the choice. The device list gets a Prepare column and a
 prepare failed filter.
 

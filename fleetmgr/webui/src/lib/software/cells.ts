@@ -63,6 +63,24 @@ export const CELL_KINDS = Object.keys(CELL_COLOR) as CellKind[];
  * Stripes tell them apart without a colour of their own. */
 export const STRIPED: ReadonlySet<string> = new Set<CellKind>(['rolled-back']);
 
+/** A striped kind's stripes: diagonal, of its colour, on a tile this wide,
+ * over its colour at this opacity. The cells' SVG pattern and the CSS of
+ * swatches and bars draw the same. */
+export const STRIPE = { tile: 4, width: 1.4, dim: 0.35 } as const;
+
+/** A colour's stripes as a CSS background. */
+export function stripesCss(color: string): string {
+  const dim = `color-mix(in srgb, ${color} ${STRIPE.dim * 100}%, transparent)`;
+  // The stripes of the pattern lie this far apart, across them.
+  const step = STRIPE.tile / Math.SQRT2;
+  return `repeating-linear-gradient(135deg, ${color} 0 ${STRIPE.width}px, ${dim} ${STRIPE.width}px ${step}px)`;
+}
+
+/** A cell kind's fill as a CSS background, for a swatch or a bar. */
+export function cellFillCss(kind: CellKind): string {
+  return STRIPED.has(kind) ? stripesCss(CELL_COLOR[kind]) : CELL_COLOR[kind];
+}
+
 /** A member's cell: down or held when the campaign holds it for that, its
  * status otherwise. A member the state does not mention yet has not
  * answered. */

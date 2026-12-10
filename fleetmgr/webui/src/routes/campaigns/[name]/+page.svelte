@@ -10,6 +10,7 @@
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
   import AdminStatePill from '#lib/software/AdminStatePill.svelte';
   import CampaignGroups from '#lib/software/CampaignGroups.svelte';
+  import AlarmsPill from '#lib/software/AlarmsPill.svelte';
   import CampaignProgress from '#lib/software/CampaignProgress.svelte';
   import DeviceStatusTable, { type RowSelection } from '#lib/software/DeviceStatusTable.svelte';
   import PlanningFields from '#lib/software/PlanningFields.svelte';
@@ -41,13 +42,15 @@
     type PrepareView
   } from '#lib/software/prepare.ts';
   import { formatClock, formatDayClock } from '#lib/core/time.ts';
+  import { budgetText, budgetTip, failureBudget } from '#lib/software/budget.ts';
+  import { planTimes } from '#lib/software/plan-times.ts';
   import { upgradeCounts } from '#lib/software/campaign-images.ts';
   import type { CatalogImage } from '#lib/software/images.ts';
   import { HELD_KINDS, HELD_KIND_LABEL, heldCounts, heldKind, type HeldKind } from '#lib/software/device-state.ts';
   import { removeMembers, removeText } from '#lib/software/campaign-members.ts';
   import { campaignDeviceHref, campaignHref } from '#lib/software/links.ts';
   import { nameMatcher } from '#lib/software/selection.ts';
-  import { alreadyOnTarget } from '#lib/software/stages.ts';
+  import { alreadyOnTarget, rollbackFailed } from '#lib/software/stages.ts';
   import {
     CAMPAIGN_LIST_ROOT,
     DATA_ROOT,
@@ -193,6 +196,13 @@
     new Map<string, DeviceStatusRow>((campaign?.deviceStatus ?? []).map((r) => [r.device, r]))
   );
   let held = $derived(heldCounts(campaign?.deviceStatus ?? []));
+  // What the rows split further in the progress line: the counters have
+  // failed and held only.
+  let rowCounts = $derived({
+    rolledBack: (campaign?.deviceStatus ?? []).filter((r) => r.status === 'rolled-back').length,
+    down: (held.byKind.get('down') ?? 0) + (held.byKind.get('flotilla-down') ?? 0),
+    notAnswered: held.byKind.get('not-answered') ?? 0
+  });
   // A member the campaign has freed has no model in its row; the fleet
   // still has it. Read only when such a member is there.
   let fleetModels = $state.raw(new Map<string, string>());
@@ -264,14 +274,9 @@
     return { ...plan, windows };
   });
 
-  // The failure budget in whole devices, rounded down as the campaign
-  // rounds it: 0.5 percent of 1000 members is 5.
-  let budget = $derived.by(() => {
-    const percent = campaign?.failureBudget ?? null;
-    if (percent === null || counters === null) return null;
-    const allowed = Math.floor((counters.total * Math.round(percent * 100)) / 10000);
-    return { percent, allowed, failed: counters.failed, over: counters.failed > allowed };
-  });
+  let budget = $derived(
+    counters === null ? null : failureBudget(campaign?.failureBudget ?? null, counters.total, counters.failed)
+  );
 
   /** When the first window the campaign may use opens at the earliest:
    * its notification period after it first ran, or after now before. */
@@ -302,6 +307,23 @@
   const PREPARE_STORE = 'fleetmgr.plan.prepare';
   const NO_PREPARE = new Map<string, PrepareView>();
   let showPrepare = $state(storedShowPrepare());
+  // The plan's alarms, less the prepare ones while prepare is hidden.
+  let planAlarms = $derived(
+    campaign?.plan ? (showPrepare ? campaign.plan.alarms : campaign.plan.alarms.filter((a) => !isPrepareAlarm(a))) : []
+  );
+  let devicesSection: HTMLElement | null = $state(null);
+
+  /** Lists the devices held for a reason in the device table, and goes
+   * there. */
+  async function showHeld(kind: HeldKind): Promise<void> {
+    filter = `held:${kind}`;
+    devicesOpen = true;
+    page = 1;
+    await tick();
+    devicesSection?.querySelector<HTMLElement>('button.fold')?.focus({ preventScroll: true });
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    devicesSection?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
+  }
 
   function storedShowPrepare(): boolean {
     try {
@@ -342,11 +364,12 @@
   );
 
   /** The stored pace and limits, and when the campaign first ran, as the
-   * header's icons say them; each tip has the whole of it. */
-  let limits = $derived.by((): { icon: NavIconName; text: string; tip: string }[] => {
+   * header's icons say them; each tip has the whole of it. The failure
+   * budget counts the failures, amber near it and red over it. */
+  let limits = $derived.by((): { icon: NavIconName; text: string; tip: string; tone?: 'warning' | 'danger' }[] => {
     if (!campaign || !savedPlanning) return [];
     const p = savedPlanning;
-    const out: { icon: NavIconName; text: string; tip: string }[] = [];
+    const out: { icon: NavIconName; text: string; tip: string; tone?: 'warning' | 'danger' }[] = [];
     const pace =
       p.deadline !== null
         ? `Deadline ${formatClock(p.deadline)}`
@@ -356,13 +379,15 @@
     out.push({ icon: 'pace', text: pace, tip: capitalized(paceText(p)) });
     if (p.failureBudget === null) {
       out.push({ icon: 'shield', text: 'No failure budget', tip: 'Failures do not hold the campaign' });
+    } else if (budget === null) {
+      out.push({ icon: 'shield', text: `Failure budget ${p.failureBudget}%`, tip: `Failure budget ${p.failureBudget}%` });
     } else {
-      const may = budget === null ? '' : `: ${budget.allowed.toLocaleString()} devices may fail`;
-      out.push({ icon: 'shield', text: `Failure budget ${p.failureBudget}%`, tip: `Failure budget ${p.failureBudget}%${may}` });
+      const tone = budget.over ? 'danger' : budget.near ? 'warning' : undefined;
+      out.push({ icon: 'shield', text: budgetText(budget), tip: budgetTip(budget), tone });
     }
     if (campaign.notificationPeriod > 0) {
       const n = campaign.notificationPeriod;
-      out.push({ icon: 'bell', text: `${n.toLocaleString()} day${n === 1 ? '' : 's'} notice`, tip: capitalized(noticeText) });
+      out.push({ icon: 'hourglass', text: `${n.toLocaleString()} day${n === 1 ? '' : 's'} notice`, tip: capitalized(noticeText) });
     }
     if (campaign.runSince !== null) {
       out.push({
@@ -409,12 +434,12 @@
   }
 
   /** The groups card took a member out of a group: the campaign plans again. */
-  function groupsWrote(): void {
-    live.wrote();
-    void live.reload();
-  }
-
-  let failedRows = $derived((campaign?.deviceStatus ?? []).filter((r) => isFailedStatus(r.status)));
+  // A failed rollback first: its device needs an operator.
+  let failedRows = $derived(
+    (campaign?.deviceStatus ?? [])
+      .filter((r) => isFailedStatus(r.status))
+      .sort((a, b) => Number(rollbackFailed(b)) - Number(rollbackFailed(a)))
+  );
   // The failed members that may be tried again, with their attempts. The
   // rows can still list devices that left the campaign.
   let retryable = $derived.by(() => {
@@ -434,6 +459,8 @@
   });
 
   let unplacedSet = $derived(new Set(campaign?.plan?.unplaced ?? []));
+  // Each member's start and finish, for the When column.
+  let times = $derived(planTimes(campaign?.plan ?? null));
   /** When the campaign was complete and freed its members; null while it
    * is not. A new member or a new attempt makes it incomplete again. */
   let completed = $derived(counters?.completed ?? null);
@@ -498,8 +525,8 @@
     disabled: busy
   });
 
-  // The pills by the name say whether it runs, is planned or is paused, and
-  // when it was complete; this line says what goes on.
+  // The pill by the name says whether it runs, is over its failure budget,
+  // is planned, is paused or was complete; this line says what goes on.
   let summary = $derived.by(() => {
     const c = campaign;
     if (!c) return '';
@@ -597,7 +624,7 @@
   let facts = $derived.by((): LiveFacts | null => {
     if (!campaign || counters === null) return null;
     return {
-      mode: modeLabel(campaign.adminState, campaign.runSince),
+      mode: modeLabel(campaign.adminState, campaign.runSince, completed),
       failed: counters.failed,
       overBudget: budget?.over ?? false,
       idle: campaign.adminState === 'run' && counters.total > 0 && counters.inProgress === 0 && counters.remainder === 0,
@@ -714,12 +741,8 @@
     <div>
       <div class="title">
         <h1>{campaign.name}</h1>
-        <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} />
-        {#if completed !== null}
-          <span class="pill success" title="Every device is done, and the campaign has freed them for other campaigns.">
-            complete {formatClock(completed, now)}
-          </span>
-        {/if}
+        <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} {completed} {budget} {now} />
+        <AlarmsPill alarms={planAlarms} {held} onheld={showHeld} />
       </div>
       {#if summary}
         <p class="summary">{summary}</p>
@@ -727,7 +750,7 @@
       {#if limits.length > 0}
         <ul class="limits">
           {#each limits as l (l.icon)}
-            <li title={l.tip}><NavIcon name={l.icon} size={14} />{l.text}</li>
+            <li class={l.tone} title={l.tip}><NavIcon name={l.icon} size={14} />{l.text}</li>
           {/each}
         </ul>
       {/if}
@@ -790,72 +813,25 @@
   {/if}
 
   {#if counters !== null}
-    <section class="card status-card" aria-label="Progress">
-      <CampaignProgress {counters} notAnswered={held.byKind.get('not-answered') ?? 0} />
-      {#if held.byKind.size > 0 || budget !== null}
-        <div class="held-foot">
-          {#if held.byKind.size > 0}
-            <p>
-              <span class="foot-label">Held</span>
-              {#each HELD_KINDS.filter((k) => held.byKind.has(k)) as kind, i (kind)}
-                {#if i > 0}<span class="sep">·</span>{/if}
-                <button
-                  class="link"
-                  type="button"
-                  onclick={() => {
-                    filter = `held:${kind}`;
-                    devicesOpen = true;
-                    page = 1;
-                  }}
-                >
-                  {held.byKind.get(kind)?.toLocaleString()} {HELD_KIND_LABEL[kind]}{kind === 'flotilla-down' &&
-                  held.flotillas.length > 0
-                    ? ` (${held.flotillas.join(', ')})`
-                    : ''}
-                </button>
-              {/each}
-            </p>
-          {/if}
-          {#if budget !== null}
-            <p class:over={budget.over}>
-              <span class="foot-label">Failure budget</span>
-              {#if budget.over}
-                {budget.failed} failed, more than the {budget.allowed} allowed ({budget.percent}%): no more devices
-                start.
-              {:else}
-                {budget.failed} of {budget.allowed} allowed failures ({budget.percent}%).
-              {/if}
-            </p>
-          {/if}
-        </div>
-      {/if}
+    <section class="progress-line" aria-label="Progress">
+      <CampaignProgress {counters} rows={rowCounts} />
     </section>
-  {/if}
-
-  {#if counters === null && campaign.devices.length > 0}
+  {:else if campaign.devices.length > 0}
     <!-- Holds the space until the first state report, so the page does not
          jump when it arrives. -->
-    <section class="card status-card" aria-label="Progress" aria-busy="true">
+    <section class="progress-line" aria-label="Progress" aria-busy="true">
       <div class="placeholder-bar"></div>
       <p class="rate">Waiting for the first status report…</p>
     </section>
   {/if}
 
-  {#if campaign.plan !== null && (campaign.plan.windows.length > 0 || campaign.plan.alarms.length > 0 || campaign.plan.unplaced.length > 0 || campaign.plan.done.length > 0)}
+  {#if campaign.plan !== null && (campaign.plan.windows.length > 0 || campaign.plan.unplaced.length > 0 || campaign.plan.done.length > 0)}
     {@const plan = campaign.plan}
-    {@const alarms = showPrepare ? plan.alarms : plan.alarms.filter((a) => !isPrepareAlarm(a))}
     <section class="card">
       <div class="grids-head">
         <h2 class="panel-title">Plan</h2>
         <span class="hint">Local time</span>
       </div>
-      {#if alarms.length > 0}
-        <ul class="alarms">
-          {#each alarms as alarm, i (i)}
-            <li>{alarm}</li>
-          {/each}
-        </ul>
-      {/if}
       {#if onTarget.length > 0 && onTarget.length !== onTargetDismissed}
         <div class="on-target">
           <div class="on-target-head">
@@ -880,7 +856,9 @@
         </div>
       {/if}
       {#if timelinePlan !== null && timelinePlan.windows.length > 0}
-        <PrepareBar {prepare} {now} shown={showPrepare} onchange={setShowPrepare} />
+        {#if showPrepare}
+          <PrepareBar {prepare} {now} />
+        {/if}
         <PlanTimeline
           plan={timelinePlan}
           rows={rowsByName}
@@ -889,7 +867,21 @@
           fitPlan={campaign.adminState === 'plan'}
           zoomKey={campaign.name}
           ondevice={(name) => goto(campaignDeviceHref(data.name, name))}
-        />
+        >
+          {#snippet controls()}
+            {#if prepare.size > 0}
+              <button
+                class="chip"
+                class:active={showPrepare}
+                type="button"
+                aria-pressed={showPrepare}
+                onclick={() => setShowPrepare(!showPrepare)}
+              >
+                Prepare
+              </button>
+            {/if}
+          {/snippet}
+        </PlanTimeline>
       {/if}
     </section>
   {/if}
@@ -901,6 +893,39 @@
         <span class="hint">Local time</span>
       </div>
       <div class="placeholder-plan">Planning…</div>
+    </section>
+  {/if}
+
+  {#if failedRows.length > 0}
+    <section class="card failed-card">
+      <div class="failed-head">
+        <h2 class="fold-heading">
+          <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
+            Failed or rolled back ({failedRows.length})
+          </button>
+        </h2>
+        {#if retryable.length > 0}
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            disabled={busy}
+            title={retryable.length === 1
+              ? `Try ${retryable[0].name} again`
+              : `Try the ${retryable.length.toLocaleString()} failed devices again`}
+            onclick={() => (confirmAction = 'try')}
+          >
+            Try again
+          </button>
+        {/if}
+      </div>
+      {#if failedOpen}
+        <div class="failed-body">
+          <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} {times} {now} />
+          {#if failedRows.length > FAILED_LIMIT}
+            <p class="rate">showing {FAILED_LIMIT} of {failedRows.length}</p>
+          {/if}
+        </div>
+      {/if}
     </section>
   {/if}
 
@@ -974,39 +999,6 @@
     </section>
   {/if}
 
-  {#if failedRows.length > 0}
-    <section class="card failed-card">
-      <div class="failed-head">
-        <h2 class="fold-heading">
-          <button class="fold" type="button" aria-expanded={failedOpen} onclick={() => (failedOpen = !failedOpen)}>
-            Failed or rolled back ({failedRows.length})
-          </button>
-        </h2>
-        {#if retryable.length > 0}
-          <button
-            class="btn btn-secondary btn-sm"
-            type="button"
-            disabled={busy}
-            title={retryable.length === 1
-              ? `Try ${retryable[0].name} again`
-              : `Try the ${retryable.length.toLocaleString()} failed devices again`}
-            onclick={() => (confirmAction = 'try')}
-          >
-            Try again
-          </button>
-        {/if}
-      </div>
-      {#if failedOpen}
-        <div class="failed-body">
-          <DeviceStatusTable campaign={data.name} rows={failedRows.slice(0, FAILED_LIMIT)} />
-          {#if failedRows.length > FAILED_LIMIT}
-            <p class="rate">showing {FAILED_LIMIT} of {failedRows.length}</p>
-          {/if}
-        </div>
-      {/if}
-    </section>
-  {/if}
-
   {#key data.name}
     <CampaignGroups
       campaign={data.name}
@@ -1014,11 +1006,10 @@
       rows={campaign.deviceStatus}
       plan={campaign.plan}
       version={data.seq}
-      onwrote={groupsWrote}
     />
   {/key}
 
-  <section class="card">
+  <section class="card" bind:this={devicesSection}>
     <h2 class="fold-heading">
       <button class="fold" type="button" aria-expanded={devicesOpen} onclick={() => (devicesOpen = !devicesOpen)}>
         Devices ({campaign.deviceStatus.length.toLocaleString()})
@@ -1120,6 +1111,7 @@
           select={rowSelection}
           prepare={prepare.size > 0 ? prepare : null}
           {now}
+          {times}
         />
         <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (page = p)} />
         {#if chosen.length > 0}
@@ -1201,6 +1193,16 @@
     color: var(--sw-text-muted);
   }
 
+  .limits .warning,
+  .limits .warning :global(svg) {
+    color: var(--sw-warning);
+  }
+
+  .limits .danger,
+  .limits .danger :global(svg) {
+    color: var(--sw-danger-text);
+  }
+
   /* One line; more images than fit scroll sideways, and fade out at the
      edge while more lie past it. */
   .image-pills {
@@ -1240,51 +1242,12 @@
     font-weight: 600;
   }
 
-  .status-card {
-    padding-bottom: 16px;
+  /* One bar and one line of counts between the header and the plan. */
+  .progress-line {
+    margin: 0 0 16px;
   }
 
-  .held-foot {
-    display: grid;
-    gap: 4px;
-    margin-top: 12px;
-    font-size: var(--sw-text-xs);
-    color: var(--sw-text-secondary);
-  }
-
-  .held-foot p {
-    margin: 0;
-  }
-
-  .held-foot .over {
-    color: var(--sw-danger-text);
-  }
-
-  .foot-label {
-    margin-right: 8px;
-    font-weight: 600;
-    color: var(--sw-text-muted);
-  }
-
-  .sep {
-    margin: 0 6px;
-    color: var(--sw-text-muted);
-  }
-
-  .link {
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-    color: var(--sw-warning);
-    cursor: pointer;
-  }
-
-  .link:hover {
-    text-decoration: underline;
-  }
-
-  /* Like the alarms, but nothing is wrong. */
+  /* Members that need no upgrade: nothing is wrong. */
   .on-target {
     margin: 0 0 12px;
     padding: 8px 14px;
@@ -1303,8 +1266,8 @@
 
   /* Same height as CampaignProgress's bar. */
   .placeholder-bar {
-    height: 30px;
-    border-radius: var(--sw-radius-sm);
+    height: 7px;
+    border-radius: var(--sw-radius-xs);
     background: var(--sw-bg-deep);
   }
 
@@ -1398,16 +1361,6 @@
     font-size: var(--sw-text-xs);
     font-weight: 400;
     color: var(--sw-text-muted);
-  }
-
-  .alarms {
-    margin: 0 0 12px;
-    padding: 10px 14px 10px 30px;
-    border-radius: var(--sw-radius-md);
-    border: 1px solid rgb(var(--sw-warning-rgb) / 0.3);
-    background: var(--sw-warning-dim);
-    color: var(--sw-warning);
-    font-size: var(--sw-text-sm);
   }
 
   .on-target-head {

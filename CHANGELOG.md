@@ -324,6 +324,37 @@
   done at the end of its upgrade, also when its device booted later. The
   campaign forgot a boot when the device's state went or it told none, and
   ignored the boot of a freed member.
+- The web UI's campaign page counts the failures against the failure
+  budget in its header ("5 of 11 allowed failures"), amber near the
+  limit and red over it.
+- The web UI's campaign page shows its progress as one bar and one line
+  of counts under its header, in place of the progress card.
+- The web UI's campaign page shows the plan's alarms as a pill next to
+  the campaign's state, with a bell and their count. It opens to the
+  alarms and the held devices by why they are held, and each reason
+  lists its devices in the device table.
+- The web UI's campaign page lists the failed devices right under the
+  plan. A device whose rollback failed too comes first, as rollback
+  failed.
+- The web UI's campaign page has a When column in its device tables: each
+  device's start and finish from the plan, ~ marking an estimate.
+- The web UI's plan timeline answers the keyboard: the arrow keys move
+  between the devices and show each one under the chart, and Enter opens
+  it.
+- The web UI's campaign page has one legend for its progress bar and its
+  plan timeline. The bar takes the timeline's colours, and shows rolled
+  back apart from failed, and down apart from held.
+- The web UI's plan timeline zooms with two buttons, in and out, in place
+  of a button per zoom, and has the Prepare chip after them. It no longer
+  names the nearest window past each edge of the view.
+- The web UI's campaign page no longer takes a failed member out of its
+  redundancy group. The group's page still removes members.
+- The web UI shows a complete campaign as complete, and no longer also as
+  running, on the campaign page and the campaigns list, and no longer
+  counts it among the running campaigns.
+- The web UI shows a running campaign that is over its failure budget as
+  over budget, in red, on the campaign page and the campaigns list, and
+  no longer counts it among the running campaigns.
 
 ### Dependencies
 

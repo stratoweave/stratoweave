@@ -7,9 +7,9 @@
   import CampaignProgress from '#lib/software/CampaignProgress.svelte';
   import { createPoller, nextSeq } from '#lib/core/polling/poller.ts';
   import { withSignal } from '#lib/core/restconf/client.ts';
-  import { formatClock } from '#lib/core/time.ts';
+  import { failureBudget, type FailureBudget } from '#lib/software/budget.ts';
   import { fetchCounters } from '#lib/software/counters.ts';
-  import type { Campaign, CampaignCounters } from '#lib/software/model.ts';
+  import { modeLabel, type Campaign, type CampaignCounters } from '#lib/software/model.ts';
   import { progressOf } from '#lib/software/progress.ts';
   import type { PageProps } from './$types';
 
@@ -27,6 +27,10 @@
     })
   );
 
+  function budgetOf(c: Campaign): FailureBudget | null {
+    return c.counters === null ? null : failureBudget(c.failureBudget, c.counters.total, c.counters.failed);
+  }
+
   /** Devices in flight or still to go. */
   function busy(c: Campaign): boolean {
     return c.counters !== null && (c.counters.inProgress > 0 || c.counters.remainder > 0);
@@ -38,7 +42,10 @@
     let failed = 0;
     let total = 0;
     for (const c of campaigns) {
-      if (c.adminState === 'run') running += 1;
+      // As its pill says: a complete campaign, or one over its failure
+      // budget, stays in run.
+      const completed = c.counters?.completed ?? null;
+      if (modeLabel(c.adminState, c.runSince, completed, budgetOf(c)?.over) === 'running') running += 1;
       if (c.counters) {
         inFlight += c.counters.inProgress;
         failed += c.counters.failed;
@@ -127,21 +134,17 @@
                   </a>
                 </td>
                 <td data-label="Mode">
-                  <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} />
+                  <AdminStatePill
+                    state={campaign.adminState}
+                    runSince={campaign.runSince}
+                    completed={campaign.counters?.completed ?? null}
+                    budget={budgetOf(campaign)}
+                  />
                 </td>
                 <td class="tn" data-label="Devices">{campaign.devices.length.toLocaleString()}</td>
                 <td class="plan-cell" data-label="Plan">
                   {#if campaign.counters !== null}
                     {@const alarms = data.alarms[campaign.name] ?? []}
-                    {@const completed = campaign.counters.completed}
-                    {#if completed !== null}
-                      <span
-                        class="pill success"
-                        title="Every device is done, and the campaign has freed them for other campaigns."
-                      >
-                        complete {formatClock(completed)}
-                      </span>
-                    {/if}
                     {#if alarms.length > 0}
                       {@const text = `${alarms.length} alarm${alarms.length === 1 ? '' : 's'}`}
                       <!-- The campaign's page lists the alarms. -->
@@ -154,7 +157,7 @@
                         <span class="dot"></span>
                         {text}
                       </a>
-                    {:else if completed === null}
+                    {:else}
                       <span class="dim">no alarms</span>
                     {/if}
                   {:else}
@@ -171,7 +174,7 @@
                 <!-- Not the members up to date before the campaign: they count
                      as succeeded, but were never upgraded. -->
                 <td class="tn" data-label="Upgraded">
-                  {campaign.counters ? progressOf(campaign.counters, 0).upgraded.toLocaleString() : '—'}
+                  {campaign.counters ? progressOf(campaign.counters).upgraded.toLocaleString() : '—'}
                 </td>
                 <td class="tn" class:failed-cell={(campaign.counters?.failed ?? 0) > 0} data-label="Failed">
                   {campaign.counters?.failed.toLocaleString() ?? '—'}

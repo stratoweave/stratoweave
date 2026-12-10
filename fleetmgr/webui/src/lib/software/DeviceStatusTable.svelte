@@ -21,8 +21,9 @@
   import { PREPARE_COLOR } from '#lib/software/cells.ts';
   import { campaignDeviceHref } from '#lib/software/links.ts';
   import type { DeviceStatusRow } from '#lib/software/model.ts';
+  import { whenText, type DeviceTimes } from '#lib/software/plan-times.ts';
   import type { PrepareView } from '#lib/software/prepare.ts';
-  import { jobDetail, jobProgress, stageDetail } from '#lib/software/stages.ts';
+  import { jobDetail, jobProgress, rollbackFailed, stageDetail } from '#lib/software/stages.ts';
   import { formatDayClock } from '#lib/core/time.ts';
 
   interface Props {
@@ -36,11 +37,14 @@
      * prepares ahead, how far it is, or how it went. It then carries the
      * image copy that Detail shows otherwise. */
     prepare?: Map<string, PrepareView> | null;
-    /** Unix seconds, for the day of a prepare time. */
+    /** Unix seconds, for the day of a prepare time or a plan time. */
     now?: number;
+    /** With it, a When column after the status: when each device starts
+     * and is done, from the plan. */
+    times?: Map<string, DeviceTimes> | null;
   }
 
-  let { campaign, rows, select = null, prepare = null, now = Date.now() / 1000 }: Props = $props();
+  let { campaign, rows, select = null, prepare = null, now = Date.now() / 1000, times = null }: Props = $props();
 
   let selectable = $derived(select === null ? [] : rows.filter((r) => select.can(r.device)));
   let pageChosen = $derived(selectable.filter((r) => select?.selected.has(r.device)).length);
@@ -84,6 +88,9 @@
         {/if}
         <th class="device">Device</th>
         <th class="status">Status</th>
+        {#if times}
+          <th title="When the device starts and is done, from the plan: ~ marks an estimate">When</th>
+        {/if}
         {#if prepare}
           <th class="prep">Prepare</th>
         {/if}
@@ -114,7 +121,17 @@
             </td>
           {/if}
           <td><a class="device-name" href={campaignDeviceHref(campaign, row.device)}>{row.device}</a></td>
-          <td><StatusPill status={row.status} raw={row.raw} /></td>
+          <td><StatusPill status={row.status} raw={row.raw} rollbackFailed={rollbackFailed(row)} /></td>
+          {#if times}
+            {@const t = times.get(row.device)}
+            <td class="when tn">
+              {#if t === undefined}
+                <span class="muted">—</span>
+              {:else}
+                {whenText(t, now)}
+              {/if}
+            </td>
+          {/if}
           {#if prepare}
             <td class="prep">
               {#if ahead === null || ahead.state === 'released'}
@@ -165,6 +182,11 @@
 </div>
 
 <style>
+  .when {
+    white-space: nowrap;
+    color: var(--sw-text-secondary);
+  }
+
   td {
     white-space: nowrap;
   }
@@ -239,15 +261,23 @@
   }
 
   /* Takes the spare width, but never so little that a long check result
-     turns into a column of single words when the table scrolls. At 10.5rem
-     the table fits a 1280 px screen without scrolling, check boxes too; a
-     long file name breaks rather than widen the column. */
+     turns into a column of single words when the table scrolls; a long
+     file name breaks rather than widen the column. From 1440 px the table
+     fits without scrolling, check boxes and the When column too, with
+     6.5rem left for the detail; narrower, it scrolls anyway, and the detail
+     keeps 10.5rem. */
   .detail {
     width: 100%;
     min-width: 10.5rem;
     overflow-wrap: anywhere;
     color: var(--sw-text-secondary);
     white-space: normal;
+  }
+
+  @media (min-width: 1440px) {
+    .detail {
+      min-width: 6.5rem;
+    }
   }
 
   /* The bar above the line that says what the device does. */

@@ -520,6 +520,75 @@ export function cellAt(layout: WindowCells, col: number, row: number): PlanDevic
   return c !== undefined && row >= 0 && row < c.count ? layout.devices[c.first + row] : null;
 }
 
+/** A cell: the window as laid out, its column and its row. */
+export interface CellPos {
+  win: number;
+  col: number;
+  row: number;
+}
+
+/** Every column of cells, left to right; columns at the same x keep the
+ * order of their windows. */
+function columnOrder(layouts: WindowCells[]): { win: number; col: number }[] {
+  return layouts
+    .flatMap((l, win) => l.cols.flatMap((c, col) => (c.count > 0 ? [{ win, col, x: c.x }] : [])))
+    .sort((a, b) => a.x - b.x || a.win - b.win)
+    .map(({ win, col }) => ({ win, col }));
+}
+
+/** Where a device's cell is. */
+export function cellOf(layouts: WindowCells[], name: string): CellPos | null {
+  for (let win = 0; win < layouts.length; win++) {
+    const l = layouts[win];
+    for (let col = 0; col < l.cols.length; col++) {
+      const c = l.cols[col];
+      for (let row = 0; row < c.count; row++) {
+        if (l.devices[c.first + row].name === name) return { win, col, row };
+      }
+    }
+  }
+  return null;
+}
+
+/** The first cell at or right of x, else the first cell: where the keys
+ * start when no device is picked. */
+export function firstCellFrom(layouts: WindowCells[], x: number): CellPos | null {
+  const order = columnOrder(layouts);
+  const at = order.find((o) => layouts[o.win].cols[o.col].x >= x) ?? order[0];
+  return at === undefined ? null : { ...at, row: 0 };
+}
+
+/** The cell a key moves to: up and down within the column, left and right
+ * to the column before or after, across windows, keeping the row as far as
+ * that column reaches; Home and End to the first and the last cell. null
+ * when there is none that way, or for another key. */
+export function cellStep(layouts: WindowCells[], at: CellPos, key: string): CellPos | null {
+  const column = layouts[at.win]?.cols[at.col];
+  if (column === undefined) return null;
+  const order = columnOrder(layouts);
+  switch (key) {
+    case 'ArrowUp':
+      return at.row > 0 ? { ...at, row: at.row - 1 } : null;
+    case 'ArrowDown':
+      return at.row + 1 < column.count ? { ...at, row: at.row + 1 } : null;
+    case 'ArrowLeft':
+    case 'ArrowRight': {
+      const i = order.findIndex((o) => o.win === at.win && o.col === at.col);
+      const next = order[i + (key === 'ArrowRight' ? 1 : -1)];
+      if (i < 0 || next === undefined) return null;
+      return { ...next, row: Math.min(at.row, layouts[next.win].cols[next.col].count - 1) };
+    }
+    case 'Home':
+      return order.length > 0 ? { ...order[0], row: 0 } : null;
+    case 'End': {
+      const last = order[order.length - 1];
+      return last === undefined ? null : { ...last, row: layouts[last.win].cols[last.col].count - 1 };
+    }
+    default:
+      return null;
+  }
+}
+
 const TICK_STEPS = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
 
 /** The smallest tick step that keeps ticks at least minPx apart. */

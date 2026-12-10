@@ -14,7 +14,10 @@
     | 'pace'
     | 'shield'
     | 'bell'
+    | 'hourglass'
     | 'play'
+    | 'zoom-in'
+    | 'zoom-out'
     | 'logout';
 </script>
 
@@ -76,7 +79,16 @@
   {:else if name === 'bell'}
     <path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z" />
     <path d="M10 20.5a2 2 0 0 0 4 0" />
+  {:else if name === 'hourglass'}
+    <path d="M6 3h12M6 21h12" />
+    <path d="M8 3c0 4.5 4 5.5 4 9s-4 4.5-4 9M16 3c0 4.5-4 5.5-4 9s4 4.5 4 9" />
   {:else if name === 'play'}
     <path d="M8 5v14l11-7z" />
+  {:else if name === 'zoom-in'}
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m16 16 4.5 4.5M8.5 11h5M11 8.5v5" />
+  {:else if name === 'zoom-out'}
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m16 16 4.5 4.5M8.5 11h5" />
   {/if}
 </svg>
