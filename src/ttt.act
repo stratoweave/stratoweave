@@ -1054,8 +1054,71 @@ actor Node:
     restore_from_db : action(reader: swdb.Reader, codec: swdb.KeyCodec, window: RestoreWindow, done: action(?Exception) -> None) -> None
     is_empty : action() -> bool
 
+actor Transaction:
+    path: Path
+    configure: action(tid: str, cfg_by_src: dict[str, yang.gdata.Node], out: ?Session, dbuf: ?swdb.Buffer = None, differential: ?bool = False) -> CfgResult
+    configure_output : action(tid: str, conf: yang.gdata.Node, out: ?Session, dbuf: ?swdb.Buffer = None) -> CfgResult
+    linkage : action(tid: str, requests: list[LinkRequest], updates: list[LinkUpdate], out: ?Session, dbuf: ?swdb.Buffer = None) -> CfgResult
+    lock : action(tid: str, out: ?Session, done: action(CfgResult) -> None, dbuf: ?swdb.Buffer = None) -> None
+    lock_cont1 : action(keys_by_src: dict[str, set[str]], nodes: dict[str, Node]) -> None
+    lock_cont2 : action(res: CfgResult) -> None
+    commit : action(tid: str, ok: bool) -> None
+    wait_complete : action(tid: str, done: action(value) -> None) -> None
+    wait_complete_cont : action(res: value) -> None
+    get : action() -> yang.gdata.Node
+    get_data : action(filt: ?yang.gdata.FNode, content: Content) -> ?yang.gdata.Node
+    subscribe_oper : action(sub_id: str, sub: Subscription, filts: list[yang.gdata.FNode]) -> (Path, ?yang.gdata.Node, list[(Node, list[yang.gdata.FNode])])
+    unsubscribe_oper : action(sub_id: str) -> None
+    bind_db : action(db: ?swdb.Store) -> None
+    restore : action(attr: str, qualifier: ?str, raw: bytes) -> None
+    restored : action() -> None
+    is_empty : action() -> bool
+    init_actor : action(node: Node, act: com(TransformActorParams) -> TransformActor) -> None
+    write_output : action(conf: yang.gdata.Node) -> None
+    update_dynstate : action(dynstate: ?yang.gdata.Node) -> None
+    update_oper : action(oper: ?yang.gdata.Node) -> None
 
-actor Transaction(impl: _Transaction):
+    def configure_output(tid: str, conf: gdata.Node, out: ?Session, dbuf: ?swdb.Buffer) -> CfgResult:
+        raise NotImplementedError("Output transactions require a transform root")
+
+    def get_data(filt: ?gdata.FNode, content: Content) -> ?gdata.Node:
+        if isinstance(content, ContentOper):
+            return None
+        return gdata.filter(self.get(), filt)
+
+    def subscribe_oper(sub_id: str, sub: Subscription, filts: list[gdata.FNode]) -> (Path, ?gdata.Node, list[(Node, list[gdata.FNode])]):
+        return (path, None, [])
+
+    def unsubscribe_oper(sub_id: str) -> None:
+        pass
+
+    def bind_db(db: ?swdb.Store) -> None:
+        pass
+
+    def restore(attr: str, qualifier: ?str, raw: bytes) -> None:
+        pass
+
+    def restored() -> None:
+        pass
+
+    def is_empty() -> bool:
+        return True
+
+    def init_actor(node: Node, act: com(TransformActorParams) -> TransformActor):
+        pass
+
+    def write_output(conf: gdata.Node):
+        pass
+
+    def update_dynstate(dynstate: ?gdata.Node) -> None:
+        pass
+
+    def update_oper(oper: ?gdata.Node) -> None:
+        pass
+
+
+actor TransactionWrapper(path: Path, impl: _Transaction) < Transaction:
+    path = path
     def __startup__():
         impl.initialize(self)
 
@@ -1848,39 +1911,21 @@ actor ContainerState(path, children: set[gdata.Id]):
                 acquire_deletes(tid1, reply)
 
 
-def ContainerTransaction(path, contents, containerstate: ContainerState, ns: ?str=None, module: ?str=None):
-    return Transaction(_ContainerTransaction(path, contents, containerstate, ns, module))
-
-class _ContainerTransaction(_Transaction):
-    containerstate: ContainerState
+actor ContainerTransaction(path, contents, containerstate, ns, module) < Transaction:
+    path = path
     # Fixed nodes for reads and lazy acquisition; elems holds participants only.
-    contents: dict[gdata.Id, Node]
-    elems: dict[gdata.Id, Transaction]
-    results: dict[gdata.Id, CfgResult]
-    state1: ?YieldState1
-    state2: ?YieldState2[gdata.Id]
-    reset: bool
-    ns: ?str
-    module: ?str
+    var elems: dict[gdata.Id, Transaction] = {}
+    var results: dict[gdata.Id, CfgResult] = {}
+    var state1: ?YieldState1 = None
+    var state2: ?YieldState2[gdata.Id] = None
+    var reset: bool = False
 
-    def __init__(self, path, contents, containerstate, ns, module):
-        self.path = path
-        self.containerstate = containerstate
-        self.results = {}
-        self.state1 = None
-        self.state2 = None
-        self.reset = False
-        self.ns = ns
-        self.contents = contents
-        self.elems = {}
-        self.module = module
-
-    def configure(self, tid, cfg_by_src, out, dbuf: ?swdb.Buffer=None, differential=False):
-        #print('####', tid, '(Container)', _format_path(self.path), 'configure\n', per_src(cfg_by_src), 'differential:', differential, err=True)
-        if self.reset:
-            self.elems = {}
-            self.results = {}
-            self.reset = False
+    def configure(tid, cfg_by_src, out, dbuf: ?swdb.Buffer=None, differential=False):
+        #print('####', tid, '(Container)', _format_path(path), 'configure\n', per_src(cfg_by_src), 'differential:', differential, err=True)
+        if reset:
+            elems = {}
+            results = {}
+            reset = False
 
         children_by_src = {}
         erasure = set()
@@ -1893,7 +1938,7 @@ class _ContainerTransaction(_Transaction):
                 for child, subcfg in cfg.children.items():
                     # Key leaves and other nodes outside our fixed children
                     # belong to the enclosing configuration, not this container.
-                    if child in self.contents:
+                    if child in contents:
                         children.add(child)
                         if child in cfg_by_child:
                             cfg_by_child[child][src] = subcfg
@@ -1906,33 +1951,33 @@ class _ContainerTransaction(_Transaction):
             if children or not differential or isinstance(cfg, gdata.Absent):
                 children_by_src[src] = children
 
-        selected, retained = self.containerstate.acquire(tid, children_by_src, erasure, cfg_by_src, differential)
+        selected, retained = containerstate.acquire(tid, children_by_src, erasure, cfg_by_src, differential)
         if differential and not cfg_by_child and all([isinstance(cfg, gdata.Container) for cfg in cfg_by_src.values()]):
-            selected = set(self.contents.keys())
-            cfg_by_child = {child: {} for child in self.contents}
+            selected = set(contents.keys())
+            cfg_by_child = {child: {} for child in contents}
         for child in selected:
-            if child not in self.elems:
-                self.elems[child] = self.contents[child].newtrans()
+            if child not in elems:
+                elems[child] = contents[child].newtrans()
         msgs = {}
-        results = {}
+        current_results = {}
         for child, subcfg in cfg_by_child.items():
-            #print('   #', tid, '(Container)', _format_path(self.path), 'CONFIGURE CHILD', child, '\n' + per_src(subcfg), err=True)
-            if child in self.elems:
-                msgs[child] = async self.elems[child].configure(tid, subcfg, out, dbuf, differential)
+            #print('   #', tid, '(Container)', _format_path(path), 'CONFIGURE CHILD', child, '\n' + per_src(subcfg), err=True)
+            if child in elems:
+                msgs[child] = async elems[child].configure(tid, subcfg, out, dbuf, differential)
             else:
                 # Only proven nonempty contributions can be filtered out.
-                results[child] = CfgOk(nonempty_sources=retained[child])
+                current_results[child] = CfgOk(nonempty_sources=retained[child])
         for child, msg in msgs.items():
-            results[child] = await msg
-            #print('   #', tid, '(Container)', _format_path(self.path), 'RESULT CONFIGURE CHILD', child, ':', results[child], err=True)
-        return self._analyze(results)
+            current_results[child] = await msg
+            #print('   #', tid, '(Container)', _format_path(path), 'RESULT CONFIGURE CHILD', child, ':', current_results[child], err=True)
+        return _analyze(current_results)
 
-    def _analyze(self, results, accumulated=False):
-        self.results.update(results.items())
+    def _analyze(current_results, accumulated=False):
+        results.update(current_results.items())
         # Preserve configure's operation-level result, including an explicit
         # clear before deferred deletion. Final locking must also account for
         # skipped children and results retained from earlier configure calls.
-        values = self.results.values() if accumulated else results.values()
+        values = results.values() if accumulated else current_results.values()
         empty = True
         nonempty_sources = set()
         for r in values:
@@ -1941,21 +1986,21 @@ class _ContainerTransaction(_Transaction):
         requests = []
         updates = []
         errors = []
-        for r in results.values():
+        for r in current_results.values():
             requests += r.requests
             updates += r.updates
             errors += r.errors
         r = CfgResult(empty, requests, updates, errors, nonempty_sources)
-        #print('   # ...... (Container)', _format_path(self.path), 'ANALYZE RESULT:', r, len(requests), len(updates), len(errors), err=True)
+        #print('   # ...... (Container)', _format_path(path), 'ANALYZE RESULT:', r, len(requests), len(updates), len(errors), err=True)
         return r
 
-    def linkage(self, tid, requests, updates, out, dbuf):
-        #print('####', tid, '(Container)', _format_path(self.path), 'linkage', len(requests), len(updates), err=True)
-        if self.reset:
-            self.elems = {}
-            self.results = {}
-            self.reset = False
-        self.containerstate.acquire(tid, {}, set(), {})
+    def linkage(tid, requests, updates, out, dbuf):
+        #print('####', tid, '(Container)', _format_path(path), 'linkage', len(requests), len(updates), err=True)
+        if reset:
+            elems = {}
+            results = {}
+            reset = False
+        containerstate.acquire(tid, {}, set(), {})
         # Group the messages by the child they name, so that each message
         # is looked at once rather than once per child
         reqs_by_child: dict[gdata.Id, list[LinkRequest]] = {}
@@ -1974,24 +2019,24 @@ class _ContainerTransaction(_Transaction):
                     upds_by_child[uname].append(u.tail())
                 else:
                     upds_by_child[uname] = [u.tail()]
-        results = {}
-        for child in self.contents:
+        current_results = {}
+        for child in contents:
             reqs = reqs_by_child.get_def(child, [])
             upds = upds_by_child.get_def(child, [])
-            #print('   #', tid, '(Container)', _format_path(self.path), 'LINKAGE CHILD', child, len(reqs), len(upds), err=True)
+            #print('   #', tid, '(Container)', _format_path(path), 'LINKAGE CHILD', child, len(reqs), len(upds), err=True)
             if reqs or upds:
-                if child not in self.elems:
-                    self.elems[child] = self.contents[child].newtrans()
-                results[child] = self.elems[child].linkage(tid, reqs, upds, out, dbuf)
-        return self._analyze(results)
+                if child not in elems:
+                    elems[child] = contents[child].newtrans()
+                current_results[child] = elems[child].linkage(tid, reqs, upds, out, dbuf)
+        return _analyze(current_results)
 
     # yield action
-    def lock(self, actself, tid, out: ?Session, done, dbuf: ?swdb.Buffer=None):
-        self.state1 = YieldState1(tid, out, dbuf, done)
-        self.containerstate.acquire_deletes(tid, actself.lock_container_cont1)
+    def lock(tid, out: ?Session, done, dbuf: ?swdb.Buffer=None):
+        state1 = YieldState1(tid, out, dbuf, done)
+        containerstate.acquire_deletes(tid, lock_container_cont1)
 
-    def lock_container_cont1(self, actself, children_by_src):
-        state = self.state1
+    def lock_container_cont1(children_by_src):
+        state = state1
         if state is not None:
             del_by_child = {}
             for src, children in children_by_src.items():
@@ -2002,139 +2047,137 @@ class _ContainerTransaction(_Transaction):
                         del_by_child[child] = {src: gdata.Container()}
             msgs = {}
             for child, empty in del_by_child.items():
-                if child not in self.elems:
-                    self.elems[child] = self.contents[child].newtrans()
-                msgs[child] = async self.elems[child].configure(state.tid, empty, state.out, state.dbuf, differential=False)
-            results = {}
+                if child not in elems:
+                    elems[child] = contents[child].newtrans()
+                msgs[child] = async elems[child].configure(state.tid, empty, state.out, state.dbuf, differential=False)
+            current_results = {}
             for child, msg in msgs.items():
-                results[child] = await msg
-            self._analyze(results)
-            self.state1 = None
-            self.lock_elems(actself, state.tid, state.out, state.done, state.dbuf)
+                current_results[child] = await msg
+            _analyze(current_results)
+            state1 = None
+            lock_elems(state.tid, state.out, state.done, state.dbuf)
 
-    def lock_elems(self, actself, tid, out: ?Session, done, dbuf: ?swdb.Buffer=None):
-        #print('####', tid, '(Container)', _format_path(self.path), 'lock', sorted(self.results.keys()), err=True)
-        it = iter(sorted(self.elems.keys()))
+    def lock_elems(tid, out: ?Session, done, dbuf: ?swdb.Buffer=None):
+        #print('####', tid, '(Container)', _format_path(path), 'lock', sorted(results.keys()), err=True)
+        it = iter(sorted(elems.keys()))
         nxt = next(it)
         if isinstance(nxt, just):
             child = nxt.val
-            self.state2 = YieldState2(it, child, tid, out, done, dbuf)
-            tr = self.elems[child]
-            #print('   #', tid, '(Container)', _format_path(self.path), 'LOCK CHILD', child, err=True)
-            tr.lock(tid, out, actself.lock_cont2, dbuf)              # yield await
+            state2 = YieldState2(it, child, tid, out, done, dbuf)
+            tr = elems[child]
+            #print('   #', tid, '(Container)', _format_path(path), 'LOCK CHILD', child, err=True)
+            tr.lock(tid, out, lock_cont2, dbuf)              # yield await
         else:
-            #print('   #', tid, '(Container)', _format_path(self.path), 'LOCK IMMEDIATELY DONE', err=True)
+            #print('   #', tid, '(Container)', _format_path(path), 'LOCK IMMEDIATELY DONE', err=True)
             # With no configured children, preserve the existing conservative
             # result: other sources may still keep the container nonempty.
-            done(self._analyze({}, accumulated=True) if self.results else CfgOk())
+            done(_analyze({}, accumulated=True) if results else CfgOk())
 
-    def lock_cont1(self, actself, keys_by_src, nodes):
+    def lock_cont1(keys_by_src, nodes):
         pass
 
-    def lock_cont2(self, actself, res):
-        state = self.state2
+    def lock_cont2(res):
+        state = state2
         if state is not None:
             child = state.key
-            #print('   #', state.tid, '(Container)', _format_path(self.path), 'LOCK CHILD', child, 'RESULT:', res, err=True)
+            #print('   #', state.tid, '(Container)', _format_path(path), 'LOCK CHILD', child, 'RESULT:', res, err=True)
             state.results[child] = res
             nxt = next(state.it)
             if isinstance(nxt, just):
                 child = nxt.val
                 state.key = child
-                tr = self.elems[child]
-                #print('   #', state.tid, '(Container)', _format_path(self.path), 'LOCK CHILD', child, err=True)
-                tr.lock(state.tid, state.out, actself.lock_cont2, state.dbuf)
+                tr = elems[child]
+                #print('   #', state.tid, '(Container)', _format_path(path), 'LOCK CHILD', child, err=True)
+                tr.lock(state.tid, state.out, lock_cont2, state.dbuf)
             else:
-                self.state2 = None
-                #print('   #', state.tid, '(Container)', _format_path(self.path), 'LOCK DONE', err=True)
-                state.done(self._analyze(state.results, accumulated=True))
+                state2 = None
+                #print('   #', state.tid, '(Container)', _format_path(path), 'LOCK DONE', err=True)
+                state.done(_analyze(state.results, accumulated=True))
         else:
-            #print('#### ...... (Container)', _format_path(self.path), 'lock_cont2 empty state!!!', err=True)
+            #print('#### ...... (Container)', _format_path(path), 'lock_cont2 empty state!!!', err=True)
             pass
 
-    proc def commit(self, tid, ok):
-        #print('####', tid, '(Container)', _format_path(self.path), 'commit', ok, err=True)
+    proc def commit(tid, ok):
+        #print('####', tid, '(Container)', _format_path(path), 'commit', ok, err=True)
         # The children commit concurrently. Return when all of them, and
         # the release of the container state, are done (see Session.commit).
         msgs = []
-        for child in self.elems:
-            #print('   #', tid, '(Container)', _format_path(self.path), 'COMMIT CHILD', child, err=True)
-            msgs.append(async self.elems[child].commit(tid, ok))
+        for child in elems:
+            #print('   #', tid, '(Container)', _format_path(path), 'COMMIT CHILD', child, err=True)
+            msgs.append(async elems[child].commit(tid, ok))
         for msg in msgs:
             await msg
-        #print('   #', tid, '(Container)', _format_path(self.path), 'COMMIT DONE', err=True)
-        await async self.containerstate.release(tid, ok, self.results)
-        self.reset = True       # Retain results for wait_complete.
+        #print('   #', tid, '(Container)', _format_path(path), 'COMMIT DONE', err=True)
+        await async containerstate.release(tid, ok, results)
+        reset = True       # Retain results for wait_complete.
 
     # yield action
-    def wait_complete(self, actself, tid, done):
-        #print('####', tid, '(Container)', _format_path(self.path), 'wait_complete', list(self.results.keys()), err=True)
-        it = iter(sorted(self.elems.keys()))
+    def wait_complete(tid, done):
+        #print('####', tid, '(Container)', _format_path(path), 'wait_complete', list(results.keys()), err=True)
+        it = iter(sorted(elems.keys()))
         nxt = next(it)
         if isinstance(nxt, just):
             child = nxt.val
-            self.state2 = YieldState2(it, child, tid, None, done)
-            tr = self.elems[child]
-            #print('   #', tid, '(Container)', _format_path(self.path), 'COMPLETE CHILD', child, err=True)
-            tr.wait_complete(tid, actself.wait_complete_cont)               # yield await
+            state2 = YieldState2(it, child, tid, None, done)
+            tr = elems[child]
+            #print('   #', tid, '(Container)', _format_path(path), 'COMPLETE CHILD', child, err=True)
+            tr.wait_complete(tid, wait_complete_cont)               # yield await
         else:
-            #print('   #', tid, '(Container)', _format_path(self.path), 'COMPLETION IMMEDIATELY DONE', err=True)
+            #print('   #', tid, '(Container)', _format_path(path), 'COMPLETION IMMEDIATELY DONE', err=True)
             done(CfgOk())
 
-    proc def wait_complete_cont(self, actself, res):
-        state = self.state2
+    proc def wait_complete_cont(res):
+        state = state2
         if state is not None:
             child = state.key
-            #print('   #', state.tid, '(Container)', _format_path(self.path), 'COMPLETE CHILD', child, 'RESULT:', res, err=True)
+            #print('   #', state.tid, '(Container)', _format_path(path), 'COMPLETE CHILD', child, 'RESULT:', res, err=True)
             state.results[child] = CfgError(res) if isinstance(res, Exception) else CfgOk()
             nxt = next(state.it)
             if isinstance(nxt, just):
                 child = nxt.val
                 state.key = child
-                tr = self.elems[child]
-                #print('   #', state.tid, '(Container)', _format_path(self.path), 'COMPLETE CHILD', child, err=True)
-                tr.wait_complete(state.tid, actself.wait_complete_cont)
+                tr = elems[child]
+                #print('   #', state.tid, '(Container)', _format_path(path), 'COMPLETE CHILD', child, err=True)
+                tr.wait_complete(state.tid, wait_complete_cont)
             else:
-                self.state2 = None
-                #print('   #', state.tid, '(Container)', _format_path(self.path), 'COMPLETION DONE', err=True)
-                state.done(self._analyze(state.results, accumulated=True))
+                state2 = None
+                #print('   #', state.tid, '(Container)', _format_path(path), 'COMPLETION DONE', err=True)
+                state.done(_analyze(state.results, accumulated=True))
         else:
-            #print('#### ...... (Container)', _format_path(self.path), 'wait_complete_cont empty state!!!', err=True)
+            #print('#### ...... (Container)', _format_path(path), 'wait_complete_cont empty state!!!', err=True)
             pass
 
-    def get(self):
-        #print('####', '(Container)', _format_path(self.path), actorid(), 'GET', err=True)
-        res = {tag: self.elems[tag].get() if tag in self.elems else node.get() for tag, node in self.contents.items()}
-        path = self.path
+    def get():
+        #print('####', '(Container)', _format_path(path), actorid(), 'GET', err=True)
+        res = {tag: elems[tag].get() if tag in elems else node.get() for tag, node in contents.items()}
         if isinstance(path, PathKey):
             res.update(path.keyvals.items())
-        return gdata.Container(res, ns=self.ns, module=self.module)
+        return gdata.Container(res, ns=ns, module=module)
 
-    def get_data(self, filt: ?gdata.FNode, content: Content):
+    def get_data(filt: ?gdata.FNode, content: Content):
         branches = filter_transpose(filt)
         res = {}
         if branches is not None:
             for tag, child_filter in branches.items():
-                if tag in self.contents:
-                    if tag in self.elems:
-                        data = self.elems[tag].get_data(child_filter, content)
+                if tag in contents:
+                    if tag in elems:
+                        data = elems[tag].get_data(child_filter, content)
                     else:
-                        data = self.contents[tag].get_data(child_filter, content)
+                        data = contents[tag].get_data(child_filter, content)
                     if data is not None:
                         res[tag] = data
         else:
-            for tag, elem in self.contents.items():
-                data = self.elems[tag].get_data(None, content) if tag in self.elems else elem.get_data(None, content)
+            for tag, elem in contents.items():
+                data = elems[tag].get_data(None, content) if tag in elems else elem.get_data(None, content)
                 if data is not None:
                     res[tag] = data
         if isinstance(content, ContentOper) and len(res) == 0:
             return None
-        path = self.path
         if isinstance(path, PathKey):
             res.update(path.keyvals.items())
         elif branches is not None and len(res) == 0:
             return None
-        return gdata.Container(res, ns=self.ns, module=self.module)
+        return gdata.Container(res, ns=ns, module=module)
 
 
 ################# Lists ####################
@@ -2532,40 +2575,23 @@ actor ListState(path, template: com(Path, ?Layer) -> Node, lower: ?Layer):
                 acquire_deletes(tid, reply)
 
 
-class _ListTransaction(_Transaction):
-    liststate: ListState
-    key_names: list[gdata.Id]
-    sources_by_key: dict[str, set[str]]
-    elems: dict[str, Transaction]
-    results: dict[str, CfgResult]
-    key_leaves: dict[str, dict[gdata.Id, gdata.Leaf]]
-    state1: ?YieldState1
-    state2: ?YieldState2[str]
-    reset: bool
-    ns: ?str
-    module: ?str
+actor ListTransaction(path, liststate, key_names, ns, module) < Transaction:
+    path = path
+    var sources_by_key: dict[str, set[str]] = {}
+    var elems: dict[str, Transaction] = {}
+    var results: dict[str, CfgResult] = {}
+    var key_leaves: dict[str, dict[gdata.Id, gdata.Leaf]] = {}
+    var state1: ?YieldState1 = None
+    var state2: ?YieldState2[str] = None
+    var reset: bool = False
 
-    def __init__(self, path, liststate, key_names, ns, module):
-        self.path = path
-        self.liststate = liststate
-        self.key_names = key_names
-        self.ns = ns
-        self.module = module
-        self.sources_by_key = {}
-        self.elems = {}
-        self.results = {}
-        self.key_leaves = {}
-        self.state1 = None
-        self.state2 = None
-        self.reset = False
-
-    def configure(self, tid, cfg_by_src, out: ?Session, dbuf: ?swdb.Buffer=None, differential=False):
-        #print('####', tid, '(List)', _format_path(self.path), 'configure\n', per_src(cfg_by_src), 'differential:', differential, err=True)
-        if self.reset:
-            self.elems = {}
-            self.results = {}
-            self.key_leaves = {}
-            self.reset = False
+    def configure(tid, cfg_by_src, out: ?Session, dbuf: ?swdb.Buffer=None, differential=False):
+        #print('####', tid, '(List)', _format_path(path), 'configure\n', per_src(cfg_by_src), 'differential:', differential, err=True)
+        if reset:
+            elems = {}
+            results = {}
+            key_leaves = {}
+            reset = False
 
         cfg_keys = {}
         erasure = set()
@@ -2586,87 +2612,87 @@ class _ListTransaction(_Transaction):
             if keys or not differential or isinstance(cfg, gdata.Absent):
                 cfg_keys[src] = keys
 
-        nodes = self.liststate.acquire(tid, cfg_keys, erasure, leaves_by_key, cfg_by_src, differential)
+        nodes = liststate.acquire(tid, cfg_keys, erasure, leaves_by_key, cfg_by_src, differential)
         refresh = differential and not cfg_by_key and all([isinstance(cfg, gdata.List) for cfg in cfg_by_src.values()])
         if refresh:
             # Refresh the selected subtree, including committed entries in a
             # transaction that has not configured any of them yet.
-            nodes.update(self.liststate.all().items())
+            nodes.update(liststate.all().items())
             cfg_by_key = {key: {} for key in nodes}
 
-        #print('   #', tid, '(List)', _format_path(self.path), 'acquired nodes:', set(nodes.keys()), err=True)
-        #print('   #', tid, '(List)', _format_path(self.path), 'cfg_by_key:', set(cfg_by_key.keys()), err=True)
+        #print('   #', tid, '(List)', _format_path(path), 'acquired nodes:', set(nodes.keys()), err=True)
+        #print('   #', tid, '(List)', _format_path(path), 'cfg_by_key:', set(cfg_by_key.keys()), err=True)
         for key, node in nodes.items():
-            if key not in self.elems:
-                self.elems[key] = node.newtrans()
+            if key not in elems:
+                elems[key] = node.newtrans()
         # Retain touched child transactions until completion: acquire_deletes
         # must clear omitted contributions in the transaction that received them.
 
         msgs = {}
         for key, subcfg in cfg_by_key.items():
-            #print('   #', tid, '(List)', _format_path(self.path), 'CONFIGURE ELEMENT', key, '\n' + per_src(subcfg), err=True)
-            if key in self.elems:
-                msgs[key] = async self.elems[key].configure(tid, subcfg, out, dbuf, differential)
+            #print('   #', tid, '(List)', _format_path(path), 'CONFIGURE ELEMENT', key, '\n' + per_src(subcfg), err=True)
+            if key in elems:
+                msgs[key] = async elems[key].configure(tid, subcfg, out, dbuf, differential)
                 if key in leaves_by_key:
-                    self.key_leaves[key] = leaves_by_key[key]
+                    key_leaves[key] = leaves_by_key[key]
             else:
                 # An unchanged committed child is still nonempty, although it
                 # needs no transaction, persistence write, lock, or commit.
-                self.results[key] = CfgOk()
-        results = {}
+                results[key] = CfgOk()
+        current_results = {}
         for key, msg in msgs.items():
-            results[key] = await msg
-            #print('   #', tid, '(List)', _format_path(self.path), 'RESULT CONFIGURE ELEMENT', key, ':', results[key], err=True)
-        res = self._analyze(results)
+            current_results[key] = await msg
+            #print('   #', tid, '(List)', _format_path(path), 'RESULT CONFIGURE ELEMENT', key, ':', current_results[key], err=True)
+        res = _analyze(current_results)
 
         if dbuf is not None and not refresh:
-            dbuf.replace(swdb.slot_key(_db_path(self.path), "list"), self.db_ops(self.key_leaves))
+            dbuf.replace(swdb.slot_key(_db_path(path), "list"), db_ops(key_leaves))
         return res
 
-    def db_ops(self, leaves_by_key) -> list[swdb.BufferOp]:
+    def db_ops(leaves_by_key) -> list[swdb.BufferOp]:
         # A list element's key leaves are immutable for its lifetime, so its
         # keys record is written once at creation and deleted at removal. A
         # configure that only refreshes an existing element (recompute,
         # wildcard) recomputes no leaves for it; emitting no op leaves the
         # existing record intact rather than deleting the element's index entry.
         ops = []
-        for key, res in self.results.items():
-            if key not in self.elems:
+        for key, res in results.items():
+            if key not in elems:
                 continue
-            path = _db_path(self.path)
+            p = _db_path(path)
             if res.empty:
-                ops.append(swdb.del_op(path, swdb.ATTR_KEYS, key))
+                ops.append(swdb.del_op(p, swdb.ATTR_KEYS, key))
             elif not res.errors and key in leaves_by_key:
-                ops.append(swdb.put_op(path, swdb.ATTR_KEYS, gdata.Container(leaves_by_key[key]), key))
+                ops.append(swdb.put_op(p, swdb.ATTR_KEYS, gdata.Container(leaves_by_key[key]), key))
         return ops
 
-    def _analyze(self, results: dict[str, CfgResult]):
-        self.results.update(results.items())
-        empty = all([r.empty for r in self.results.values()])
+    def _analyze(current_results: dict[str, CfgResult]):
+        results.update(current_results.items())
+        empty = all([r.empty for r in results.values()])
         requests = []
         updates = []
         errors = []
-        for k, r in results.items():
+        for k, r in current_results.items():
             requests += r.requests
             updates += r.updates
             errors += r.errors
         nonempty_sources = set()
-        for result in self.results.values():
+        for result in results.values():
             nonempty_sources |= result.nonempty_sources
         res = CfgResult(empty, requests, updates, errors, nonempty_sources)
-        #print('   # ...... (List)', _format_path(self.path), 'ANALYZE RESULT:', res, len(requests), len(updates), len(errors), err=True)
+        #print('   # ...... (List)', _format_path(path), 'ANALYZE RESULT:', res, len(requests), len(updates), len(errors), err=True)
         return res
 
-    def linkage(self, tid, requests, updates, out, dbuf):
-        #print('####', tid, '(List)', _format_path(self.path), 'linkage', len(requests), len(updates), err=True)
+    def linkage(tid, requests, updates, out, dbuf):
+        #print('####', tid, '(List)', _format_path(path), 'linkage', len(requests), len(updates), err=True)
         # linkage can now be a transaction entry point, so like configure()
         # it must clear the previous transaction stale state
-        if self.reset:
-            self.sources_by_key = {}
-            self.elems = {}
-            self.results = {}
-            self.key_leaves = {}
-            self.reset = False
+        if reset:
+            sources_by_key = {}
+            elems = {}
+            results = {}
+            key_leaves = {}
+            reset = False
 
         # linkage may target list entries committed by an earlier tx and not
         # configured in this one. Acquire those existing entries so we can
@@ -2692,33 +2718,33 @@ class _ListTransaction(_Transaction):
                 else:
                     upds_by_key[vm] = [u.tail()]
         keys_needed = set(reqs_by_key.keys()) | set(upds_by_key.keys())
-        existing = self.liststate.acquire_existing(tid, keys_needed)
+        existing = liststate.acquire_existing(tid, keys_needed)
         for k, node in existing.items():
-            if k not in self.elems:
-                self.elems[k] = node.newtrans()
+            if k not in elems:
+                elems[k] = node.newtrans()
 
-        results = {}
+        current_results = {}
         for key in sorted(keys_needed):
-            if key in self.elems:
+            if key in elems:
                 reqs = reqs_by_key.get_def(key, [])
                 upds = upds_by_key.get_def(key, [])
-                #print('   #', tid, '(List)', _format_path(self.path), 'LINKAGE ELEMENT', key, len(reqs), len(upds), err=True)
-                results[key] = self.elems[key].linkage(tid, reqs, upds, out, dbuf)
-        return self._analyze(results)
+                #print('   #', tid, '(List)', _format_path(path), 'LINKAGE ELEMENT', key, len(reqs), len(upds), err=True)
+                current_results[key] = elems[key].linkage(tid, reqs, upds, out, dbuf)
+        return _analyze(current_results)
 
     # yield action
-    def lock(self, actself, tid, out: ?Session, done, dbuf: ?swdb.Buffer=None):
-        #print('####', tid, '(List)', _format_path(self.path), 'lock', sorted(self.results.keys()), err=True)
-        self.state1 = YieldState1(tid, out, dbuf, done)
-        self.liststate.acquire_deletes(tid, actself.lock_cont1)
+    def lock(tid, out: ?Session, done, dbuf: ?swdb.Buffer=None):
+        #print('####', tid, '(List)', _format_path(path), 'lock', sorted(results.keys()), err=True)
+        state1 = YieldState1(tid, out, dbuf, done)
+        liststate.acquire_deletes(tid, lock_cont1)
 
-    def lock_cont1(self, actself, keys_by_src, nodes):
-        state = self.state1
+    def lock_cont1(keys_by_src, nodes):
+        state = state1
         if state is not None:
 
             for k, node in nodes.items():
-                if k not in self.elems:
-                    self.elems[k] = node.newtrans()
+                if k not in elems:
+                    elems[k] = node.newtrans()
             del_by_key = {}
             for src, keys in keys_by_src.items():
                 for k in keys:
@@ -2729,135 +2755,135 @@ class _ListTransaction(_Transaction):
 
             msgs = {}
             for k, empty in del_by_key.items():
-                #print('   #', state.tid, '(List)', _format_path(self.path), 'CLEAR ELEMENT', k, err=True)
-                msgs[k] = async self.elems[k].configure(state.tid, empty, state.out, state.dbuf, differential=False)
-            results = {}
+                #print('   #', state.tid, '(List)', _format_path(path), 'CLEAR ELEMENT', k, err=True)
+                msgs[k] = async elems[k].configure(state.tid, empty, state.out, state.dbuf, differential=False)
+            current_results = {}
             for k, msg in msgs.items():
-                results[k] = await msg
-                #print('   #', state.tid, '(List)', _format_path(self.path), 'RESULT CLEAR ELEMENT', k, ':', results[k], err=True)
-            self._analyze(results)
+                current_results[k] = await msg
+                #print('   #', state.tid, '(List)', _format_path(path), 'RESULT CLEAR ELEMENT', k, ':', current_results[k], err=True)
+            _analyze(current_results)
 
-            self.state1 = None
-            self.lock_elems(actself, state.tid, state.out, state.done, state.dbuf)
+            state1 = None
+            lock_elems(state.tid, state.out, state.done, state.dbuf)
     
-    def lock_elems(self, actself, tid, out, done, dbuf=None):
-        #print('####', tid, '(List)', _format_path(self.path), 'lock_elems', sorted(self.results.keys()), err=True)
-        it = iter(sorted(self.elems.keys()))
+    def lock_elems(tid, out, done, dbuf=None):
+        #print('####', tid, '(List)', _format_path(path), 'lock_elems', sorted(results.keys()), err=True)
+        it = iter(sorted(elems.keys()))
         nxt = next(it)
         if isinstance(nxt, just):
             key = nxt.val
-            self.state2 = YieldState2(it, key, tid, out, done, dbuf)
-            tr = self.elems[key]
-            #print('   #', tid, '(List)', _format_path(self.path), 'LOCK ELEMENT', key, err=True)
-            tr.lock(tid, out, actself.lock_cont2, dbuf)                  # yield await
+            state2 = YieldState2(it, key, tid, out, done, dbuf)
+            tr = elems[key]
+            #print('   #', tid, '(List)', _format_path(path), 'LOCK ELEMENT', key, err=True)
+            tr.lock(tid, out, lock_cont2, dbuf)                  # yield await
         else:
-            #print('   #', tid, '(List)', _format_path(self.path), 'LOCK IMMEDIATELY DONE', err=True)
-            done(self._analyze({}))
+            #print('   #', tid, '(List)', _format_path(path), 'LOCK IMMEDIATELY DONE', err=True)
+            done(_analyze({}))
 
-    def lock_cont2(self, actself, res):
-        state = self.state2
+    def lock_cont2(res):
+        state = state2
         if state is not None:
-            #print('   #', state.tid, '(List)', _format_path(self.path), 'LOCK ELEMENT RESULT:', state.key, res, err=True)
+            #print('   #', state.tid, '(List)', _format_path(path), 'LOCK ELEMENT RESULT:', state.key, res, err=True)
             state.results[state.key] = res
             nxt = next(state.it)
             if isinstance(nxt, just):
                 key = nxt.val
                 state.key = key
-                tr = self.elems[key]
-                #print('   #', state.tid, '(List)', _format_path(self.path), 'LOCK ELEMENT', key, err=True)
-                tr.lock(state.tid, state.out, actself.lock_cont2, state.dbuf)
+                tr = elems[key]
+                #print('   #', state.tid, '(List)', _format_path(path), 'LOCK ELEMENT', key, err=True)
+                tr.lock(state.tid, state.out, lock_cont2, state.dbuf)
             else:
-                self.state2 = None
-                #print('   #', state.tid, '(List)', _format_path(self.path), 'LOCK DONE', err=True)
-                res = self._analyze(state.results)
+                state2 = None
+                #print('   #', state.tid, '(List)', _format_path(path), 'LOCK DONE', err=True)
+                res = _analyze(state.results)
                 # Deferred source erasures can make entries empty only during
                 # locking. Persist their key deletions before the buffer flush,
                 # retaining keys staged by earlier configure calls as well.
                 dbuf = state.dbuf
                 if dbuf is not None:
-                    dbuf.replace(swdb.slot_key(_db_path(self.path), "list"), self.db_ops(self.key_leaves))
+                    dbuf.replace(swdb.slot_key(_db_path(path), "list"), db_ops(key_leaves))
                 state.done(res)
         else:
             pass
-            #print('#### ...... (List)', _format_path(self.path), 'lock_cont2 empty state!!!', err=True)
+            #print('#### ...... (List)', _format_path(path), 'lock_cont2 empty state!!!', err=True)
 
-    def commit(self, tid, ok):
-        #print('####', tid, '(List)', _format_path(self.path), 'commit', ok, err=True)
+    def commit(tid, ok):
+        #print('####', tid, '(List)', _format_path(path), 'commit', ok, err=True)
         # The elements commit concurrently. Return when all of them, and
         # the release of the list state, are done (see Session.commit).
         msgs = []
-        for key, tr in self.elems.items():
-            #print('   #', tid, '(List)', _format_path(self.path), 'COMMIT ELEMENT', key, err=True)
+        for key, tr in elems.items():
+            #print('   #', tid, '(List)', _format_path(path), 'COMMIT ELEMENT', key, err=True)
             msgs.append(async tr.commit(tid, ok))
         for msg in msgs:
             await msg
         deletes = set()
-        for key, res in self.results.items():
+        for key, res in results.items():
             if res.empty:
-                #print('   #', tid, '(List)', _format_path(self.path), 'DELETE ELEMENT', key, err=True)
+                #print('   #', tid, '(List)', _format_path(path), 'DELETE ELEMENT', key, err=True)
                 deletes.add(key)
-        await async self.liststate.release(tid, ok, deletes)
-        self.reset = True       # Defer resetting results, for the benefit of 'wait_complete'
+        await async liststate.release(tid, ok, deletes)
+        reset = True       # Defer resetting results, for the benefit of 'wait_complete'
 
     # yield action
-    def wait_complete(self, actself, tid, done):
-        #print('####', tid, '(List)', _format_path(self.path), 'wait_complete', list(self.results.keys()), err=True)
-        it = iter(sorted(self.elems.keys()))
+    def wait_complete(tid, done):
+        #print('####', tid, '(List)', _format_path(path), 'wait_complete', list(results.keys()), err=True)
+        it = iter(sorted(elems.keys()))
         nxt = next(it)
         if isinstance(nxt, just):
             key = nxt.val
-            self.state2 = YieldState2(it, key, tid, None, done)
-            tr = self.elems[key]
-            #print('   #', tid, '(List)', _format_path(self.path), 'COMPLETE ELEMENT', key, err=True)
-            tr.wait_complete(tid, actself.wait_complete_cont)                   # yield await
+            state2 = YieldState2(it, key, tid, None, done)
+            tr = elems[key]
+            #print('   #', tid, '(List)', _format_path(path), 'COMPLETE ELEMENT', key, err=True)
+            tr.wait_complete(tid, wait_complete_cont)                   # yield await
         else:
-            #print('   #', tid, '(List)', _format_path(self.path), 'COMPLETION IMMEDIATELY DONE', err=True)
+            #print('   #', tid, '(List)', _format_path(path), 'COMPLETION IMMEDIATELY DONE', err=True)
             done(CfgOk())
 
-    def wait_complete_cont(self, actself, res):
-        state = self.state2
+    def wait_complete_cont(res):
+        state = state2
         if state is not None:
-            #print('   #', state.tid, '(List)', _format_path(self.path), 'COMPLETE ELEMENT', state.key, 'RESULT:', res, err=True)
+            #print('   #', state.tid, '(List)', _format_path(path), 'COMPLETE ELEMENT', state.key, 'RESULT:', res, err=True)
             state.results[state.key] = CfgError(res) if isinstance(res, Exception) else CfgOk()
             nxt = next(state.it)
             if isinstance(nxt, just):
                 key = nxt.val
                 state.key = key
-                tr = self.elems[key]
-                #print('   #', state.tid, '(List)', _format_path(self.path), 'COMPLETE ELEMENT', key, err=True)
-                tr.wait_complete(state.tid, actself.wait_complete_cont)
+                tr = elems[key]
+                #print('   #', state.tid, '(List)', _format_path(path), 'COMPLETE ELEMENT', key, err=True)
+                tr.wait_complete(state.tid, wait_complete_cont)
             else:
-                self.state2 = None
-                #print('   #', state.tid, '(List)', _format_path(self.path), 'COMPLETION DONE', err=True)
-                state.done(self._analyze(state.results))
+                state2 = None
+                #print('   #', state.tid, '(List)', _format_path(path), 'COMPLETION DONE', err=True)
+                state.done(_analyze(state.results))
         else:
             pass
-            #print('#### ...... (List)', _format_path(self.path), 'wait_complete_cont empty state!!!', err=True)
+            #print('#### ...... (List)', _format_path(path), 'wait_complete_cont empty state!!!', err=True)
 
-    def get(self):
-        #print('####', '(List)', _format_path(self.path), 'GET', err=True)
+    def get():
+        #print('####', '(List)', _format_path(path), 'GET', err=True)
         res = {}
-        for key, node in self.liststate.all().items():
-            if key in self.elems:
-                res[key] = self.elems[key].get()
+        for key, node in liststate.all().items():
+            if key in elems:
+                res[key] = elems[key].get()
             else:
                 res[key] = node.get()
-        return gdata.List(self.key_names, ns=self.ns, module=self.module, by_key=res)
+        return gdata.List(key_names, ns=ns, module=module, by_key=res)
 
-    def get_data(self, filt: ?gdata.FNode, content: Content):
+    def get_data(filt: ?gdata.FNode, content: Content):
         filters = list_filters(filt)
-        filter_branches = exact_list_filter_branches(filters, self.key_names)
+        filter_branches = exact_list_filter_branches(filters, key_names)
         scan_filters = list_element_filters(filters)
         if filter_branches is not None:
-            nodes = self.liststate.some(list(filter_branches.keys()))
+            nodes = liststate.some(list(filter_branches.keys()))
         else:
-            nodes = self.liststate.all()
+            nodes = liststate.all()
         fanout_reads = []
         for key, node in nodes.items():
             element_filters = scan_filters
             if filter_branches is not None:
                 element_filters = filter_branches[key]
-            read = self.elems[key].get_data if key in self.elems else node.get_data
+            read = elems[key].get_data if key in elems else node.get_data
             if len(element_filters) == 0:
                 fanout_reads.append((key, async read(None, content)))
             else:
@@ -2873,10 +2899,7 @@ class _ListTransaction(_Transaction):
                     res[key] = r
         if (len(filters) > 0 or isinstance(content, ContentOper)) and len(res) == 0:
             return None
-        return gdata.List(self.key_names, ns=self.ns, module=self.module, by_key=res)
-
-def ListTransaction(path, liststate: ListState, key_names, ns, module):
-    return Transaction(_ListTransaction(path, liststate, key_names, ns, module))
+        return gdata.List(key_names, ns=ns, module=module, by_key=res)
 
 
 ################# Transform #####################
@@ -3549,7 +3572,7 @@ actor _Transform(path, function, act, build_links, lower, log_handler) < _Transf
             _transaction.init_actor(self, act)
 
 def TransformTransaction(path: Path, function: com(?logging.Handler) -> TransformFunction, build_links: ?proc(gdata.Node) -> list[TaggedPath], lower: ?Layer, log_handler: ?logging.Handler):
-    return Transaction(_TransformTransaction(path, function, build_links, lower, log_handler))
+    return TransactionWrapper(path, _TransformTransaction(path, function, build_links, lower, log_handler))
 
 class _TransformTransaction(_TransformTransactionBase):
     function: TransformFunction
@@ -3679,7 +3702,7 @@ actor RFS_Transform(path, function, dev_registry, act, lower, log_handler) < _Tr
             _transaction.init_actor(self, act)
 
 def RFSTransaction(path, function, dev_registry, lower, log_handler):
-    return Transaction(_RFSTransaction(path, function, dev_registry, lower, log_handler))
+    return TransactionWrapper(path, _RFSTransaction(path, function, dev_registry, lower, log_handler))
 
 def devname_from_rfs_path(path: Path):
     def loop(p):
@@ -3862,7 +3885,7 @@ actor DeviceA(path, dev_registry, log_handler) < _TransformBase:
     _transaction = DeviceTransaction(path, dev_registry, log_handler)
 
 def DeviceTransaction(path, dev_registry, log_handler):
-    return Transaction(_DeviceTransaction(path, dev_registry, log_handler))
+    return TransactionWrapper(path, _DeviceTransaction(path, dev_registry, log_handler))
 
 def devname_from_device_path(path: Path):
     if isinstance(path, PathKey):
@@ -3908,7 +3931,7 @@ actor DeviceConfigA(path, dev_registry, log_handler) < _TransformBase:
     _transaction = DeviceConfigTransaction(path, dev_registry, log_handler)
 
 def DeviceConfigTransaction(path, dev_registry, log_handler):
-    return Transaction(_DeviceConfigTransaction(path, dev_registry, log_handler))
+    return TransactionWrapper(path, _DeviceConfigTransaction(path, dev_registry, log_handler))
 
 def devname_from_deviceconfig_path(path: Path):
     if isinstance(path, PathKey):
