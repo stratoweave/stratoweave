@@ -343,6 +343,9 @@
 - The web UI's campaign page has one legend for its progress bar and its
   plan timeline. The bar takes the timeline's colours, and shows rolled
   back apart from failed, and down apart from held.
+- The web UI's plan timeline zooms with two buttons, in and out, in place
+  of a button per zoom, and has the Prepare chip after them. It no longer
+  names the nearest window past each edge of the view.
 
 ### Dependencies
 

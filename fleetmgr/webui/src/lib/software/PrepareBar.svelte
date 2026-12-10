@@ -2,9 +2,8 @@
   // Preparing ahead as one bar over the plan: of the members that prepare
   // ahead, the prepared ones, the ones preparing, the ones retrying and the
   // failed ones; the rest of the track is still to start. Which member is
-  // which shows on the timeline's cells. The Prepare chip in front of it
-  // hides the bar and tells the page to hide its other prepare information
-  // too.
+  // which shows on the timeline's cells. The page shows it while its
+  // Prepare chip, by the timeline's zoom buttons, is on.
   import { PREPARE_COLOR } from '#lib/software/cells.ts';
   import { preparesLeft, prepareTally, type PrepareView } from '#lib/software/prepare.ts';
   import { formatDayClock } from '#lib/core/time.ts';
@@ -14,12 +13,9 @@
     prepare: Map<string, PrepareView>;
     /** Unix seconds, ticking. */
     now: number;
-    /** Whether prepare information is shown. */
-    shown: boolean;
-    onchange: (shown: boolean) => void;
   }
 
-  let { prepare, now, shown, onchange }: Props = $props();
+  let { prepare, now }: Props = $props();
 
   /** The most failed members the tooltip names. */
   const NAMED = 20;
@@ -47,49 +43,40 @@
 </script>
 
 {#if total > 0}
-  <div class="prep" class:off={!shown}>
-    <button class="chip" class:active={shown} type="button" aria-pressed={shown} onclick={() => onchange(!shown)}>
-      Prepare
-    </button>
-    {#if shown}
-      <span class="track" role="img" aria-label={detail} title={detail} style:background={PREPARE_COLOR.scheduled}>
-        <span style:width={share(got)} style:background={PREPARE_COLOR.prepared}></span>
-        <span style:width={share(tally.preparing)} style:background={PREPARE_COLOR.preparing}></span>
-        <!-- A few retries or failures among thousands still show. -->
-        <span
-          style:width={share(tally.retrying)}
-          style:min-width={tally.retrying > 0 ? '3px' : null}
-          style:background={PREPARE_COLOR.retrying}
-        ></span>
-        <span
-          style:width={share(tally.failed)}
-          style:min-width={tally.failed > 0 ? '3px' : null}
-          style:background={PREPARE_COLOR.failed}
-        ></span>
-      </span>
-      <span class="count mono" title={detail}>
-        {got.toLocaleString()} / {total.toLocaleString()}{#if tally.retrying > 0}{' · '}<span class="warn"
-            >{tally.retrying.toLocaleString()} retrying</span
-          >{/if}{#if tally.failed > 0}{' · '}<span class="warn"
-            >{tally.failed.toLocaleString()} failed</span
-          >{/if}
-      </span>
-    {/if}
+  <div class="prep">
+    <span class="track" role="img" aria-label={detail} title={detail} style:background={PREPARE_COLOR.scheduled}>
+      <span style:width={share(got)} style:background={PREPARE_COLOR.prepared}></span>
+      <span style:width={share(tally.preparing)} style:background={PREPARE_COLOR.preparing}></span>
+      <!-- A few retries or failures among thousands still show. -->
+      <span
+        style:width={share(tally.retrying)}
+        style:min-width={tally.retrying > 0 ? '3px' : null}
+        style:background={PREPARE_COLOR.retrying}
+      ></span>
+      <span
+        style:width={share(tally.failed)}
+        style:min-width={tally.failed > 0 ? '3px' : null}
+        style:background={PREPARE_COLOR.failed}
+      ></span>
+    </span>
+    <span class="count mono" title={detail}>
+      {got.toLocaleString()} / {total.toLocaleString()} prepared{#if tally.retrying > 0}{' · '}<span class="warn"
+          >{tally.retrying.toLocaleString()} retrying</span
+        >{/if}{#if tally.failed > 0}{' · '}<span class="warn"
+          >{tally.failed.toLocaleString()} failed</span
+        >{/if}
+    </span>
   </div>
 {/if}
 
 <style>
   .prep {
     display: grid;
-    grid-template-columns: auto minmax(40px, 1fr) auto;
+    grid-template-columns: minmax(40px, 1fr) auto;
     align-items: center;
     gap: 6px 14px;
     margin-bottom: 14px;
     font-size: var(--sw-text-sm);
-  }
-
-  .prep.off {
-    display: block;
   }
 
   .track {

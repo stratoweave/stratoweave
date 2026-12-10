@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
+  import NavIcon from '#lib/core/ui/NavIcon.svelte';
   import {
     CELL_COLOR,
     CELL_KINDS,
@@ -53,6 +54,8 @@
 
   interface Props {
     plan: CampaignPlan;
+    /** More buttons, after the zoom ones. */
+    controls?: Snippet;
     /** Each member's row, by device name. */
     rows: Map<string, DeviceStatusRow>;
     /** Each member that prepares ahead, by name; see prepare.ts. A waiting
@@ -69,7 +72,7 @@
     ondevice?: (name: string) => void;
   }
 
-  let { plan, rows, prepare = new Map(), now, fitPlan = false, zoomKey, ondevice }: Props = $props();
+  let { plan, rows, prepare = new Map(), now, fitPlan = false, zoomKey, ondevice, controls }: Props = $props();
   /** Keeps the ids of the stripe patterns and the keys line apart between
    * timelines. */
   const uid = $props.id();
@@ -166,6 +169,8 @@
   );
   let autoZoom = $derived(width === 0 ? 1 : pickZoom(ZOOMS, fitPlan ? FIT_SIZE : READABLE_SIZE, fit));
   let zoom = $derived(zoomChoice ?? autoZoom);
+  /** The zoom's place in ZOOMS, for the zoom buttons. */
+  let zoomAt = $derived(Math.max(0, ZOOMS.indexOf(zoom)));
   let axis = $derived(fit(zoom).axis);
   let placed = $derived(fit(zoom).placed);
   let cells = $derived(layoutAt(placed, fit(zoom).size, MAX_STACK));
@@ -314,35 +319,8 @@
   // may have just shrunk.
   let viewX = $derived(Math.max(0, Math.min(scrollX, axis.width - width)));
 
-  // Windows outside the scrolled view: the nearest one on each side gets a
-  // marker above that edge of the chart, which scrolls it into view. Their
-  // row shows while the chart is wider than the view; over the chart they
-  // would hide a band's label or the clock.
+  // Whether the chart is wider than the view, so that it scrolls.
   let overflows = $derived(width > 0 && axis.width > width);
-  let edges = $derived.by(() => {
-    let left: Block | null = null;
-    let right: Block | null = null;
-    if (!overflows) return { left, right };
-    for (const b of blocks) {
-      const end = b.p.x + b.bandW;
-      if (end <= viewX && (left === null || end > left.p.x + left.bandW)) left = b;
-      if (b.p.x >= viewX + width && (right === null || b.p.x < right.p.x)) right = b;
-    }
-    return { left, right };
-  });
-
-  /** Scrolls a window's band to the middle of the view, or its start to the
-   * left edge when it is wider than the view. */
-  function reveal(b: Block): void {
-    if (scroller === null) return;
-    const view = scroller.clientWidth;
-    const left = b.bandW + PAD_L + PAD_R <= view ? b.p.x + b.bandW / 2 - view / 2 : b.p.x - PAD_L;
-    follow = false;
-    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    scroller.scrollTo({ left, behavior: still ? 'auto' : 'smooth' });
-    // The marker goes once its window shows; focus stays on the timeline.
-    scroller.focus({ preventScroll: true });
-  }
 
   function windowName(w: PlanWindow): string {
     return w.schedule || 'window';
@@ -545,18 +523,6 @@
   <span class="swatch" style:background={swatchFill(kind)}></span>
 {/snippet}
 
-{#snippet edge(b: Block, side: 'left' | 'right')}
-  {@const w = b.p.w}
-  <button
-    class="edge {side}"
-    type="button"
-    aria-label={`Scroll to ${windowName(w)}: ${devices(w.devices.length)}`}
-    onclick={() => reveal(b)}
-  >
-    {side === 'left' ? '‹ ' : ''}{windowName(w)} · {w.devices.length.toLocaleString()}{side === 'right' ? ' ›' : ''}
-  </button>
-{/snippet}
-
 <div class="bar">
   <div class="key">
     <ul class="legend" aria-label="Prepare colours">
@@ -571,24 +537,29 @@
         {follow ? 'Following now' : 'Follow now'}
       </button>
     {/if}
-    {#each ZOOMS as z (z)}
-      <button class="chip" class:active={zoom === z} type="button" aria-pressed={zoom === z} onclick={() => setZoom(z)}>
-        {z}×
-      </button>
-    {/each}
+    <button
+      class="chip icon"
+      type="button"
+      aria-label="Zoom out"
+      title="Zoom out"
+      disabled={zoomAt === 0}
+      onclick={() => setZoom(ZOOMS[zoomAt - 1])}
+    >
+      <NavIcon name="zoom-out" size={16} />
+    </button>
+    <button
+      class="chip icon"
+      type="button"
+      aria-label="Zoom in"
+      title="Zoom in"
+      disabled={zoomAt === ZOOMS.length - 1}
+      onclick={() => setZoom(ZOOMS[zoomAt + 1])}
+    >
+      <NavIcon name="zoom-in" size={16} />
+    </button>
+    {@render controls?.()}
   </div>
 </div>
-
-{#if overflows}
-  <div class="edges">
-    {#if edges.left !== null}
-      {@render edge(edges.left, 'left')}
-    {/if}
-    {#if edges.right !== null}
-      {@render edge(edges.right, 'right')}
-    {/if}
-  </div>
-{/if}
 
 <!-- Focusable, so Safari scrolls it by keyboard too, and the keys move
      between the cells. -->
@@ -728,45 +699,26 @@
 
   .chips {
     display: flex;
+    align-items: center;
     gap: 6px;
+  }
+
+  .chip.icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 7px;
+  }
+
+  .chip:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   .scroller {
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-  }
-
-  .edges {
-    display: flex;
-    min-height: 24px;
-    /* Clears the scroller's focus outline. */
-    margin-bottom: 6px;
-  }
-
-  /* A window outside the scrolled view, named at the edge it is past. */
-  .edge {
-    min-height: 24px;
-    padding: 0 8px;
-    border: 1px solid var(--sw-border-default);
-    border-radius: var(--sw-radius-pill);
-    background: var(--sw-bg-elevated);
-    color: var(--sw-text-secondary);
-    font-family: var(--sw-font-mono);
-    font-variant-ligatures: none;
-    font-size: var(--sw-text-xs);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .edge.right {
-    margin-left: auto;
-  }
-
-  .edge:hover {
-    color: var(--sw-text-primary);
-    border-color: var(--sw-accent-glow-strong);
   }
 
   svg {

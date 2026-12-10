@@ -410,8 +410,9 @@ bar over the timeline counts the prepared, preparing, retrying and failed
 members; its tooltip adds when the last prepare starts and names the
 failed ones. On the timeline, a waiting member's cell shows its prepare
 once it has started, and a window that has not opened says how many of its
-members that prepare ahead are ready. The Prepare chip in front of the bar
-hides the bar, the cells' prepare colours and the plan's prepare alarms;
+members that prepare ahead are ready. The Prepare chip, after the
+timeline's zoom buttons, hides the bar, the cells' prepare colours and the
+plan's prepare alarms;
 the browser keeps the choice. The device list gets a Prepare column and a
 prepare failed filter.
 

@@ -888,7 +888,9 @@
         </div>
       {/if}
       {#if timelinePlan !== null && timelinePlan.windows.length > 0}
-        <PrepareBar {prepare} {now} shown={showPrepare} onchange={setShowPrepare} />
+        {#if showPrepare}
+          <PrepareBar {prepare} {now} />
+        {/if}
         <PlanTimeline
           plan={timelinePlan}
           rows={rowsByName}
@@ -897,7 +899,21 @@
           fitPlan={campaign.adminState === 'plan'}
           zoomKey={campaign.name}
           ondevice={(name) => goto(campaignDeviceHref(data.name, name))}
-        />
+        >
+          {#snippet controls()}
+            {#if prepare.size > 0}
+              <button
+                class="chip"
+                class:active={showPrepare}
+                type="button"
+                aria-pressed={showPrepare}
+                onclick={() => setShowPrepare(!showPrepare)}
+              >
+                Prepare
+              </button>
+            {/if}
+          {/snippet}
+        </PlanTimeline>
       {/if}
     </section>
   {/if}

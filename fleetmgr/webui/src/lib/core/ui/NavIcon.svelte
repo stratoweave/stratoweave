@@ -15,6 +15,8 @@
     | 'shield'
     | 'bell'
     | 'play'
+    | 'zoom-in'
+    | 'zoom-out'
     | 'logout';
 </script>
 
@@ -78,5 +80,11 @@
     <path d="M10 20.5a2 2 0 0 0 4 0" />
   {:else if name === 'play'}
     <path d="M8 5v14l11-7z" />
+  {:else if name === 'zoom-in'}
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m16 16 4.5 4.5M8.5 11h5M11 8.5v5" />
+  {:else if name === 'zoom-out'}
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="m16 16 4.5 4.5M8.5 11h5" />
   {/if}
 </svg>
