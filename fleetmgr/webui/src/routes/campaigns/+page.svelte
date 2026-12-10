@@ -171,7 +171,7 @@
                 <!-- Not the members up to date before the campaign: they count
                      as succeeded, but were never upgraded. -->
                 <td class="tn" data-label="Upgraded">
-                  {campaign.counters ? progressOf(campaign.counters, 0).upgraded.toLocaleString() : '—'}
+                  {campaign.counters ? progressOf(campaign.counters).upgraded.toLocaleString() : '—'}
                 </td>
                 <td class="tn" class:failed-cell={(campaign.counters?.failed ?? 0) > 0} data-label="Failed">
                   {campaign.counters?.failed.toLocaleString() ?? '—'}

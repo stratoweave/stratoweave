@@ -197,6 +197,13 @@
     new Map<string, DeviceStatusRow>((campaign?.deviceStatus ?? []).map((r) => [r.device, r]))
   );
   let held = $derived(heldCounts(campaign?.deviceStatus ?? []));
+  // What the rows split further in the progress line: the counters have
+  // failed and held only.
+  let rowCounts = $derived({
+    rolledBack: (campaign?.deviceStatus ?? []).filter((r) => r.status === 'rolled-back').length,
+    down: (held.byKind.get('down') ?? 0) + (held.byKind.get('flotilla-down') ?? 0),
+    notAnswered: held.byKind.get('not-answered') ?? 0
+  });
   // A member the campaign has freed has no model in its row; the fleet
   // still has it. Read only when such a member is there.
   let fleetModels = $state.raw(new Map<string, string>());
@@ -800,7 +807,7 @@
 
   {#if counters !== null}
     <section class="progress-line" aria-label="Progress">
-      <CampaignProgress {counters} notAnswered={held.byKind.get('not-answered') ?? 0} />
+      <CampaignProgress {counters} rows={rowCounts} />
       {#if held.byKind.size > 0}
         <p class="held-line">
           <span class="held-label">Held</span>

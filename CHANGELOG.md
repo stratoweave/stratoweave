@@ -340,6 +340,9 @@
 - The web UI's plan timeline answers the keyboard: the arrow keys move
   between the devices and show each one under the chart, and Enter opens
   it.
+- The web UI's campaign page has one legend for its progress bar and its
+  plan timeline. The bar takes the timeline's colours, and shows rolled
+  back apart from failed, and down apart from held.
 
 ### Dependencies
 

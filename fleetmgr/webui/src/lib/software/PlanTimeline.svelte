@@ -7,9 +7,11 @@
     READY_COLOR,
     READY_KINDS,
     READY_LABEL,
+    STRIPE,
     STRIPED,
     cellKind,
     readyKind,
+    stripesCss,
     type CellKind,
     type ReadyKind
   } from '#lib/software/cells.ts';
@@ -111,11 +113,7 @@
   const FILL_LABEL: Record<Fill, string> = { ...CELL_LABEL, ...READY_LABEL };
   const FILLS: Fill[] = [...CELL_KINDS, ...READY_KINDS];
   const STRIPED_FILLS = FILLS.filter((kind) => STRIPED.has(kind));
-  /** A striped kind: diagonal stripes of its colour on a tile this wide,
-   * over its colour at this opacity. The swatch draws the same. */
-  const STRIPE_TILE = 4;
-  const STRIPE_WIDTH = 1.4;
-  const STRIPE_DIM = 0.35;
+  /** The stripes of a STRIPE.tile wide tile. */
   const STRIPE_PATH = 'M-1 1l2-2M0 4l4-4M3 5l2-2';
 
   function patternId(kind: Fill): string {
@@ -129,12 +127,7 @@
 
   /** How the swatch of a kind fills, in CSS. */
   function swatchFill(kind: Fill): string {
-    const color = FILL_COLOR[kind];
-    if (!STRIPED.has(kind)) return color;
-    const dim = `color-mix(in srgb, ${color} ${STRIPE_DIM * 100}%, transparent)`;
-    // The stripes of the pattern lie this far apart, across them.
-    const step = STRIPE_TILE / Math.SQRT2;
-    return `repeating-linear-gradient(135deg, ${color} 0 ${STRIPE_WIDTH}px, ${dim} ${STRIPE_WIDTH}px ${step}px)`;
+    return STRIPED.has(kind) ? stripesCss(FILL_COLOR[kind]) : FILL_COLOR[kind];
   }
 
   interface Block {
@@ -231,8 +224,9 @@
     return out;
   });
 
-  // Statuses: the cells, each window's done share and the legend of the
-  // kinds that show.
+  // Statuses: the cells, each window's done share and the key of the
+  // prepare fills that show. The statuses' key is the campaign's progress
+  // legend (CampaignProgress), in the same colours.
   function fillOf(name: string): Fill {
     const kind = cellKind(rows.get(name));
     const ready = kind === 'waiting' ? readyKind(prepare.get(name)) : null;
@@ -244,7 +238,7 @@
   let legend = $derived.by((): Fill[] => {
     const shown = new Set<Fill>();
     for (const w of windows) for (const d of w.devices) shown.add(fillOf(d.name));
-    return FILLS.filter((k) => shown.has(k));
+    return READY_KINDS.filter((k) => shown.has(k));
   });
 
   // Each window's members that prepare ahead and wait for its run, and how
@@ -565,7 +559,7 @@
 
 <div class="bar">
   <div class="key">
-    <ul class="legend" aria-label="Cell colours">
+    <ul class="legend" aria-label="Prepare colours">
       {#each legend as kind (kind)}
         <li>{@render swatch(kind)}{FILL_LABEL[kind]}</li>
       {/each}
@@ -655,9 +649,9 @@
 
     <defs>
       {#each STRIPED_FILLS as kind (kind)}
-        <pattern id={patternId(kind)} patternUnits="userSpaceOnUse" width={STRIPE_TILE} height={STRIPE_TILE}>
-          <rect width={STRIPE_TILE} height={STRIPE_TILE} style:fill={FILL_COLOR[kind]} fill-opacity={STRIPE_DIM} />
-          <path d={STRIPE_PATH} style:stroke={FILL_COLOR[kind]} stroke-width={STRIPE_WIDTH} />
+        <pattern id={patternId(kind)} patternUnits="userSpaceOnUse" width={STRIPE.tile} height={STRIPE.tile}>
+          <rect width={STRIPE.tile} height={STRIPE.tile} style:fill={FILL_COLOR[kind]} fill-opacity={STRIPE.dim} />
+          <path d={STRIPE_PATH} style:stroke={FILL_COLOR[kind]} stroke-width={STRIPE.width} />
         </pattern>
       {/each}
     </defs>

@@ -125,8 +125,11 @@ and the logo in the CSS.
   `held-by`. While a `prepare` job transfers the image, its `progress`
   draws a bar and the UI drops the bytes from its `message`. The progress bar comes from the counters `total`,
   `in-progress`, `succeeded`, `up-to-date`, `failed` and `held`, read with
-  `fields` between state reads of a large campaign, and splits `held` into
-  not answered and the rest by the last rows read. The redundancy groups card and the timeline's colours take
+  `fields` between state reads of a large campaign, and splits `failed`
+  into failed and rolled back, and `held` into down, not answered and the
+  rest, by the last rows read. Its legend counts each share in the plan
+  timeline's colours, and is the key to the timeline's cells too.
+  The redundancy groups card and the timeline's colours take
   `held` and `held-by` as they are; the UI does not work out holds itself.
   `state/plan` is the planner's layout: the windows it places devices into
   (`start`/`end` as seconds since the Unix epoch, one `device` entry per
