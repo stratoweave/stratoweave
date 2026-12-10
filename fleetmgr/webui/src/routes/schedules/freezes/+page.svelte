@@ -172,11 +172,10 @@
     </section>
 
     <section class="card">
-      <h2 class="panel-title">Next seven days</h2>
       {#if preview.length === 0}
         <p class="hint">No schedules yet.</p>
       {:else}
-        <WeekCalendar schedules={preview} {now} {colors} />
+        <WeekCalendar schedules={preview} {now} {colors} seek="freeze" />
       {/if}
     </section>
   </div>
@@ -228,11 +227,6 @@
       order: -1;
       flex-basis: 100%;
     }
-  }
-
-  .panel-title {
-    margin: 0 0 12px;
-    font-size: var(--sw-text-md);
   }
 
   .hint {

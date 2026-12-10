@@ -187,10 +187,12 @@ and the logo in the CSS.
   only while it is newer than the reload. Nothing ever polls
   `GET /restconf/data` — it also hauls the full yang-library.
 - Schedules are the shared `maintenance:schedules` entries: a name, a
-  `utc-offset` in minutes and a `window` list keyed by a numeric `id`,
-  with an optional `description`, `at` (the local time of day a rule
-  opens), an optional `date` for a one-time window, a `duration` and an
-  optional `day` leaf-list. The editor gives a
+  `utc-offset` in minutes and a `window` list keyed by a numeric `id`.
+  A window has an optional `description` and `at`, the local time of day
+  a rule opens. It has an optional `date` for a one-time window, a
+  `duration` and an optional `day` leaf-list. A monthly window has
+  `month-day` or `week`. `first-date` and `last-date` are optional. The
+  editor gives a
   new window the lowest free `id` and shows the description as the
   window's label. New names are limited to letters, digits, dots, dashes and
   underscores since they end up in URLs; an existing entry opens and saves
@@ -202,21 +204,47 @@ and the logo in the CSS.
   page draws a week of every schedule's occurrences in the viewer's local
   clock; the occurrences are generated the way the planner generates them,
   so what the calendar shows is the supply of windows a campaign will be
-  placed into. The editor types a window like a calendar event: starts,
+  placed into. The calendars start on today and step seven days at a
+  time, up to the planner's 730 days. Next window jumps to the days of the
+  first window after those shown; on the freeze dates page Next freeze
+  jumps to the next freeze. In the editor an upcoming window's time shows
+  its days on the calendar, to drag it there. The editor types a window like a calendar event: starts,
   ends (the same day up to six days later; a new start keeps the length)
-  and repeat (does not repeat, every day, every weekday, every weekend, or
-  weekly on picked days). Does not repeat writes the `date`. An empty
+  and repeat (does not repeat, every day, every weekday, every weekend,
+  weekly on picked days, or monthly). Does not repeat writes the `date`.
+  Monthly opens on picked dates (`month-day`; a month without the date
+  skips it) or on picked weekdays of the first to fourth or last week of
+  the month (`week` and `day`, e.g. the second Tuesday). A week with no
+  weekday picked opens every day of that week. Days of the month win over
+  a week, as in the planner. From and until write `first-date` and
+  `last-date`. A one-time window shows them only when it has one from the
+  API; a switch to does not repeat drops them. A date that is not one,
+  e.g. `2027-02-30` from the API, or a year before 2000, as a date input
+  makes of a typed 27, is an error, not dropped, as is a half-typed date
+  (the input gives '', which would be no bound). A window that opens on
+  none of the days from its first to its last date is an error. An empty
   `day` list means every day, so weekly needs at least one day. Two
-  repeating windows may open at the same time only on different days (the
-  planner would count only the longer one); a one-time window may open
-  with a repeating one, e.g. a long window for one weekend, and the
-  calendar then shows the longer. The time zone is a fixed `utc-offset` picked from the usual
+  windows of one kind may open at the same time only on different days
+  (the planner would count only the longer one). A one-time window may
+  open with a repeating one, and a monthly window with a weekly one or a
+  monthly one of the other kind, e.g. a long window for one weekend. The
+  calendar then shows the longer. The editor's list of upcoming windows
+  covers the planner's 730 days. Like the planner, it also shows a window
+  that opened on an earlier day and is still open. The time zone is a fixed `utc-offset` picked from the usual
   offsets, a new schedule defaulting to the browser's. In the editor the
   calendar edits the rules: drag a window
   to move it, an edge to resize it, or across an empty stretch of a day to
   add one, in quarter-hour steps. A rule has one opening time, so moving
-  one window moves all of its weekdays in time; sideways only the dragged
-  weekday moves. A one-time window moves its date.
+  one window moves all of its weekdays in time, and past midnight its
+  first and last date too. Sideways only the dragged weekday moves: a
+  rule on that weekday alone moves its first and last date along, a rule
+  on more days stretches them to keep the dragged window. A one-time
+  window moves its date, and its first and last date with it; a monthly
+  one keeps its days and moves in time only. A window drawn with the start and length of a weekly row
+  joins that row, unless the row has a first or last date. The calendar
+  places times by the viewer's wall clock, so on a daylight-saving day
+  the hour lines keep their times. A new schedule checks that its name is
+  still free right before it is created, since the create merges.
 - A schedule's `freeze` list, keyed by `id` like the windows, holds local
   days on which no window runs: `start` and `end` dates, both included,
   and an optional `description` shown as the label. A window open for any
@@ -229,9 +257,14 @@ and the logo in the CSS.
   schedules, each in its own zone; a campaign without a schedule does not
   freeze. Freeze dates on the schedules page edits it at
   /schedules/freezes, so a new schedule cannot be named `freezes` (nor
-  `new`). A save writes each freeze on its own: DELETE the removed ones,
-  PUT the changed ones and PATCH the new ones into the datastore root; a
-  PUT of the list would need the whole schedules container. The calendars
+  `new`). A save writes each freeze on its own: PATCH the new ones into
+  the datastore root, PUT the changed ones, then DELETE the removed ones,
+  so a day that moves to a new freeze, or out of a removed one, stays
+  frozen. A day that moves from one changed freeze to another can be open
+  between their PUTs. A PUT of the list would need the whole schedules
+  container. The save
+  reads the freezes first and stops when someone changed them since the
+  page loaded. The calendars
   hatch these days grey, one block for the schedules that share a zone.
 - Add device and Import PATCH new fleet entries. `credentials` has the
   username, the password when typed and the private key file picked, as one

@@ -1,6 +1,7 @@
 // The schedule editor's draft: a window the way a calendar event is typed
 // (starts, ends, repeat), validated into the model's time of day, date,
-// duration and weekdays, and turned into the YANG-JSON the API takes.
+// duration, weekdays, days of the month, week of the month and first and
+// last date, and turned into the YANG-JSON the API takes.
 
 import type {
   Campaign,
@@ -9,23 +10,37 @@ import type {
   FreezeJson,
   MaintenanceWindow,
   Schedule,
-  ScheduleJson
+  ScheduleJson,
+  Week
 } from '#lib/software/model.ts';
 import { formatDuration, formatTimeOfDay, formatUtcOffset } from '#lib/core/time.ts';
-import { WEEKDAYS, dateDay, dateWeekday, dayDate, type Weekday } from './occurrences';
+import { WEEKDAYS, dateDay, dateWeekday, dayDate, isMonthly, opensOn, type Weekday } from './occurrences';
 
 const DAY = 86400;
 
-/** How a window repeats. The model has a date or weekdays: an empty list
- * is every day, the presets are fixed lists. */
-export type Repeat = 'once' | 'daily' | 'weekdays' | 'weekends' | 'weekly';
+/** How a window repeats. The model has a date, days of the month or
+ * weekdays: an empty list is every day, the presets are fixed lists, and
+ * monthly takes days of the month or weekdays of a week of the month. */
+export type Repeat = 'once' | 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly';
 
 export const REPEAT_OPTIONS: { value: Repeat; label: string }[] = [
   { value: 'once', label: 'Does not repeat' },
   { value: 'daily', label: 'Every day' },
   { value: 'weekdays', label: 'Every weekday' },
   { value: 'weekends', label: 'Every weekend' },
-  { value: 'weekly', label: 'Weekly' }
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'monthly', label: 'Monthly' }
+];
+
+/** A monthly window opens on days of the month, '', or on its weekdays of
+ * a week of the month. */
+export const MONTH_OPTIONS: { value: Week | ''; label: string }[] = [
+  { value: '', label: 'Dates' },
+  { value: 'first', label: 'First' },
+  { value: 'second', label: 'Second' },
+  { value: 'third', label: 'Third' },
+  { value: 'fourth', label: 'Fourth' },
+  { value: 'last', label: 'Last' }
 ];
 
 const PRESET_DAYS: Record<'weekdays' | 'weekends', Weekday[]> = {
@@ -55,10 +70,11 @@ export function repeatOf(days: string[]): Repeat {
   return 'weekly';
 }
 
-/** The weekday list a repeat stores. */
-export function daysOfRepeat(repeat: Repeat, days: string[]): string[] {
-  if (repeat === 'daily' || repeat === 'once') return [];
-  if (repeat === 'weekly') return WEEKDAYS.filter((d) => days.includes(d));
+/** The weekday list a repeat stores; monthly stores its weekdays only
+ * with a week. */
+export function daysOfRepeat(repeat: Repeat, days: string[], week: Week | '' = ''): string[] {
+  if (repeat === 'daily' || repeat === 'once' || (repeat === 'monthly' && week === '')) return [];
+  if (repeat === 'weekly' || repeat === 'monthly') return WEEKDAYS.filter((d) => days.includes(d));
   return [...PRESET_DAYS[repeat]];
 }
 
@@ -68,11 +84,20 @@ export interface WindowDraft {
   /** The optional label as typed. */
   label: string;
   repeat: Repeat;
-  /** Picked weekdays; only 'weekly' uses them, the others keep them for
-   * a switch back. */
+  /** Picked weekdays; 'weekly', and 'monthly' with a week, use them, the
+   * others keep them for a switch back. */
   days: string[];
+  /** Picked days of the month; 'monthly' without a week uses them. */
+  monthDays: number[];
+  /** Week of the month; '' for days of the month. Only 'monthly' uses
+   * it, with the picked weekdays, or every day of the week without any. */
+  week: Week | '';
   /** Local date YYYY-MM-DD; only 'once' uses it. */
   date: string;
+  /** First and last local day the window opens on, YYYY-MM-DD; '' for no
+   * bound. A stored value that is not a date stays as it is. */
+  firstDate: string;
+  lastDate: string;
   /** Local time of day, HH:MM. */
   at: string;
   /** Local time of day the window closes, HH:MM, endDay days after it
@@ -106,9 +131,14 @@ export function windowDraft(w: MaintenanceWindow): WindowDraft {
   return {
     id: w.id,
     label: w.description,
-    repeat: w.date ? 'once' : repeatOf(w.days),
+    repeat: w.date ? 'once' : isMonthly(w) ? 'monthly' : repeatOf(w.days),
     days: [...w.days],
+    monthDays: [...w.monthDays],
+    // Days of the month win over a week, as in the planner.
+    week: w.date || w.monthDays.length > 0 ? '' : w.week,
     date: w.date,
+    firstDate: w.firstDate,
+    lastDate: w.lastDate,
     at: formatTimeOfDay(w.at),
     end: formatTimeOfDay(endAbs % DAY),
     endDay: Math.floor(endAbs / DAY),
@@ -117,7 +147,18 @@ export function windowDraft(w: MaintenanceWindow): WindowDraft {
 }
 
 export function newWindowDraft(id: number, at = 79200): WindowDraft {
-  return windowDraft({ id, description: '', at, date: '', duration: 4 * 3600, days: [] });
+  return windowDraft({
+    id,
+    description: '',
+    at,
+    date: '',
+    duration: 4 * 3600,
+    days: [],
+    monthDays: [],
+    week: '',
+    firstDate: '',
+    lastDate: ''
+  });
 }
 
 export function freezeDraft(f: Freeze): FreezeDraft {
@@ -200,16 +241,37 @@ function withLength(w: WindowDraft): WindowDraft {
 }
 
 /** A new repeat. Does not repeat starts on `date` unless the row has a
- * date; weekly starts from the days the preset had, or the date's
- * weekday. */
+ * date, and drops the first and last date. Weekly starts from the days of a preset, or else the days picked
+ * before. With none, it starts on the weekday of the row's date, or of
+ * `date`. Monthly starts on the day of the month of the row's date, or
+ * else of `date`. */
 export function withRepeat(w: WindowDraft, repeat: Repeat, date: string): WindowDraft {
   let days = w.days;
+  let monthDays = w.monthDays;
   if (repeat === 'weekly' && w.repeat !== 'weekly') {
-    const day = dateDay(w.date);
-    if (w.repeat !== 'once') days = daysOfRepeat(w.repeat, w.days);
-    else if (days.length === 0 && day !== null) days = [WEEKDAYS[dateWeekday(day)]];
+    if (w.repeat === 'weekdays' || w.repeat === 'weekends') days = daysOfRepeat(w.repeat, w.days);
+    const day = dateDay(w.repeat === 'once' ? w.date : date);
+    if (days.length === 0 && day !== null) days = [WEEKDAYS[dateWeekday(day)]];
   }
-  return { ...w, repeat, days, date: repeat === 'once' && !w.date ? date : w.date };
+  if (repeat === 'monthly' && monthDays.length === 0) {
+    const from = w.repeat === 'once' && dateDay(w.date) !== null ? w.date : date;
+    monthDays = [Number(from.slice(8, 10))].filter((d) => d >= 1 && d <= 31);
+  }
+  const bounds = repeat === 'once' && w.repeat !== 'once' ? { firstDate: '', lastDate: '' } : {};
+  return { ...w, repeat, days, monthDays, date: repeat === 'once' && !w.date ? date : w.date, ...bounds };
+}
+
+/** A new week of the month: weekdays need one picked, the one of `date` by
+ * default. */
+export function withWeek(w: WindowDraft, week: Week | '', date: string): WindowDraft {
+  const day = dateDay(date);
+  const days = week !== '' && w.days.length === 0 && day !== null ? [WEEKDAYS[dateWeekday(day)]] : w.days;
+  return { ...w, week, days };
+}
+
+export function withMonthDayToggled(w: WindowDraft, day: number): WindowDraft {
+  const monthDays = w.monthDays.includes(day) ? w.monthDays.filter((d) => d !== day) : [...w.monthDays, day];
+  return { ...w, monthDays: monthDays.sort((a, b) => a - b) };
 }
 
 /** Today's local date in a schedule's zone. */
@@ -270,48 +332,108 @@ export function utcOffsetOptions(current: number): { value: string; label: strin
 export interface DraftValidation {
   ok: boolean;
   /** By field: name, window.<id>.at, window.<id>.date, window.<id>.end,
-   * window.<id>.days, freeze.<id>.start, freeze.<id>.end. */
+   * window.<id>.days, window.<id>.firstDate, window.<id>.lastDate,
+   * freeze.<id>.start, freeze.<id>.end. */
   errors: Record<string, string>;
   warnings: string[];
 }
 
+/** Whether the first to last dates of two rules share a day; no bound is
+ * open-ended. */
+function datesOverlap(a: MaintenanceWindow, b: MaintenanceWindow): boolean {
+  const lo = (x: MaintenanceWindow) => dateDay(x.firstDate) ?? -Infinity;
+  const hi = (x: MaintenanceWindow) => dateDay(x.lastDate) ?? Infinity;
+  return Math.max(lo(a), lo(b)) <= Math.min(hi(a), hi(b));
+}
+
+/** "1st", "2nd", "11th", "23rd". */
+function ordinal(n: number): string {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${suffix}`;
+}
+
+/** "a, b and c". */
+function listText(items: string[]): string {
+  return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : (items[0] ?? '');
+}
+
+/** "every day", "on Fri", "on weekdays". */
+function weekdaysWhen(days: string[]): string {
+  if (days.length === 7) return 'every day';
+  const text = daysText(days);
+  return `on ${/^Week/.test(text) ? text.toLowerCase() : text}`;
+}
+
 /** "Window 2 opens at the same time as window 1 on Fri." when window i
- * opens on a day at the same time as an earlier one; the planner would
- * count only the longer. '' when it does not. A one-time window may open
- * with a repeating one: the longer counts that day, e.g. a long window
- * for one weekend. */
+ * opens on a day at the same time as an earlier one of its kind; the
+ * planner would count only the longer. '' when it does not. A one-time
+ * window may open with a repeating one, and a monthly one with a weekly
+ * one or a monthly one of the other kind. Then the longer counts that
+ * day, e.g. a long window for one weekend a month. */
 function sameStartError(windows: (MaintenanceWindow | null)[], i: number): string {
   const w = windows[i];
   if (!w) return '';
   const days = (x: MaintenanceWindow) => (x.days.length === 0 ? [...WEEKDAYS] : x.days);
+  const same = (j: number, when: string) =>
+    `Window ${i + 1} opens at the same time as window ${j + 1}${when ? ` ${when}` : ''}.`;
   for (let j = 0; j < i; j++) {
     const o = windows[j];
     if (!o || o.at !== w.at) continue;
     if (w.date || o.date) {
-      if (w.date === o.date) return `Window ${i + 1} opens at the same time as window ${j + 1}.`;
+      if (w.date === o.date) return same(j, '');
       continue;
     }
+    if (isMonthly(w) !== isMonthly(o) || !datesOverlap(w, o)) continue;
+    if (w.monthDays.length > 0 || o.monthDays.length > 0) {
+      const common = w.monthDays.filter((d) => o.monthDays.includes(d));
+      if (common.length > 0) return same(j, `on the ${listText(common.map(ordinal))}`);
+      continue;
+    }
+    if (w.week !== o.week) continue;
     const common = WEEKDAYS.filter((d) => days(w).includes(d) && days(o).includes(d));
     if (common.length === 0) continue;
-    const text = daysText(common);
-    const when = common.length === 7 ? 'every day' : `on ${/^Week/.test(text) ? text.toLowerCase() : text}`;
-    return `Window ${i + 1} opens at the same time as window ${j + 1} ${when}.`;
+    return same(j, `${w.week ? `in the ${w.week} week ` : ''}${weekdaysWhen(common)}`);
   }
   return '';
+}
+
+/** Why a window with first or last dates opens on none of its days, and
+ * on which field; null when it opens. The planner would make no window
+ * of it. */
+function neverOpensError(w: MaintenanceWindow | null): { field: 'date' | 'lastDate'; text: string } | null {
+  if (!w) return null;
+  if (w.date) {
+    const day = dateDay(w.date);
+    return day !== null && !opensOn(w, day) ? { field: 'date', text: 'Not within its From and until dates.' } : null;
+  }
+  const first = dateDay(w.firstDate);
+  const last = dateDay(w.lastDate);
+  if (first === null || last === null) return null;
+  // Every repeat opens at least once a year.
+  for (let day = first; day <= Math.min(last, first + 366); day++) if (opensOn(w, day)) return null;
+  return { field: 'lastDate', text: 'It repeats on none of these days.' };
 }
 
 // /schedules/new and /schedules/freezes are pages, not schedules.
 const RESERVED_NAMES = ['new', 'freezes'];
 
+/** Why a picked date YYYY-MM-DD does not do; '' when it does. A date
+ * input takes a typed 27 as the year 0027. */
+function dateError(text: string): string {
+  if (dateDay(text) === null) return `${text} is not a date.`;
+  return text < '2000' ? 'A year like 2027.' : '';
+}
+
 /** By field: freeze.<id>.start, freeze.<id>.end. */
 export function freezeErrors(freezes: FreezeDraft[]): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const f of freezes) {
-    const first = dateDay(f.start);
-    const last = dateDay(f.end);
-    if (first === null) errors[`freeze.${f.id}.start`] = 'Pick the first day.';
-    if (last === null) errors[`freeze.${f.id}.end`] = 'Pick the last day.';
-    else if (first !== null && last < first) errors[`freeze.${f.id}.end`] = 'Ends before it starts.';
+    const startError = f.start ? dateError(f.start) : 'Pick the first day.';
+    const endError = f.end ? dateError(f.end) : 'Pick the last day.';
+    if (startError) errors[`freeze.${f.id}.start`] = startError;
+    if (endError) errors[`freeze.${f.id}.end`] = endError;
+    else if (!startError && f.end < f.start) errors[`freeze.${f.id}.end`] = 'Ends before it starts.';
   }
   return errors;
 }
@@ -338,8 +460,9 @@ export function validateScheduleDraft(
   }
   const parsed = draft.windows.map(draftWindow);
   draft.windows.forEach((w, i) => {
-    if (w.repeat === 'once' && dateDay(w.date) === null) {
-      errors[`window.${w.id}.date`] = 'Pick the date.';
+    if (w.repeat === 'once') {
+      const dateErr = w.date ? dateError(w.date) : 'Pick the date.';
+      if (dateErr) errors[`window.${w.id}.date`] = dateErr;
     }
     if (parseTimeOfDay(w.at) === null) {
       errors[`window.${w.id}.at`] = 'A time of day like 22:00.';
@@ -358,6 +481,18 @@ export function validateScheduleDraft(
     if (w.repeat === 'weekly' && w.days.length === 0) {
       errors[`window.${w.id}.days`] = 'Pick at least one day.';
     }
+    if (w.repeat === 'monthly' && w.week === '' && w.monthDays.length === 0) {
+      errors[`window.${w.id}.days`] = 'Pick at least one date.';
+    }
+    const firstError = w.firstDate ? dateError(w.firstDate) : '';
+    const lastError = w.lastDate ? dateError(w.lastDate) : '';
+    if (firstError) errors[`window.${w.id}.firstDate`] = firstError;
+    if (lastError) errors[`window.${w.id}.lastDate`] = lastError;
+    else if (!firstError && w.firstDate && w.lastDate && w.lastDate < w.firstDate) {
+      errors[`window.${w.id}.lastDate`] = 'Ends before it starts.';
+    }
+    const never = neverOpensError(parsed[i]);
+    if (never) errors[`window.${w.id}.${never.field}`] ??= never.text;
   });
   Object.assign(errors, freezeErrors(draft.freezes));
   if (draft.windows.length === 0) {
@@ -372,16 +507,29 @@ export function draftWindow(w: WindowDraft): MaintenanceWindow | null {
   const at = parseTimeOfDay(w.at);
   const duration = draftDuration(w);
   if (at === null || duration === null || duration <= 0) return null;
-  if (w.repeat === 'weekly' && w.days.length === 0) return null;
+  const monthly = w.repeat === 'monthly';
+  const week = monthly ? w.week : '';
+  const days = daysOfRepeat(w.repeat, w.days, week);
+  if (w.repeat === 'weekly' && days.length === 0) return null;
+  if (monthly && week === '' && w.monthDays.length === 0) return null;
   const once = w.repeat === 'once';
   if (once && dateDay(w.date) === null) return null;
+  // A bound that is not a date opens the window never, as in the planner;
+  // the row stays out of the preview until it is fixed.
+  const { firstDate, lastDate } = w;
+  if ((firstDate && dateDay(firstDate) === null) || (lastDate && dateDay(lastDate) === null)) return null;
+  if (firstDate && lastDate && lastDate < firstDate) return null;
   return {
     id: w.id,
     description: w.label.trim(),
     at,
     date: once ? w.date : '',
     duration,
-    days: daysOfRepeat(w.repeat, w.days)
+    days,
+    monthDays: monthly && week === '' ? [...w.monthDays].sort((a, b) => a - b) : [],
+    week,
+    firstDate,
+    lastDate
   };
 }
 
@@ -428,7 +576,22 @@ export function draftFreezes(rows: FreezeDraft[]): Freeze[] {
  * does not, and the rows in any order. */
 export function draftKey(draft: ScheduleDraft): string {
   const rows = draft.windows.map((w) =>
-    JSON.stringify(draftWindow(w) ?? [w.id, w.label, w.at.trim(), w.end.trim(), w.endDay, w.repeat, w.days, w.date])
+    JSON.stringify(
+      draftWindow(w) ?? [
+        w.id,
+        w.label,
+        w.at.trim(),
+        w.end.trim(),
+        w.endDay,
+        w.repeat,
+        w.days,
+        w.monthDays,
+        w.week,
+        w.date,
+        w.firstDate,
+        w.lastDate
+      ]
+    )
   );
   return JSON.stringify([draft.name.trim(), draft.utcOffset, rows.sort(), freezesKey(draft.freezes)]);
 }
@@ -454,6 +617,10 @@ export function scheduleToJson(s: Schedule): ScheduleJson {
       if (w.description) entry.description = w.description;
       if (w.date) entry.date = w.date;
       if (w.days.length > 0) entry.day = [...w.days];
+      if (w.monthDays.length > 0) entry['month-day'] = [...w.monthDays];
+      if (w.week) entry.week = w.week;
+      if (w.firstDate) entry['first-date'] = w.firstDate;
+      if (w.lastDate) entry['last-date'] = w.lastDate;
       return entry;
     })
   };
@@ -475,11 +642,17 @@ export function scheduleCreatePatch(s: Schedule): { 'maintenance:schedules': { s
 
 /** "Every day", "Weekdays", "Weekends", "Tue–Thu", "Mon, Wed". */
 export function daysText(days: string[]): string {
-  const idx = WEEKDAYS.map((d, i) => (days.includes(d) ? i : -1)).filter((i) => i >= 0);
-  if (idx.length === 0 || idx.length === 7) return 'Every day';
+  const count = WEEKDAYS.filter((d) => days.includes(d)).length;
+  if (count === 0 || count === 7) return 'Every day';
   const repeat = repeatOf(days);
   if (repeat === 'weekdays') return 'Weekdays';
   if (repeat === 'weekends') return 'Weekends';
+  return dayListText(days);
+}
+
+/** "Mon–Fri", "Sat, Sun", "Mon, Wed". */
+function dayListText(days: string[]): string {
+  const idx = WEEKDAYS.map((d, i) => (days.includes(d) ? i : -1)).filter((i) => i >= 0);
   // Runs of three or more days read as a range.
   const parts: string[] = [];
   for (let i = 0; i < idx.length; ) {
@@ -505,19 +678,42 @@ export function dateText(date: string): string {
   return `${DAY_NAMES[WEEKDAYS[dateWeekday(day)]]} ${d} ${MONTHS[m - 1]} ${y}`;
 }
 
+/** "Monthly 1, 15", "Second Tue", "Last Sat, Sun", "First week". */
+function monthText(w: MaintenanceWindow): string {
+  if (w.monthDays.length > 0) return `Monthly ${w.monthDays.join(', ')}`;
+  const week = w.week.charAt(0).toUpperCase() + w.week.slice(1);
+  const count = WEEKDAYS.filter((d) => w.days.includes(d)).length;
+  return count === 0 || count === 7 ? `${week} week` : `${week} ${dayListText(w.days)}`;
+}
+
+/** " from 1 Jan 2027 until 30 Jun 2027", " until 30 Jun 2027"; '' without
+ * bounds. */
+function datesText(w: MaintenanceWindow): string {
+  return (
+    (w.firstDate ? ` from ${shortDateText(w.firstDate)}` : '') + (w.lastDate ? ` until ${shortDateText(w.lastDate)}` : '')
+  );
+}
+
 /** "Tue–Thu 22:00–02:00", "Fri 20:00 – Sun 08:00", "Every day
- * 22:00–06:00 +2 days", "Sat 5 Dec 2026 02:00–08:00". An end before the
- * start reads as the next day; a later end is spelled out. */
+ * 22:00–06:00 +2 days", "Sat 5 Dec 2026 02:00–08:00", "Second Tue
+ * 22:00–02:00 from 1 Jan 2027". An end before the start reads as the next
+ * day; a later end is spelled out. */
 export function windowText(w: MaintenanceWindow): string {
   const endAbs = w.at + w.duration;
   const endDay = Math.floor(endAbs / DAY);
   const end = formatTimeOfDay(endAbs % DAY);
-  const days = w.date ? dateText(w.date) : daysText(w.days);
-  if (endDay === 0 || (endDay === 1 && endAbs % DAY < w.at)) return `${days} ${formatTimeOfDay(w.at)}–${end}`;
+  const days = w.date ? dateText(w.date) : isMonthly(w) ? monthText(w) : daysText(w.days);
+  const bounds = w.date ? '' : datesText(w);
+  if (endDay === 0 || (endDay === 1 && endAbs % DAY < w.at)) return `${days} ${formatTimeOfDay(w.at)}–${end}${bounds}`;
   const once = w.date ? dateDay(w.date) : null;
-  const one = once !== null ? dateWeekday(once) : w.days.length === 1 ? WEEKDAYS.indexOf(w.days[0] as Weekday) : -1;
-  if (one >= 0) return `${days} ${formatTimeOfDay(w.at)} – ${DAY_NAMES[WEEKDAYS[(one + endDay) % 7]]} ${end}`;
-  return `${days} ${formatTimeOfDay(w.at)}–${end} +${endDay} day${endDay === 1 ? '' : 's'}`;
+  const one =
+    once !== null
+      ? dateWeekday(once)
+      : w.days.length === 1 && w.monthDays.length === 0
+        ? WEEKDAYS.indexOf(w.days[0] as Weekday)
+        : -1;
+  if (one >= 0) return `${days} ${formatTimeOfDay(w.at)} – ${DAY_NAMES[WEEKDAYS[(one + endDay) % 7]]} ${end}${bounds}`;
+  return `${days} ${formatTimeOfDay(w.at)}–${end} +${endDay} day${endDay === 1 ? '' : 's'}${bounds}`;
 }
 
 /** "5 Dec 2026"; the text itself when it is not a date. */

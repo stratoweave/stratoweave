@@ -1,15 +1,24 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
+
   import {
+    PLANNER_DAYS,
     SNAP_S,
     calendarOccurrences,
     dayBlocks,
     frozenBlocks,
+    hourOf,
     localDays,
     moveRule,
+    nextFreezeStart,
+    nextOpening,
+    pageStart,
     resizeRule,
     ruleForSpan,
     snapTime,
+    timeOfHour,
     type Block,
+    type DayColumn,
     type FrozenBlock,
     type Occurrence
   } from '#lib/maintenance/occurrences.ts';
@@ -35,6 +44,12 @@
     onrulechange?: (from: MaintenanceWindow, to: MaintenanceWindow) => void;
     /** Dragging over an empty stretch of a day adds a rule. */
     onrulecreate?: (rule: MaintenanceWindow) => void;
+    /** The first day shown, in days after today. */
+    start?: number;
+    /** What the button after the arrows jumps to. */
+    seek?: 'window' | 'freeze';
+    /** Shown under the dates and the arrows. */
+    children?: Snippet;
   }
 
   let {
@@ -46,7 +61,10 @@
     legend = true,
     hourPx = 22,
     onrulechange,
-    onrulecreate
+    onrulecreate,
+    start = $bindable(0),
+    seek = 'window',
+    children
   }: Props = $props();
 
   // A week of the viewer's local days, hours down the side. Each window
@@ -96,7 +114,23 @@
   let draggedRule = $derived(drag && drag.kind !== 'create' ? drag.proposed : null);
 
   let palette = $derived(colors ?? scheduleColors(schedules.map((s) => s.name)));
-  let columns = $derived(localDays(now, days));
+  // The pages reach as far as the planner looks, and not before today.
+  let lastStart = $derived(Math.floor((PLANNER_DAYS - 1) / days) * days);
+  let first = $derived(Math.min(Math.max(start, 0), lastStart));
+  let columns = $derived(localDays(now, days, first));
+  let rangeText = $derived(
+    new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).formatRange(
+      new Date(columns[0].start * 1000),
+      new Date((columns[columns.length - 1].end - 1) * 1000)
+    )
+  );
+  // The page with the next window, or freeze, after the days shown.
+  let nextPage = $derived.by(() => {
+    const end = columns[columns.length - 1].end;
+    const t = seek === 'freeze' ? nextFreezeStart(schedules, end) : nextOpening(schedules, end, now);
+    const page = t === null ? null : pageStart(now, t, days);
+    return page !== null && page <= lastStart ? page : null;
+  });
   let blocks = $derived(dayBlocks(calendarOccurrences(shown, columns), columns));
   let perDay = $derived(columns.map((_, i) => blocks.filter((b) => b.day === i)));
   // Frozen days are hatched under the windows: in the schedule's colour,
@@ -119,16 +153,23 @@
     return -1;
   });
 
+  function goTo(page: number): void {
+    stop();
+    start = Math.min(Math.max(page, 0), lastStart);
+  }
+
   function colorOf(name: string): string {
     return palette.get(name) ?? SCHEDULE_COLOR_OTHER;
   }
 
-  function top(b: Block, colStart: number): number {
-    return ((b.start - colStart) / 3600) * hourPx;
+  // Times sit on the hour lines by the wall clock, also on a
+  // daylight-saving day.
+  function yOf(t: number, col: DayColumn): number {
+    return hourOf(t, col) * hourPx;
   }
 
-  function height(b: Block): number {
-    return Math.max(4, ((b.end - b.start) / 3600) * hourPx - 2);
+  function height(b: Block, col: DayColumn): number {
+    return Math.max(4, yOf(b.end, col) - yOf(b.start, col) - 2);
   }
 
   /** "Wed 23": the weekday and the day of the month fit a narrow column;
@@ -166,9 +207,9 @@
     return col;
   }
 
-  function timeAt(col: number, y: number): number {
+  function timeAt(col: number, clientY: number): number {
     const r = dayEls()[col].getBoundingClientRect();
-    return columns[col].start + Math.min(Math.max((y - r.top) / hourPx, 0), 24) * 3600;
+    return timeOfHour(columns[col], Math.min(Math.max((clientY - r.top) / hourPx, 0), 24));
   }
 
   function onPointerDown(event: PointerEvent): void {
@@ -291,7 +332,15 @@
     }
     const p = d.proposed;
     const r = d.occ.rule;
-    if (p && (p.at !== r.at || p.duration !== r.duration || p.days.join() !== r.days.join())) {
+    if (
+      p &&
+      (p.at !== r.at ||
+        p.duration !== r.duration ||
+        p.date !== r.date ||
+        p.days.join() !== r.days.join() ||
+        p.firstDate !== r.firstDate ||
+        p.lastDate !== r.lastDate)
+    ) {
       onrulechange?.(r, p);
     }
   }
@@ -339,6 +388,43 @@
   });
 </script>
 
+<div class="cal-head">
+  <h2 class="panel-title">{rangeText}</h2>
+  <div class="cal-nav">
+    <button
+      class="btn btn-secondary btn-sm"
+      type="button"
+      aria-label="Previous week"
+      disabled={first <= 0}
+      onclick={() => goTo(first - days)}
+    >
+      ‹
+    </button>
+    <button class="btn btn-secondary btn-sm" type="button" disabled={first <= 0} onclick={() => goTo(0)}>Today</button>
+    <button
+      class="btn btn-secondary btn-sm"
+      type="button"
+      aria-label="Next week"
+      disabled={first >= lastStart}
+      onclick={() => goTo(first + days)}
+    >
+      ›
+    </button>
+    <button
+      class="btn btn-secondary btn-sm"
+      type="button"
+      disabled={nextPage === null}
+      title={nextPage === null ? `None later in the next ${PLANNER_DAYS} days` : undefined}
+      onclick={() => nextPage !== null && goTo(nextPage)}
+    >
+      {seek === 'freeze' ? 'Next freeze' : 'Next window'} ›
+    </button>
+  </div>
+  {#if children}
+    <div class="cal-extra">{@render children()}</div>
+  {/if}
+</div>
+
 <!-- Without links the calendar is a picture: the schedule editor's rules
      and its table of upcoming windows say the same for a screen reader. -->
 <div
@@ -370,14 +456,14 @@
         <div
           class="frozen"
           title={drag ? undefined : describeFrozen(f)}
-          style:top={`${((f.start - col.start) / 3600) * hourPx}px`}
-          style:height={`${((f.end - f.start) / 3600) * hourPx}px`}
+          style:top={`${yOf(f.start, col)}px`}
+          style:height={`${yOf(f.end, col) - yOf(f.start, col)}px`}
           style:--frozen={f.shared ? 'var(--sw-text-muted)' : colorOf(f.schedules[0])}
         ></div>
       {/each}
       {#each perDay[i] as b, j (`${b.occurrence.schedule}#${b.occurrence.rule.id}@${b.occurrence.start}`)}
         {@const color = colorOf(b.occurrence.schedule)}
-        {@const h = height(b)}
+        {@const h = height(b, col)}
         {@const dragged = draggedRule !== null && b.occurrence.rule === draggedRule}
         <!-- A window already closed fades in its fill, not its text, which
              keeps full contrast. -->
@@ -390,7 +476,7 @@
           href={hrefFor ? hrefFor(b.occurrence.schedule) : undefined}
           title={drag ? undefined : describe(b)}
           aria-label={hrefFor ? describe(b) : undefined}
-          style:top={`${top(b, col.start)}px`}
+          style:top={`${yOf(b.start, col)}px`}
           style:height={`${h}px`}
           style:left={`calc(${(b.lane / b.lanes) * 100}% + 2px)`}
           style:width={`calc(${100 / b.lanes}% - 5px)`}
@@ -411,7 +497,7 @@
           {/if}
         </svelte:element>
         {#if dragged && i === tagCol && b.start === b.occurrence.start}
-          <span class="tag mono" class:end={i >= columns.length - 2} style:top={`${Math.max(0, top(b, col.start) - 16)}px`}>
+          <span class="tag mono" class:end={i >= columns.length - 2} style:top={`${Math.max(0, yOf(b.start, col) - 16)}px`}>
             {clockLabel(b.occurrence.start)}–{clockLabel(b.occurrence.end)}
           </span>
         {/if}
@@ -419,17 +505,17 @@
       {#if drag?.kind === 'create' && drag.moved && drag.col === i}
         {@const a = Math.min(drag.t0, drag.t1)}
         {@const z = Math.max(drag.t0, drag.t1)}
-        <div class="ghost" style:top={`${((a - col.start) / 3600) * hourPx}px`} style:height={`${((z - a) / 3600) * hourPx}px`}></div>
+        <div class="ghost" style:top={`${yOf(a, col)}px`} style:height={`${yOf(z, col) - yOf(a, col)}px`}></div>
         <span
           class="tag mono"
           class:end={i >= columns.length - 2}
-          style:top={`${Math.max(0, ((a - col.start) / 3600) * hourPx - 16)}px`}
+          style:top={`${Math.max(0, yOf(a, col) - 16)}px`}
         >
           {clockLabel(a)}–{clockLabel(z)}
         </span>
       {/if}
       {#if i === todayIndex}
-        <div class="now" style:top={`${((now - col.start) / 3600) * hourPx}px`}>
+        <div class="now" style:top={`${yOf(now, col)}px`}>
           <span class="mono">{clockLabel(now)}</span>
         </div>
       {/if}
@@ -451,6 +537,29 @@
 {/if}
 
 <style>
+  .cal-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-bottom: 12px;
+  }
+
+  .cal-head .panel-title {
+    margin: 0;
+  }
+
+  /* On the right, so that the buttons stay put while the dates change. */
+  .cal-nav {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  .cal-extra {
+    flex-basis: 100%;
+  }
+
   .cal {
     display: grid;
     grid-template-columns: 48px repeat(var(--days), minmax(0, 1fr));

@@ -11,15 +11,17 @@
   import {
     getListEntryPath,
     restconfDelete,
+    restconfGetOrNull,
     restconfPatchJson,
     restconfPutJson,
     wrapListEntryBody
   } from '#lib/core/restconf/client.ts';
   import FreezeRows from '#lib/maintenance/FreezeRows.svelte';
   import WeekCalendar from '#lib/maintenance/WeekCalendar.svelte';
-  import { PLANNER_DAYS, WEEKDAYS, occurrences } from '#lib/maintenance/occurrences.ts';
+  import { PLANNER_DAYS, WEEKDAYS, occurrences, pageStart } from '#lib/maintenance/occurrences.ts';
   import { scheduleColors } from '#lib/maintenance/palette.ts';
   import {
+    MONTH_OPTIONS,
     REPEAT_OPTIONS,
     campaignsText,
     draftDuration,
@@ -47,9 +49,11 @@
     withDayToggled,
     withEnd,
     withEndDay,
+    withMonthDayToggled,
     withRepeat,
     withRule,
     withStart,
+    withWeek,
     type Repeat,
     type ScheduleDraft,
     type ScheduleUsage,
@@ -60,7 +64,8 @@
     SCHEDULE_LIST_ROOT,
     type Freeze,
     type MaintenanceWindow,
-    type Schedule
+    type Schedule,
+    type Week
   } from '#lib/software/model.ts';
   import { clockLabel, dayLabel, formatDuration, sameLocalDay } from '#lib/core/time.ts';
 
@@ -75,7 +80,15 @@
     now: number;
   }
 
-  let { schedule, existingNames, usage, sharedFreezes, now }: Props = $props();
+  let { schedule, existingNames, usage, sharedFreezes, now: loadedAt }: Props = $props();
+
+  // The page can stay open overnight: the default dates, the calendar and
+  // the upcoming windows follow the clock.
+  let now = $state(untrack(() => loadedAt));
+  $effect(() => {
+    const timer = setInterval(() => (now = Date.now() / 1000), 60_000);
+    return () => clearInterval(timer);
+  });
 
   const isNew = untrack(() => schedule === null);
   const loaded = untrack(() => (schedule ? draftFromSchedule(schedule) : emptyDraft()));
@@ -113,7 +126,16 @@
     void goto(to);
   }
 
-  let validation = $derived(validateScheduleDraft(draft, existingNames, isNew));
+  // The From and until inputs that hold part of a date. Such an input gives
+  // '' as its value, which is no bound: saving would drop the date.
+  let unfinished = $state<string[]>([]);
+  let validation = $derived.by(() => {
+    const result = validateScheduleDraft(draft, existingNames, isNew);
+    if (unfinished.length === 0) return result;
+    const errors = { ...result.errors };
+    for (const key of unfinished) errors[key] ??= 'Finish the date or clear it.';
+    return { ...result, ok: false, errors };
+  });
   let errors = $derived(touched ? validation.errors : ({} as Record<string, string>));
 
   // The calendar follows the draft as it is typed: rows that do not parse
@@ -122,7 +144,17 @@
   let previewName = $derived(preview.name || 'new schedule');
   let previewSchedule = $derived<Schedule>({ ...preview, name: previewName, sharedFreezes });
   let colors = $derived(scheduleColors([...existingNames, previewName]));
+  const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
   let upcomingAll = $derived(occurrences(previewSchedule, now, PLANNER_DAYS, now));
+  // The calendar's first day, in days after today.
+  let calendarStart = $state(0);
+  let calendarEl: HTMLElement | null = $state(null);
+
+  // An upcoming window weeks ahead shows on the calendar, to drag.
+  function showWeekOf(t: number): void {
+    calendarStart = pageStart(now, t);
+    calendarEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
   let upcoming = $derived(upcomingAll.slice(0, 8));
 
   let usageText = $derived.by(() => {
@@ -147,6 +179,17 @@
     draft = { ...draft, windows: draft.windows.map((w) => (w.id === id ? next(w) : w)) };
   }
 
+  function hasUnfinished(id: number): boolean {
+    return unfinished.some((k) => k.startsWith(`window.${id}.`));
+  }
+
+  function setBound(id: number, field: 'firstDate' | 'lastDate', input: HTMLInputElement): void {
+    const key = `window.${id}.${field}`;
+    unfinished = [...unfinished.filter((k) => k !== key), ...(input.validity.badInput ? [key] : [])];
+    const value = input.value;
+    patchWindow(id, (x) => ({ ...x, [field]: value }));
+  }
+
   function addRule(): void {
     // Start the new window an hour after the latest one, so that it shows
     // apart on the calendar.
@@ -166,15 +209,22 @@
 
   function addRuleFromCalendar(rule: MaintenanceWindow): void {
     // A weekly window with the same start and length takes the new day
-    // instead of a second window.
+    // instead of a second window, unless it has first or last dates.
     const same = draft.windows.find((w) => {
       const window = draftWindow(w);
       return (
-        w.repeat !== 'daily' && w.repeat !== 'once' && window?.at === rule.at && window.duration === rule.duration
+        (w.repeat === 'weekly' || w.repeat === 'weekdays' || w.repeat === 'weekends') &&
+        window?.at === rule.at &&
+        window.duration === rule.duration &&
+        !window.firstDate &&
+        !window.lastDate
       );
     });
     if (same) {
-      patchWindow(same.id, (w) => withRule(w, { ...rule, id: w.id, days: [...(draftWindow(w)?.days ?? []), ...rule.days] }));
+      patchWindow(same.id, (w) => {
+        const window = draftWindow(w);
+        return window ? withRule(w, { ...window, days: [...window.days, ...rule.days] }) : w;
+      });
       void showRule(same.id, 'changed');
     } else {
       const row = windowDraft({ ...rule, id: freeWindowId(draft.windows) });
@@ -203,6 +253,8 @@
   async function removeRule(id: number): Promise<void> {
     const index = draft.windows.findIndex((w) => w.id === id);
     draft = { ...draft, windows: draft.windows.filter((w) => w.id !== id) };
+    // A new row may get the id.
+    unfinished = unfinished.filter((k) => !k.startsWith(`window.${id}.`));
     // The button is gone: focus goes on to the window that moved up into
     // its place, or to Add window after the last one.
     await tick();
@@ -237,6 +289,12 @@
       saving = true;
       statusMessage = '';
       if (isNew) {
+        // The create merges: a schedule of the name that someone else
+        // created since the page loaded would get these windows too.
+        if ((await restconfGetOrNull(getListEntryPath(SCHEDULE_LIST_ROOT, saved.name))) !== null) {
+          statusMessage = `Not saved: ${saved.name} already exists.`;
+          return;
+        }
         await restconfPatchJson(DATA_ROOT, scheduleCreatePatch(saved));
       } else {
         // PUT replaces the whole entry: a window removed here disappears,
@@ -330,7 +388,7 @@
 </div>
 
 <div class="editor">
-  <section class="card">
+  <section class="card form-card">
     <Section title="Schedule">
       <div class="grid-2">
         <FieldText
@@ -360,6 +418,8 @@
             {@const atError = errors[`window.${w.id}.date`] ?? errors[`window.${w.id}.at`]}
             {@const endError = errors[`window.${w.id}.end`]}
             {@const daysError = errors[`window.${w.id}.days`]}
+            {@const firstError = errors[`window.${w.id}.firstDate`]}
+            {@const lastError = errors[`window.${w.id}.lastDate`]}
             <div class="rule" data-rule={w.id}>
               <div class="rule-head">
                 <span class="kick">Window {index + 1}</span>
@@ -454,7 +514,47 @@
                     {/each}
                   </select>
                 </div>
-                {#if w.repeat === 'weekly'}
+                {#if w.repeat === 'monthly'}
+                  <label class="row-label" for={`w${w.id}-week`}>On</label>
+                  <div class="row-ctl">
+                    <select
+                      id={`w${w.id}-week`}
+                      class="select compact"
+                      value={w.week}
+                      onchange={(e) =>
+                        patchWindow(w.id, (x) =>
+                          withWeek(
+                            x,
+                            e.currentTarget.value as Week | '',
+                            nextDate(now, draft.utcOffset, parseTimeOfDay(x.at))
+                          )
+                        )}
+                    >
+                      {#each MONTH_OPTIONS as option (option.value)}
+                        <option value={option.value}>{option.label}</option>
+                      {/each}
+                    </select>
+                  </div>
+                  {#if w.week === ''}
+                    <div class="row-ctl days" role="group" aria-label={`Window ${index + 1} dates`}>
+                      {#each MONTH_DAYS as day (day)}
+                        <button
+                          class="day-toggle"
+                          class:on={w.monthDays.includes(day)}
+                          type="button"
+                          aria-pressed={w.monthDays.includes(day)}
+                          onclick={() => {
+                            patchWindow(w.id, (x) => withMonthDayToggled(x, day));
+                            touched = true;
+                          }}
+                        >
+                          {day}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                {/if}
+                {#if w.repeat === 'weekly' || (w.repeat === 'monthly' && w.week !== '')}
                   <div class="row-ctl days" role="group" aria-label={`Window ${index + 1} weekdays`}>
                     {#each WEEKDAYS as day (day)}
                       <button
@@ -471,7 +571,38 @@
                       </button>
                     {/each}
                   </div>
-                  {#if daysError}<small class="row-error">{daysError}</small>{/if}
+                {/if}
+                {#if daysError}<small class="row-error">{daysError}</small>{/if}
+
+                <!-- A one-time window shows its first and last date only when
+                     it has one from the API. -->
+                {#if w.repeat !== 'once' || w.firstDate || w.lastDate || hasUnfinished(w.id)}
+                  <label class="row-label" for={`w${w.id}-first`}>From</label>
+                  <div class="row-ctl wrap">
+                    <input
+                      id={`w${w.id}-first`}
+                      type="date"
+                      class="input mono date range"
+                      class:has-error={!!firstError}
+                      aria-invalid={firstError ? 'true' : undefined}
+                      value={w.firstDate}
+                      oninput={(e) => setBound(w.id, 'firstDate', e.currentTarget)}
+                      onblur={() => (touched = true)}
+                    />
+                    <label class="until" for={`w${w.id}-last`}>until</label>
+                    <input
+                      id={`w${w.id}-last`}
+                      type="date"
+                      class="input mono date range"
+                      class:has-error={!!lastError}
+                      aria-invalid={lastError ? 'true' : undefined}
+                      value={w.lastDate}
+                      oninput={(e) => setBound(w.id, 'lastDate', e.currentTarget)}
+                      onblur={() => (touched = true)}
+                    />
+                  </div>
+                  {#if firstError}<small class="row-error">{firstError}</small>{/if}
+                  {#if lastError && lastError !== firstError}<small class="row-error">{lastError}</small>{/if}
                 {/if}
               </div>
             </div>
@@ -505,23 +636,24 @@
   </section>
 
   <section class="card">
-    <div class="grids-head">
-      <h2 class="panel-title">Next seven days</h2>
-      <!-- A touch has to be held before it drags: a swipe scrolls. -->
-      <span class="hint">
-        <span class="drag-fine">Drag</span><span class="drag-coarse">Hold, then drag</span> to add, move or resize
-        windows · local time
-      </span>
+    <div bind:this={calendarEl}>
+      <WeekCalendar
+        schedules={[previewSchedule]}
+        {now}
+        {colors}
+        legend={false}
+        hourPx={28}
+        onrulechange={changeRuleFromCalendar}
+        onrulecreate={addRuleFromCalendar}
+        bind:start={calendarStart}
+      >
+        <!-- A touch has to be held before it drags: a swipe scrolls. -->
+        <span class="hint">
+          <span class="drag-fine">Drag</span><span class="drag-coarse">Hold, then drag</span> to add, move or resize
+          windows · local time
+        </span>
+      </WeekCalendar>
     </div>
-    <WeekCalendar
-      schedules={[previewSchedule]}
-      {now}
-      {colors}
-      legend={false}
-      hourPx={28}
-      onrulechange={changeRuleFromCalendar}
-      onrulecreate={addRuleFromCalendar}
-    />
     <p class="sr-only" role="status">{calendarMessage}</p>
     <h2 class="panel-title upcoming-title">Upcoming windows</h2>
     {#if upcoming.length === 0}
@@ -540,7 +672,11 @@
           <tbody>
             {#each upcoming as o (`${o.rule.id}@${o.start}`)}
               <tr>
-                <td class="mono">{dayLabel(o.start)} {clockLabel(o.start)}</td>
+                <td class="mono">
+                  <button class="link-button" type="button" onclick={() => showWeekOf(o.start)}>
+                    {dayLabel(o.start)} {clockLabel(o.start)}
+                  </button>
+                </td>
                 <td class="mono">{sameLocalDay(o.start, o.end) ? '' : `${dayLabel(o.end)} `}{clockLabel(o.end)}</td>
                 <td class="mono right">{formatDuration(o.end - o.start)}</td>
                 <td class="hint">{labelledWindowText(o.rule)}</td>
@@ -720,6 +856,23 @@
     min-width: 160px;
   }
 
+  /* From and until share the row, each date half of it; on a phone until
+     goes to the next line. */
+  .wrap {
+    flex-wrap: wrap;
+  }
+
+  .range {
+    width: auto;
+    flex: 1 1 128px;
+    min-width: 128px;
+  }
+
+  .until {
+    font-size: var(--sw-text-xs);
+    color: var(--sw-text-muted);
+  }
+
   .label {
     flex: 1;
     min-width: 0;
@@ -754,6 +907,12 @@
     color: var(--sw-accent);
   }
 
+  /* The sections' lines get the space above them that they have below. */
+  .form-card {
+    display: grid;
+    gap: 20px;
+  }
+
   .rule-actions {
     display: flex;
     align-items: center;
@@ -766,18 +925,24 @@
     color: var(--sw-warning);
   }
 
-  .grids-head {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 4px 12px;
-    margin-bottom: 12px;
-  }
-
   .panel-title {
     margin: 0;
     font-size: var(--sw-text-md);
+  }
+
+  /* An upcoming window's time shows its week on the calendar. */
+  .link-button {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--sw-accent-bright);
+    font: inherit;
+    text-align: inherit;
+    cursor: pointer;
+  }
+
+  .link-button:hover {
+    text-decoration: underline;
   }
 
   .upcoming-title {
