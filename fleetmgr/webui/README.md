@@ -393,6 +393,9 @@ campaign runs again. The campaign's header counts its failures against
 `failure-budget`, in whole devices as the campaign rounds them: amber
 when two more failures, or a fifth of the budget, would stop it, and red
 once more have failed than it allows, when no more devices start.
+A campaign in run that is over its budget then shows as over budget in
+place of running, on its page and in the campaigns list, which reads each
+campaign's `failure-budget` for it.
 
 With `allow-staging` (Prepare ahead), members copy their image before
 their window. A member's prepare is scheduled, preparing, retrying,

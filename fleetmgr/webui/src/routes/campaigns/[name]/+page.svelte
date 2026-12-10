@@ -525,8 +525,8 @@
     disabled: busy
   });
 
-  // The pill by the name says whether it runs, is planned, is paused or
-  // was complete; this line says what goes on.
+  // The pill by the name says whether it runs, is over its failure budget,
+  // is planned, is paused or was complete; this line says what goes on.
   let summary = $derived.by(() => {
     const c = campaign;
     if (!c) return '';
@@ -741,7 +741,7 @@
     <div>
       <div class="title">
         <h1>{campaign.name}</h1>
-        <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} {completed} {now} />
+        <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} {completed} {budget} {now} />
         <AlarmsPill alarms={planAlarms} {held} onheld={showHeld} />
       </div>
       {#if summary}

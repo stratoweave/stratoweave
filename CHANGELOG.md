@@ -352,6 +352,9 @@
 - The web UI shows a complete campaign as complete, and no longer also as
   running, on the campaign page and the campaigns list, and no longer
   counts it among the running campaigns.
+- The web UI shows a running campaign that is over its failure budget as
+  over budget, in red, on the campaign page and the campaigns list, and
+  no longer counts it among the running campaigns.
 
 ### Dependencies
 

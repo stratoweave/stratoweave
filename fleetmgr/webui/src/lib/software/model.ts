@@ -46,9 +46,9 @@ export const CAMPAIGN_MEMBERS = `${SOFTWARE_ROOT}?content=config&fields=upgrade-
 export const CAMPAIGN_OWNERS = `${SOFTWARE_ROOT}?fields=upgrade-campaign(name;device/name;state/device-status(device;freed))`;
 /** The campaigns with their names and the images their devices use. */
 export const CAMPAIGN_IMAGES = `${SOFTWARE_ROOT}?content=config&fields=upgrade-campaign(name;device/image)`;
-/** Every campaign with its admin state and the names of its devices, not
- * their images. */
-export const CAMPAIGN_LIST = `${SOFTWARE_ROOT}?content=config&fields=upgrade-campaign(name;admin-state;device/name)`;
+/** Every campaign with its admin state, its failure budget and the names
+ * of its devices, not their images. */
+export const CAMPAIGN_LIST = `${SOFTWARE_ROOT}?content=config&fields=upgrade-campaign(name;admin-state;failure-budget;device/name)`;
 
 export type AdminState = 'plan' | 'run';
 
@@ -392,10 +392,17 @@ export const STATUS_LABEL: Record<KnownStatus, string> = {
 };
 
 /** How a campaign's admin-state reads: plan before it first ran is
- * planned, plan after it is paused. A campaign that completed is complete. */
-export function modeLabel(state: AdminState, runSince: number | null, completed: number | null = null): string {
+ * planned, plan after it is paused. A campaign that completed is complete,
+ * and one in run that more members failed than its budget allows starts
+ * none, so it is over budget. */
+export function modeLabel(
+  state: AdminState,
+  runSince: number | null,
+  completed: number | null = null,
+  overBudget = false
+): string {
   if (completed !== null) return 'complete';
-  if (state === 'run') return 'running';
+  if (state === 'run') return overBudget ? 'over budget' : 'running';
   return runSince === null ? 'planned' : 'paused';
 }
 
