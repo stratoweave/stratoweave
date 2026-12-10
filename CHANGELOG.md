@@ -328,10 +328,11 @@
   budget in its header ("5 of 11 allowed failures"), amber near the
   limit and red over it.
 - The web UI's campaign page shows its progress as one bar and one line
-  of counts under its header, in place of the progress card, with the
-  line of why devices are held under it.
-- The web UI's campaign page folds the plan's alarms into one line, which
-  opens to the list.
+  of counts under its header, in place of the progress card.
+- The web UI's campaign page shows the plan's alarms as a pill next to
+  the campaign's state, with a bell and their count. It opens to the
+  alarms and the held devices by why they are held, and each reason
+  lists its devices in the device table.
 - The web UI's campaign page lists the failed devices right under the
   plan. A device whose rollback failed too comes first, as rollback
   failed.

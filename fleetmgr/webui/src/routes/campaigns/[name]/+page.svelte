@@ -10,6 +10,7 @@
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
   import AdminStatePill from '#lib/software/AdminStatePill.svelte';
   import CampaignGroups from '#lib/software/CampaignGroups.svelte';
+  import AlarmsPill from '#lib/software/AlarmsPill.svelte';
   import CampaignProgress from '#lib/software/CampaignProgress.svelte';
   import DeviceStatusTable, { type RowSelection } from '#lib/software/DeviceStatusTable.svelte';
   import PlanningFields from '#lib/software/PlanningFields.svelte';
@@ -95,7 +96,6 @@
   let devicesOpen = $state(false);
   let paceOpen = $state(false);
   let onTargetOpen = $state(false);
-  let alarmsOpen = $state(false);
   /** The devices table's filter: '' for all, one status or held kind, the
    * members in no window, or the members whose prepare ahead failed. */
   type RowFilter = '' | `status:${KnownStatus}` | `held:${HeldKind}` | 'unplaced' | 'prepare-failed';
@@ -162,7 +162,6 @@
       devicesOpen = false;
       paceOpen = false;
       onTargetOpen = false;
-      alarmsOpen = false;
       filter = '';
       searchText = '';
       page = 1;
@@ -308,6 +307,23 @@
   const PREPARE_STORE = 'fleetmgr.plan.prepare';
   const NO_PREPARE = new Map<string, PrepareView>();
   let showPrepare = $state(storedShowPrepare());
+  // The plan's alarms, less the prepare ones while prepare is hidden.
+  let planAlarms = $derived(
+    campaign?.plan ? (showPrepare ? campaign.plan.alarms : campaign.plan.alarms.filter((a) => !isPrepareAlarm(a))) : []
+  );
+  let devicesSection: HTMLElement | null = $state(null);
+
+  /** Lists the devices held for a reason in the device table, and goes
+   * there. */
+  async function showHeld(kind: HeldKind): Promise<void> {
+    filter = `held:${kind}`;
+    devicesOpen = true;
+    page = 1;
+    await tick();
+    devicesSection?.querySelector<HTMLElement>('button.fold')?.focus({ preventScroll: true });
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    devicesSection?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
+  }
 
   function storedShowPrepare(): boolean {
     try {
@@ -371,7 +387,7 @@
     }
     if (campaign.notificationPeriod > 0) {
       const n = campaign.notificationPeriod;
-      out.push({ icon: 'bell', text: `${n.toLocaleString()} day${n === 1 ? '' : 's'} notice`, tip: capitalized(noticeText) });
+      out.push({ icon: 'hourglass', text: `${n.toLocaleString()} day${n === 1 ? '' : 's'} notice`, tip: capitalized(noticeText) });
     }
     if (campaign.runSince !== null) {
       out.push({
@@ -731,6 +747,7 @@
       <div class="title">
         <h1>{campaign.name}</h1>
         <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} />
+        <AlarmsPill alarms={planAlarms} {held} onheld={showHeld} />
         {#if completed !== null}
           <span class="pill success" title="Every device is done, and the campaign has freed them for other campaigns.">
             complete {formatClock(completed, now)}
@@ -808,28 +825,6 @@
   {#if counters !== null}
     <section class="progress-line" aria-label="Progress">
       <CampaignProgress {counters} rows={rowCounts} />
-      {#if held.byKind.size > 0}
-        <p class="held-line">
-          <span class="held-label">Held</span>
-          {#each HELD_KINDS.filter((k) => held.byKind.has(k)) as kind, i (kind)}
-            {#if i > 0}<span class="sep">·</span>{/if}
-            <button
-              class="link"
-              type="button"
-              onclick={() => {
-                filter = `held:${kind}`;
-                devicesOpen = true;
-                page = 1;
-              }}
-            >
-              {held.byKind.get(kind)?.toLocaleString()} {HELD_KIND_LABEL[kind]}{kind === 'flotilla-down' &&
-              held.flotillas.length > 0
-                ? ` (${held.flotillas.join(', ')})`
-                : ''}
-            </button>
-          {/each}
-        </p>
-      {/if}
     </section>
   {:else if campaign.devices.length > 0}
     <!-- Holds the space until the first state report, so the page does not
@@ -840,30 +835,13 @@
     </section>
   {/if}
 
-  {#if campaign.plan !== null && (campaign.plan.windows.length > 0 || campaign.plan.alarms.length > 0 || campaign.plan.unplaced.length > 0 || campaign.plan.done.length > 0)}
+  {#if campaign.plan !== null && (campaign.plan.windows.length > 0 || campaign.plan.unplaced.length > 0 || campaign.plan.done.length > 0)}
     {@const plan = campaign.plan}
-    {@const alarms = showPrepare ? plan.alarms : plan.alarms.filter((a) => !isPrepareAlarm(a))}
     <section class="card">
       <div class="grids-head">
         <h2 class="panel-title">Plan</h2>
         <span class="hint">Local time</span>
       </div>
-      {#if alarms.length > 0}
-        <!-- One line until opened: the timeline, the failed list and the
-             device list say most of it. -->
-        <div class="alarms">
-          <button class="fold names-fold" type="button" aria-expanded={alarmsOpen} onclick={() => (alarmsOpen = !alarmsOpen)}>
-            {alarms.length === 1 ? '1 alarm' : `${alarms.length.toLocaleString()} alarms`}
-          </button>
-          {#if alarmsOpen}
-            <ul class="alarm-list">
-              {#each alarms as alarm, i (i)}
-                <li>{alarm}</li>
-              {/each}
-            </ul>
-          {/if}
-        </div>
-      {/if}
       {#if onTarget.length > 0 && onTarget.length !== onTargetDismissed}
         <div class="on-target">
           <div class="on-target-head">
@@ -1042,7 +1020,7 @@
     />
   {/key}
 
-  <section class="card">
+  <section class="card" bind:this={devicesSection}>
     <h2 class="fold-heading">
       <button class="fold" type="button" aria-expanded={devicesOpen} onclick={() => (devicesOpen = !devicesOpen)}>
         Devices ({campaign.deviceStatus.length.toLocaleString()})
@@ -1275,44 +1253,12 @@
     font-weight: 600;
   }
 
-  /* One bar and one line of counts between the header and the plan, and
-     why devices are held under them. */
+  /* One bar and one line of counts between the header and the plan. */
   .progress-line {
     margin: 0 0 16px;
   }
 
-  .held-line {
-    margin: 6px 0 0;
-    font-size: var(--sw-text-xs);
-    color: var(--sw-text-secondary);
-  }
-
-  .held-label {
-    margin-right: 8px;
-    font-weight: 600;
-    color: var(--sw-text-muted);
-  }
-
-  .sep {
-    margin: 0 6px;
-    color: var(--sw-text-muted);
-  }
-
-  /* Each reason filters the devices table to its devices. */
-  .link {
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-    color: var(--sw-warning);
-    cursor: pointer;
-  }
-
-  .link:hover {
-    text-decoration: underline;
-  }
-
-  /* Like the alarms, but nothing is wrong. */
+  /* Members that need no upgrade: nothing is wrong. */
   .on-target {
     margin: 0 0 12px;
     padding: 8px 14px;
@@ -1426,21 +1372,6 @@
     font-size: var(--sw-text-xs);
     font-weight: 400;
     color: var(--sw-text-muted);
-  }
-
-  .alarms {
-    margin: 0 0 12px;
-    padding: 8px 14px;
-    border-radius: var(--sw-radius-md);
-    border: 1px solid rgb(var(--sw-warning-rgb) / 0.25);
-    background: var(--sw-warning-dim);
-    color: var(--sw-warning);
-    font-size: var(--sw-text-sm);
-  }
-
-  .alarm-list {
-    margin: 8px 0 2px;
-    padding-left: 18px;
   }
 
   .on-target-head {
