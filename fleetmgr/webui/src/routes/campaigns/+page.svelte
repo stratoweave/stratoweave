@@ -7,7 +7,6 @@
   import CampaignProgress from '#lib/software/CampaignProgress.svelte';
   import { createPoller, nextSeq } from '#lib/core/polling/poller.ts';
   import { withSignal } from '#lib/core/restconf/client.ts';
-  import { formatClock } from '#lib/core/time.ts';
   import { fetchCounters } from '#lib/software/counters.ts';
   import type { Campaign, CampaignCounters } from '#lib/software/model.ts';
   import { progressOf } from '#lib/software/progress.ts';
@@ -38,7 +37,8 @@
     let failed = 0;
     let total = 0;
     for (const c of campaigns) {
-      if (c.adminState === 'run') running += 1;
+      // A complete campaign stays in run, but shows as complete.
+      if (c.adminState === 'run' && (c.counters?.completed ?? null) === null) running += 1;
       if (c.counters) {
         inFlight += c.counters.inProgress;
         failed += c.counters.failed;
@@ -127,21 +127,16 @@
                   </a>
                 </td>
                 <td data-label="Mode">
-                  <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} />
+                  <AdminStatePill
+                    state={campaign.adminState}
+                    runSince={campaign.runSince}
+                    completed={campaign.counters?.completed ?? null}
+                  />
                 </td>
                 <td class="tn" data-label="Devices">{campaign.devices.length.toLocaleString()}</td>
                 <td class="plan-cell" data-label="Plan">
                   {#if campaign.counters !== null}
                     {@const alarms = data.alarms[campaign.name] ?? []}
-                    {@const completed = campaign.counters.completed}
-                    {#if completed !== null}
-                      <span
-                        class="pill success"
-                        title="Every device is done, and the campaign has freed them for other campaigns."
-                      >
-                        complete {formatClock(completed)}
-                      </span>
-                    {/if}
                     {#if alarms.length > 0}
                       {@const text = `${alarms.length} alarm${alarms.length === 1 ? '' : 's'}`}
                       <!-- The campaign's page lists the alarms. -->
@@ -154,7 +149,7 @@
                         <span class="dot"></span>
                         {text}
                       </a>
-                    {:else if completed === null}
+                    {:else}
                       <span class="dim">no alarms</span>
                     {/if}
                   {:else}

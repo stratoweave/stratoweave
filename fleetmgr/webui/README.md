@@ -151,8 +151,9 @@ and the logo in the CSS.
   shows the plan's `prepare-between-windows` next to an automatic Between
   windows, and its `prepare-max-bandwidth` in an empty Max bandwidth.
 - A campaign's `state/completed` says when it was complete: every member
-  done, and freed for other campaigns. The campaign page shows it and
-  offers no Pause then.
+  done, and freed for other campaigns. The campaign page and list then
+  show the campaign as complete in place of its `admin-state`, which
+  stays `run`, and the page offers no Pause.
 - Reads of the fleet and of the campaigns ask with the RFC 8040 `fields`
   parameter for only what the page shows; `src/lib/software/model.ts` has
   one constant per selection. The fleet list (`data/fleetmgr:fleet`

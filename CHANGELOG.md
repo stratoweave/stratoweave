@@ -349,6 +349,9 @@
   names the nearest window past each edge of the view.
 - The web UI's campaign page no longer takes a failed member out of its
   redundancy group. The group's page still removes members.
+- The web UI shows a complete campaign as complete, and no longer also as
+  running, on the campaign page and the campaigns list, and no longer
+  counts it among the running campaigns.
 
 ### Dependencies
 

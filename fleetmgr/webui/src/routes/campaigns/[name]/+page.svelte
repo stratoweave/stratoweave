@@ -525,8 +525,8 @@
     disabled: busy
   });
 
-  // The pills by the name say whether it runs, is planned or is paused, and
-  // when it was complete; this line says what goes on.
+  // The pill by the name says whether it runs, is planned, is paused or
+  // was complete; this line says what goes on.
   let summary = $derived.by(() => {
     const c = campaign;
     if (!c) return '';
@@ -624,7 +624,7 @@
   let facts = $derived.by((): LiveFacts | null => {
     if (!campaign || counters === null) return null;
     return {
-      mode: modeLabel(campaign.adminState, campaign.runSince),
+      mode: modeLabel(campaign.adminState, campaign.runSince, completed),
       failed: counters.failed,
       overBudget: budget?.over ?? false,
       idle: campaign.adminState === 'run' && counters.total > 0 && counters.inProgress === 0 && counters.remainder === 0,
@@ -741,13 +741,8 @@
     <div>
       <div class="title">
         <h1>{campaign.name}</h1>
-        <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} />
+        <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} {completed} {now} />
         <AlarmsPill alarms={planAlarms} {held} onheld={showHeld} />
-        {#if completed !== null}
-          <span class="pill success" title="Every device is done, and the campaign has freed them for other campaigns.">
-            complete {formatClock(completed, now)}
-          </span>
-        {/if}
       </div>
       {#if summary}
         <p class="summary">{summary}</p>
