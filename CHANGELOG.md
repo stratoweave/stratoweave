@@ -347,6 +347,8 @@
 - The web UI's plan timeline zooms with two buttons, in and out, in place
   of a button per zoom, and has the Prepare chip after them. It no longer
   names the nearest window past each edge of the view.
+- The web UI's campaign page no longer takes a failed member out of its
+  redundancy group. The group's page still removes members.
 
 ### Dependencies
 

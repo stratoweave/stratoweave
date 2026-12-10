@@ -1,7 +1,6 @@
 <script lang="ts">
   import { errorText } from '#lib/core/errors.ts';
   import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
-  import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
   import { formatClock } from '#lib/core/time.ts';
@@ -10,7 +9,6 @@
     campaignGroups,
     groupMembers,
     policyText,
-    removeFromGroup,
     rollbackFailed,
     type CampaignGroup,
     type CampaignMember,
@@ -42,11 +40,9 @@
     plan: CampaignPlan | null;
     /** Changes with each load of the page, which reads the groups again. */
     version: number;
-    /** After a write here, for the page to read the campaign again. */
-    onwrote: () => void;
   }
 
-  let { campaign, members, rows, plan, version, onwrote }: Props = $props();
+  let { campaign, members, rows, plan, version }: Props = $props();
 
   const PAGE_SIZE = 100;
   const TONE: Record<GroupState, string> = {
@@ -57,9 +53,8 @@
     done: 'success'
   };
 
-  // Who is in which group: read on open, on Refresh and after a write here,
-  // not on every poll of the page, as the fleet list is 14 MB at 100k
-  // devices.
+  // Who is in which group: read on open and on Refresh, not on every poll
+  // of the page, as the fleet list is 14 MB at 100k devices.
   let byGroup = $state.raw<Map<string, Device[]> | null>(null);
   let policies = $state.raw<GroupPolicy[]>([]);
   let readError = $state('');
@@ -148,44 +143,6 @@
     }
     return detail;
   }
-
-  let takeOut = $state<{ device: string; group: CampaignGroup } | null>(null);
-  let busy = $state(false);
-  let message = $state<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  let takeOutMessage = $derived.by(() => {
-    if (!takeOut) return '';
-    const { device, group } = takeOut;
-    const behind = group.members.filter((m) => m.heldBy.includes(device)).map((m) => m.device.name);
-    const stop = behind.length === 1 ? 'stops' : 'stop';
-    const holder = memberOf(group, device);
-    const why =
-      holder && rollbackFailed(holder.row)
-        ? `${device} failed its rollback, so its device is in an unknown state. `
-        : group.policy.failurePolicy === 'hold'
-          ? `${group.name} holds on failure, so its members wait for an operator. `
-          : '';
-    return `${why}Take ${device} out of ${group.name}? ${behind.join(', ')} ${stop} waiting for it.`;
-  });
-
-  async function confirmTakeOut(): Promise<void> {
-    const target = takeOut;
-    takeOut = null;
-    if (!target) return;
-    const { device, group } = target;
-    try {
-      busy = true;
-      message = null;
-      await removeFromGroup(device, group.name);
-      onwrote();
-      message = { type: 'success', text: `Took ${device} out of ${group.name}.` };
-      await readGroups();
-    } catch (error) {
-      message = { type: 'error', text: errorText(error, `Failed to take ${device} out of ${group.name}.`) };
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 {#if groups.length > 0 || readError}
@@ -198,17 +155,6 @@
         <span class="pill warning"><span class="dot"></span>{counts.get('held')} held</span>
       {/if}
     </h2>
-    <!-- In place before any message, so that a screen reader reads each one. -->
-    <div class="message" role="status">
-      {#if open && message?.type === 'success'}
-        <div class="success-banner status">{message.text}</div>
-      {/if}
-    </div>
-    <div class="message" role="alert">
-      {#if open && message?.type === 'error'}
-        <div class="error-state status">{message.text}</div>
-      {/if}
-    </div>
     {#if readError}
       <LoadError message={readError} />
     {:else if open && groups.length > 0}
@@ -258,7 +204,6 @@
               <th>Group</th>
               <th>State</th>
               <th>Members in upgrade order</th>
-              <th><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
@@ -284,22 +229,9 @@
                     {/if}
                   </div>
                 </td>
-                <td class="actions">
-                  {#each group.holders as holder (holder)}
-                    <button
-                      class="btn btn-secondary btn-sm"
-                      type="button"
-                      disabled={busy}
-                      aria-label={`Take ${holder} out of ${group.name}`}
-                      onclick={() => (takeOut = { device: holder, group })}
-                    >
-                      Take {holder} out
-                    </button>
-                  {/each}
-                </td>
               </tr>
             {:else}
-              <tr><td class="none" colspan="4">No group matches.</td></tr>
+              <tr><td class="none" colspan="3">No group matches.</td></tr>
             {/each}
           </tbody>
         </table>
@@ -308,16 +240,6 @@
     {/if}
   </section>
 {/if}
-
-<ConfirmDialog
-  open={takeOut !== null}
-  title="Take out of group"
-  message={takeOutMessage}
-  confirmLabel="Take out"
-  confirmClass="btn-danger"
-  oncancel={() => (takeOut = null)}
-  onconfirm={confirmTakeOut}
-/>
 
 <style>
   .fold-heading {
@@ -330,7 +252,6 @@
   }
 
   /* Under the heading, like the rows below it. */
-  .message > div,
   .card > :global(.load-error) {
     margin: 12px 0 0;
   }
@@ -426,15 +347,6 @@
 
   .arrow {
     color: var(--sw-text-muted);
-  }
-
-  .actions {
-    text-align: right;
-    white-space: nowrap;
-  }
-
-  .actions .btn + .btn {
-    margin-left: 6px;
   }
 
   .none {

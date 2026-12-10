@@ -434,11 +434,6 @@
   }
 
   /** The groups card took a member out of a group: the campaign plans again. */
-  function groupsWrote(): void {
-    live.wrote();
-    void live.reload();
-  }
-
   // A failed rollback first: its device needs an operator.
   let failedRows = $derived(
     (campaign?.deviceStatus ?? [])
@@ -1016,7 +1011,6 @@
       rows={campaign.deviceStatus}
       plan={campaign.plan}
       version={data.seq}
-      onwrote={groupsWrote}
     />
   {/key}
 
