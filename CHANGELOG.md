@@ -363,6 +363,10 @@
 - The members promised a window that a freeze takes away move to the first
   window after the freeze. Before, they moved to the nearest window, which
   could be before the freeze.
+- The web UI's campaign page names the release its devices go to in its
+  header, with each model's image in the tooltip, in place of a pill per
+  model and release. Its device table filters by model, and the filter
+  chips count within the model picked.
 
 ### Dependencies
 
