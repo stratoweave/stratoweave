@@ -1,0 +1,280 @@
+"""Tests for split records: which records a change writes, and that the
+records give the value back."""
+
+import testing
+
+import db as swdb
+import yang.gdata as gdata
+
+
+NS = "urn:test:split"
+PATH = ["root", "t"]
+
+
+def q(name: str) -> gdata.Id:
+    return gdata.Id(NS, name)
+
+
+def member(name: str, state: str="idle", port_list: ?gdata.Node=None) -> gdata.Node:
+    children = {q("name"): gdata.Leaf(name), q("state"): gdata.Leaf(state)}
+    if port_list is not None:
+        children[q("ports")] = port_list
+    return gdata.Container(children)
+
+
+def port(name: str, speed: int=1) -> gdata.Node:
+    return gdata.Container({q("name"): gdata.Leaf(name), q("speed"): gdata.Leaf(speed)})
+
+
+def names(prefix: str, n: int) -> list[str]:
+    return [prefix + ("0" if i < 10 else "") + str(i) for i in range(n)]
+
+
+def ports(n: int) -> gdata.Node:
+    return gdata.List([q("name")], [port(p) for p in names("p", n)])
+
+
+def fleet(n: int, nested: int=0) -> gdata.Node:
+    """A value with a list of n members, each with a list of nested ports
+    when nested is not 0."""
+    elems = [member(m, port_list=ports(nested) if nested > 0 else None) for m in names("m", n)]
+    return gdata.Container({q("version"): gdata.Leaf(1), q("fleet"): gdata.List([q("name")], elems)})
+
+
+def ofleet(n: int) -> gdata.Node:
+    return gdata.Container({q("fleet"): gdata.OList([q("name")], [member(m) for m in names("m", n)])})
+
+
+def child(node: gdata.Node, name: str) -> gdata.Node:
+    if isinstance(node, gdata.Container):
+        return node.children[q(name)]
+    raise ValueError("Not a container")
+
+
+def with_child(node: gdata.Node, name: str, value: gdata.Node) -> gdata.Node:
+    """node with child name set to value; the other children stay the same
+    instances."""
+    if isinstance(node, gdata.Container):
+        children = dict(node.children.items())
+        children[q(name)] = value
+        return gdata.Container(children, presence=node.presence, ns=node.ns, module=node.module)
+    raise ValueError("Not a container")
+
+
+def with_elem(lst: gdata.Node, key: str, elem: ?gdata.Node) -> gdata.Node:
+    """lst with element key set to elem, or removed when elem is None; the
+    other elements stay the same instances."""
+    if isinstance(lst, gdata.OList):
+        elements = dict(lst.elements.items())
+        order = list(lst.order)
+        if elem is not None:
+            if key not in elements:
+                order.append(key)
+            elements[key] = elem
+        else:
+            del elements[key]
+            order = [k for k in order if k != key]
+        return gdata.OList(lst.keys, by_key_order=(elements, order))
+    if isinstance(lst, gdata.List):
+        elements = dict(lst.elements.items())
+        if elem is not None:
+            elements[key] = elem
+        else:
+            del elements[key]
+        return gdata.List(lst.keys, by_key=elements)
+    raise ValueError("Not a list")
+
+
+def elem(lst: gdata.Node, key: str) -> gdata.Node:
+    if isinstance(lst, gdata.List):
+        return lst.elements[key]
+    raise ValueError("Not a list")
+
+
+def set_member(value: gdata.Node, key: str, m: ?gdata.Node) -> gdata.Node:
+    return with_child(value, "fleet", with_elem(child(value, "fleet"), key, m))
+
+
+def set_port(value: gdata.Node, mkey: str, pkey: str, p: ?gdata.Node) -> gdata.Node:
+    m = elem(child(value, "fleet"), mkey)
+    return set_member(value, mkey, with_child(m, "ports", with_elem(child(m, "ports"), pkey, p)))
+
+
+def render(entry: list[value]) -> str:
+    parts = []
+    for segment in entry:
+        if isinstance(segment, gdata.Id):
+            parts.append(segment.name)
+        elif isinstance(segment, str):
+            parts.append(segment)
+    return "/".join(parts)
+
+
+def describe(ops: list[swdb.BufferOp]) -> list[str]:
+    """Each operation as "put" or "del", and the path of its list element."""
+    out = []
+    for op in ops:
+        text = "put" if op.value is not None else "del"
+        entry = op.entry
+        if entry is not None:
+            text += " " + render(entry)
+        out.append(text)
+    return sorted(out)
+
+
+def every(text: str, keys: list[str]) -> list[str]:
+    return [text + " " + k for k in keys]
+
+
+def apply(store: dict[bytes, bytes], ops: list[swdb.BufferOp], codec: swdb.KeyCodec, case: str) -> None:
+    for op in ops:
+        key = swdb.to_attr_key(op.path, op.attr, op.qualifier, codec, op.entry)
+        v = op.value
+        if v is not None:
+            store[key] = v
+        elif key in store:
+            del store[key]
+        else:
+            raise ValueError("{case}: delete of a record that the store does not have: {swdb.format_key_debug(key, codec)}")
+
+
+def read(store: dict[bytes, bytes], codec: swdb.KeyCodec) -> ?gdata.Node:
+    record: ?gdata.Node = None
+    entries: list[(list[value], gdata.Node)] = []
+    for key in sorted(store.keys()):
+        entry = swdb.parse_entry(key, codec)
+        node = swdb.decode_node_bytes(store[key])
+        if len(entry) == 0:
+            record = node
+        else:
+            entries.append((entry, node))
+    if record is not None:
+        return swdb.fill(record, entries)
+    if len(entries) > 0:
+        raise ValueError("List elements without the record of their attribute")
+    return None
+
+
+def written(value: ?gdata.Node, codec: swdb.KeyCodec) -> dict[bytes, bytes]:
+    """The records of value, written to an empty store."""
+    store = {}
+    apply(store, swdb.change_ops(PATH, swdb.ATTR_OUTPUT, None, value), codec, "write")
+    return store
+
+
+def check(case: str, old: ?gdata.Node, new: ?gdata.Node, expected: list[str], old_whole: bool=False) -> None:
+    codec = swdb.KeyCodec([])
+    if old_whole:
+        store = {}
+        apply(store, swdb.opt_ops(PATH, swdb.ATTR_OUTPUT, old), codec, case)
+    else:
+        store = written(old, codec)
+    ops = swdb.change_ops(PATH, swdb.ATTR_OUTPUT, old, new, None, old_whole)
+    testing.assertEqual(describe(ops), sorted(expected), case)
+    apply(store, ops, codec, case)
+    # The store has the same records as when new is written to an empty
+    # store, so no record is left over
+    testing.assertEqual(sorted(store.keys()), sorted(written(new, codec).keys()), case)
+    back = read(store, codec)
+    if new is not None:
+        if back is not None:
+            testing.assertEqual(back, new, case)
+        else:
+            raise ValueError("{case}: no value read back")
+    elif back is not None:
+        raise ValueError("{case}: a value read back")
+
+
+def _test_change_ops():
+    f16 = fleet(16)
+    f17 = fleet(17)
+    f15 = fleet(15)
+    f3 = fleet(3)
+    nest = fleet(16, nested=16)
+    nest17 = fleet(17, nested=16)
+    o20 = ofleet(20)
+    # A fresh element equal to the one it replaces
+    fresh = set_member(f16, "m03", member("m03"))
+
+    cases: list[(str, ?gdata.Node, ?gdata.Node, list[str])] = [
+        ("same instance writes nothing", f16, f16, []),
+        ("new value writes its record and each element", None, f16, ["put"] + every("put", names("fleet/m", 16))),
+        ("removed value deletes its record and each element", f16, None, ["del"] + every("del", names("fleet/m", 16))),
+        ("changed element writes only that element", f16, set_member(f16, "m03", member("m03", "done")), ["put fleet/m03"]),
+        ("added element writes only that element", f16, set_member(f16, "m16", member("m16")), ["put fleet/m16"]),
+        ("removed element deletes only that element", f17, set_member(f17, "m05", None), ["del fleet/m05"]),
+        ("change outside the lists writes only the record", f16, with_child(f16, "version", gdata.Leaf(2)), ["put"]),
+        ("equal element from a new instance is written", f16, fresh, ["put fleet/m03"]),
+        ("small list stays in the record", f3, set_member(f3, "m01", member("m01", "done")), ["put"]),
+        ("list that reaches the split size moves to element records", f15, set_member(f15, "m15", member("m15")), ["put"] + every("put", names("fleet/m", 16))),
+        ("list that drops below the split size moves into the record", f16, set_member(f16, "m15", None), ["put"] + every("del", names("fleet/m", 16))),
+        ("user-ordered list stays in the record", o20, set_member(o20, "m04", member("m04", "done")), ["put"]),
+        ("nested element writes only its own record", nest, set_port(nest, "m02", "p03", port("p03", 10)), ["put fleet/m02/ports/p03"]),
+        ("change in an element outside its lists writes the element", nest, set_member(nest, "m02", with_child(elem(child(nest, "fleet"), "m02"), "state", gdata.Leaf("done"))), ["put fleet/m02"]),
+        ("removed element deletes its nested elements", nest17, set_member(nest17, "m02", None), ["del fleet/m02"] + every("del", names("fleet/m02/ports/p", 16))),
+        ("list in the record keeps its split lists", nest, set_member(nest, "m02", None), ["put"] + every("del", names("fleet/m", 16)) + every("del", names("fleet/m02/ports/p", 16))),
+    ]
+    for case in cases:
+        check(case.0, case.1, case.2, case.3)
+
+
+def _test_split_list_in_small_list():
+    # Two groups, each with a split list of members
+    group_a = gdata.Container({q("name"): gdata.Leaf("a"), q("fleet"): gdata.List([q("name")], [member(m) for m in names("m", 16)])})
+    group_b = gdata.Container({q("name"): gdata.Leaf("b"), q("fleet"): gdata.List([q("name")], [member(m) for m in names("m", 16)])})
+    old = gdata.Container({q("groups"): gdata.List([q("name")], [group_a, group_b])})
+    groups = child(old, "groups")
+    new_b = with_child(group_b, "fleet", with_elem(child(group_b, "fleet"), "m07", member("m07", "done")))
+    new = with_child(old, "groups", with_elem(groups, "b", new_b))
+    check("split list in a small list", old, new, ["put groups/b/fleet/m07"])
+    check("new value with split lists in a small list", None, old, ["put"] + every("put", names("groups/a/fleet/m", 16)) + every("put", names("groups/b/fleet/m", 16)))
+
+
+def _test_old_whole_record():
+    """A store written before values were split has one whole record. Its
+    first change writes every record."""
+    f16 = fleet(16)
+    new = set_member(f16, "m03", member("m03", "done"))
+    check("first change of a whole record", f16, new, ["put"] + every("put", names("fleet/m", 16)), old_whole=True)
+    check("removal of a whole record", f16, None, ["del"], old_whole=True)
+    testing.assertTrue(swdb.holds_split(f16))
+    testing.assertFalse(swdb.holds_split(swdb.own_record(f16)))
+    testing.assertFalse(swdb.holds_split(fleet(15)))
+
+
+def _test_keys_with_separators():
+    """List keys with the bytes that keys use as separators."""
+    keys = ["a" + chr(i) + "b" for i in [0x1c, 0x1d, 0x1e, 0x1f]] + ["x,y", "back\\slash", ""]
+    elems = [member(k) for k in keys] + [member(m) for m in names("m", 10)]
+    old = gdata.Container({q("fleet"): gdata.List([q("name")], elems)})
+    codec = swdb.KeyCodec([])
+    store = written(old, codec)
+    back = read(store, codec)
+    if back is not None:
+        testing.assertEqual(back, old)
+    else:
+        raise ValueError("No value read back")
+    lst = child(old, "fleet")
+    if isinstance(lst, gdata.List):
+        for k in lst.elements.keys():
+            key = swdb.to_attr_key(PATH, swdb.ATTR_OUTPUT, None, codec, [q("fleet"), k])
+            testing.assertTrue(key in store, k)
+            testing.assertEqual(render(swdb.parse_entry(key, codec)), "fleet/" + k)
+            testing.assertEqual(swdb.parse_attr_key(key, codec).attr, swdb.ATTR_OUTPUT)
+
+
+def _test_records_sort_after_their_attribute():
+    """The records of the elements are in the range of the node's
+    attributes, after the record of their attribute, and before the next
+    attribute."""
+    codec = swdb.KeyCodec([])
+    attrs = swdb.attrs_range(PATH, codec)
+    record = swdb.to_attr_key(PATH, swdb.ATTR_OUTPUT, None, codec)
+    element = swdb.to_attr_key(PATH, swdb.ATTR_OUTPUT, None, codec, [q("fleet"), "m00"])
+    running = swdb.to_attr_key(PATH, swdb.ATTR_RUNNING, "src", codec)
+    running_element = swdb.to_attr_key(PATH, swdb.ATTR_RUNNING, "src", codec, [q("fleet"), "m00"])
+    testing.assertTrue(record < element)
+    testing.assertTrue(element >= attrs.start and element < attrs.end!)
+    testing.assertTrue(running < running_element)
+    testing.assertEqual(swdb.parse_attr_key(running_element, codec).qualifier, "src")
+    testing.assertEqual(len(swdb.parse_entry(record, codec)), 0)

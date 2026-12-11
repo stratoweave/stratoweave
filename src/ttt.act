@@ -1008,6 +1008,9 @@ def _decode_persisted(path: Path, attr: str, qualifier: ?str, raw: bytes) -> gda
             record = "{attr}[{qualifier}]"
         raise ValueError("Unable to decode persisted {record} at {_format_path(path)}: {e.error_message}")
 
+def _attr_name(attr: str, qualifier: ?str) -> str:
+    return attr + "/" + qualifier if qualifier is not None else attr
+
 
 class YieldState1():
     tid: str
@@ -1165,6 +1168,9 @@ actor Transaction(impl: _Transaction):
     def restore(attr: str, qualifier: ?str, raw: bytes):
         impl.restore(attr, qualifier, raw)
 
+    def restore_node(attr: str, qualifier: ?str, node: gdata.Node, whole: bool):
+        impl.restore_node(attr, qualifier, node, whole)
+
     def restored():
         impl.restored()
 
@@ -1221,6 +1227,9 @@ class _Transaction(object):
         pass
 
     def restore(self, attr: str, qualifier: ?str, raw: bytes) -> None:
+        pass
+
+    def restore_node(self, attr: str, qualifier: ?str, node: gdata.Node, whole: bool) -> None:
         pass
 
     def restored(self) -> None:
@@ -2974,57 +2983,80 @@ actor TransformRestore(
 
     A transform has no children, so any subtree below its path is an
     error. Its state is all in its attributes: running config per source,
-    output, memory and dynamic state. Each attribute record is applied to
-    the transform. The merged running tree is built once all attributes
-    have been loaded.
+    output, memory and dynamic state. The value of an attribute is its
+    record and the records of the elements of its split lists. The restore
+    puts the elements into the value and then gives the value to the
+    transform. The merged running tree is built once all attributes have
+    been loaded.
     """
+    db_path = _db_path(path)
+    var attrs: dict[str, (attr: str, qualifier: ?str)] = {}
+    var records: dict[str, gdata.Node] = {}
+    var elements: dict[str, list[(list[value], gdata.Node)]] = {}
+
+    def each_child(record: (key: bytes, value: bytes), proceed: action(?Exception) -> None) -> None:
+        try:
+            child = swdb.child_from_key(db_path, record.key, codec)
+            proceed(ValueError("Unexpected persisted descendant under transform {_format_path(path)}: {child.name}"))
+        except Exception as e:
+            proceed(e)
+
+    def each_attr(record: (key: bytes, value: bytes), proceed: action(?Exception) -> None) -> None:
+        try:
+            parsed = swdb.parse_attr_key(record.key, codec)
+            entry = swdb.parse_entry(record.key, codec)
+            name = _attr_name(parsed.attr, parsed.qualifier)
+            node = _decode_persisted(path, parsed.attr, parsed.qualifier, record.value)
+            if len(entry) == 0:
+                attrs[name] = (attr=parsed.attr, qualifier=parsed.qualifier)
+                records[name] = node
+            elif name in records:
+                if name not in elements:
+                    elements[name] = []
+                elements[name].append((entry, node))
+            else:
+                raise ValueError("Persisted list element without the record of its attribute at {_format_path(path)}: {name}")
+            proceed(None)
+        except Exception as e:
+            proceed(e)
+
+    def attrs_done(error: ?Exception) -> None:
+        if error is not None:
+            done(error)
+            return
+        try:
+            for name, attr in attrs.items():
+                record = records[name]
+                # A record that holds the elements of a split list is one
+                # whole record, written before values were split.
+                whole = swdb.holds_split(record)
+                value = swdb.fill(record, elements.get_def(name, []))
+                await async transaction.restore_node(attr.attr, attr.qualifier, value, whole)
+            attrs = {}
+            records = {}
+            elements = {}
+            await async transaction.restored()
+        except Exception as e:
+            done(e)
+            return
+        done(None)
+
+    def children_done(error: ?Exception) -> None:
+        if error is not None:
+            done(error)
+            return
+        try:
+            attr_range = swdb.attrs_range(db_path, codec)
+            swdb.range_reader(reader, attr_range.start, attr_range.end, each_attr, attrs_done)
+        except Exception as e:
+            done(e)
+
     def __startup__():
-        db_path = _db_path(path)
-
-        def each_child(record: (key: bytes, value: bytes), proceed: action(?Exception) -> None) -> None:
-            try:
-                child = swdb.child_from_key(db_path, record.key, codec)
-                proceed(ValueError("Unexpected persisted descendant under transform {_format_path(path)}: {child.name}"))
-            except Exception as e:
-                proceed(e)
-
-        def each_attr(record: (key: bytes, value: bytes), proceed: action(?Exception) -> None) -> None:
-            try:
-                parsed = swdb.parse_attr_key(record.key, codec)
-                await async transaction.restore(parsed.attr, parsed.qualifier, record.value)
-                proceed(None)
-            except Exception as e:
-                proceed(e)
-
-        def attrs_done(error: ?Exception) -> None:
-            if error is not None:
-                done(error)
-                return
-            try:
-                await async transaction.restored()
-            except Exception as e:
-                done(e)
-                return
-            done(None)
-
-        def children_done(error: ?Exception) -> None:
-            if error is not None:
-                done(error)
-                return
-            try:
-                attr_range = swdb.attrs_range(db_path, codec)
-                swdb.range_reader(reader, attr_range.start, attr_range.end, each_attr, attrs_done)
-            except Exception as e:
-                done(e)
-
-        def start() -> None:
-            try:
-                child_range = swdb.children_range(db_path, codec)
-                swdb.range_reader(reader, child_range.start, child_range.end, each_child, children_done)
-            except Exception as e:
-                done(e)
-
-        start()
+        try:
+            child_range = swdb.children_range(db_path, codec)
+            swdb.range_reader(reader, child_range.start, child_range.end, each_child, children_done)
+        except Exception as e:
+            done(e)
 
 
 
@@ -3080,6 +3112,10 @@ class _TransformTransactionBase(_Transaction):
     merge_memo: dict[(str, str), (left: gdata.Node, right: gdata.Node, result: gdata.Node)]
     memory: ?gdata.Node
     dynstate: ?gdata.Node
+    stored_dynstate: ?gdata.Node                                # The dynstate that the store has
+    staged_dynstate: dict[str, ?gdata.Node]                     # The dynstate each transaction writes
+    whole: set[str]                                             # Attributes that the store has as one whole record
+    staged_split: dict[str, set[str]]                           # Attributes of whole that each transaction writes split
     node: ?Node
     lower: ?Layer
     output: ?gdata.Node
@@ -3121,6 +3157,10 @@ class _TransformTransactionBase(_Transaction):
         self.merge_memo = {}
         self.memory = None
         self.dynstate = None
+        self.stored_dynstate = None
+        self.staged_dynstate = {}
+        self.whole = set()
+        self.staged_split = {}
         self.node = None
         self.lower = lower
         self.output = None
@@ -3383,28 +3423,48 @@ class _TransformTransactionBase(_Transaction):
     def stage_db_state(self, tid: str, dbuf: ?swdb.Buffer, clear=False) -> None:
         if dbuf is not None:
             slot = swdb.slot_key(_db_path(self.path), "transform")
+            self.staged_dynstate.pop(tid)
+            self.staged_split.pop(tid)
             if clear:
                 dbuf.replace(slot, [])
                 return
-            essay = self.essays.get(tid)
-            if essay is not None:
-                ops = self.db_ops(tid, essay)
-                dbuf.replace(slot, ops)
-            else:
-                dbuf.replace(slot, [])
+            # Write what commit keeps, also when the transaction computed
+            # no output: a transaction that only changes links still
+            # commits its config
+            essay = self.essays.get_def(tid, (None, None))
+            self.staged_split[tid] = set()
+            dbuf.replace(slot, self.db_ops(tid, essay))
             return
         return
 
-    mut def db_ops(self, tid: str, essay) -> list[swdb.BufferOp]:
+    mut def db_ops(self, tid: str, essay: (?gdata.Node, ?gdata.Node)) -> list[swdb.BufferOp]:
+        """The operations that write what changed from the committed state.
+        The committed state is what the store has."""
         candidate = self.candidates.get_def(tid, ({}, None)).0
-        old_sources = set(self.running.keys())
-        return [
-            swdb.put_op(_db_path(self.path), swdb.ATTR_RUNNING, candidate[src], src)
-            for src in sorted(candidate.keys())
-        ] + [
-            swdb.del_op(_db_path(self.path), swdb.ATTR_RUNNING, src)
-            for src in old_sources - set(candidate.keys())
-        ] + swdb.opt_ops(_db_path(self.path), swdb.ATTR_OUTPUT, essay.0)
+        ops = []
+        for src in sorted(set(candidate.keys()) | set(self.running.keys())):
+            ops.extend(self.attr_ops(tid, swdb.ATTR_RUNNING, src, self.running.get(src), candidate.get(src)))
+        ops.extend(self.attr_ops(tid, swdb.ATTR_OUTPUT, None, self.output, essay.0))
+        return ops
+
+    mut def state_ops(self, tid: str, essay: (?gdata.Node, ?gdata.Node)) -> list[swdb.BufferOp]:
+        """The operations for memory and dynstate."""
+        # A transform whose config is gone keeps no dynstate
+        dynstate = self.dynstate if self.candidates[tid].0 else None
+        self.staged_dynstate[tid] = dynstate
+        return self.attr_ops(tid, swdb.ATTR_MEMORY, None, self.memory, essay.1) + self.attr_ops(tid, swdb.ATTR_DYNSTATE, None, self.stored_dynstate, dynstate)
+
+    mut def attr_ops(self, tid: str, attr: str, qualifier: ?str, old: ?gdata.Node, new: ?gdata.Node) -> list[swdb.BufferOp]:
+        """The operations for one attribute, from old, the value that the
+        store has, to new."""
+        name = _attr_name(attr, qualifier)
+        whole = name in self.whole
+        ops = swdb.change_ops(_db_path(self.path), attr, old, new, qualifier, whole)
+        if whole and ops:
+            split = self.staged_split.get(tid)
+            if split is not None:
+                split.add(name)
+        return ops
 
     def commit(self, tid, ok):
         #print('####', tid, '(Transform)', _format_path(self.path), 'commit', ok, err=True)
@@ -3422,8 +3482,14 @@ class _TransformTransactionBase(_Transaction):
         self.candidate_link_updates.pop_def(tid, [])
         subscriptions = self.candidate_subscriptions.pop_def(tid, self.subscriptions)
         subscribers = self.candidate_subscribers.pop_def(tid, self.subscribers)
+        dynstate_staged = tid in self.staged_dynstate
+        staged_dynstate = self.staged_dynstate.pop_def(tid, None)
+        staged_split = self.staged_split.pop_def(tid, set())
         if tid == self.locker:
             if ok:
+                if dynstate_staged:
+                    self.stored_dynstate = staged_dynstate
+                self.whole = self.whole - staged_split
                 self.running = candidate
                 #print('   #', tid, '(Transform)', _format_path(self.path), 'COMMITTED RUNNING:\n' + per_src(self.running), err=True)
                 self.merged_running = merged! if candidate else gdata.Container()
@@ -3461,12 +3527,23 @@ class _TransformTransactionBase(_Transaction):
         self.db = db
 
     def restore(self, attr: str, qualifier: ?str, raw: bytes) -> None:
+        node = _decode_persisted(self.path, attr, qualifier, raw)
+        self.restore_node(attr, qualifier, node, swdb.holds_split(node))
+
+    def restore_node(self, attr: str, qualifier: ?str, node: gdata.Node, whole: bool) -> None:
+        """Set an attribute to its value in the store. whole tells that the
+        store has it as one whole record."""
+        if whole:
+            self.whole.add(_attr_name(attr, qualifier))
+        self.restore_value(attr, qualifier, node)
+
+    def restore_value(self, attr: str, qualifier: ?str, node: gdata.Node) -> None:
         if attr == swdb.ATTR_RUNNING:
             src = qualifier!
-            self.running[src] = _decode_persisted(self.path, attr, qualifier, raw)
+            self.running[src] = node
             return
         if attr == swdb.ATTR_OUTPUT:
-            self.output = _decode_persisted(self.path, attr, qualifier, raw)
+            self.output = node
             return
         raise ValueError("Unexpected persisted transform attribute {attr} at {_format_path(self.path)}")
 
@@ -3654,23 +3731,22 @@ class _TransformTransaction(_TransformTransactionBase):
             #print('   #', tid, '(Transform)', _format_path(self.path), 'CLEARING ' + output.prsrc(), err=True)
             out.write_config(tid, self.me, gdata.Container())
 
-    mut def db_ops(self, tid: str, essay) -> list[swdb.BufferOp]:
-        # A transform whose config is gone keeps no dynstate
-        dynstate = self.dynstate if self.candidates[tid].0 else None
-        return _TransformTransactionBase.db_ops(self, tid, essay) + swdb.opt_ops(_db_path(self.path), swdb.ATTR_MEMORY, essay.1) + swdb.opt_ops(_db_path(self.path), swdb.ATTR_DYNSTATE, dynstate)
+    mut def db_ops(self, tid: str, essay: (?gdata.Node, ?gdata.Node)) -> list[swdb.BufferOp]:
+        return _TransformTransactionBase.db_ops(self, tid, essay) + self.state_ops(tid, essay)
 
-    def restore(self, attr: str, qualifier: ?str, raw: bytes) -> None:
+    def restore_value(self, attr: str, qualifier: ?str, node: gdata.Node) -> None:
         if attr == swdb.ATTR_MEMORY:
             if qualifier is not None:
                 raise ValueError("Unexpected persistence qualifier for transform memory at {_format_path(self.path)}")
-            self.memory = _decode_persisted(self.path, attr, qualifier, raw)
+            self.memory = node
             return
         if attr == swdb.ATTR_DYNSTATE:
             if qualifier is not None:
                 raise ValueError("Unexpected persistence qualifier for transform dynstate at {_format_path(self.path)}")
-            self.dynstate = _decode_persisted(self.path, attr, qualifier, raw)
+            self.dynstate = node
+            self.stored_dynstate = node
             return
-        _TransformTransactionBase.restore(self, attr, qualifier, raw)
+        _TransformTransactionBase.restore_value(self, attr, qualifier, node)
 
     proc def init_actor(self,
                         node: Node,
@@ -3839,23 +3915,22 @@ class _RFSTransaction(_TransformTransactionBase):
             })
         }, ns=NS_stratoweave_device, module="stratoweave-device")
 
-    mut def db_ops(self, tid: str, essay) -> list[swdb.BufferOp]:
-        # A transform whose config is gone keeps no dynstate
-        dynstate = self.dynstate if self.candidates[tid].0 else None
-        return _TransformTransactionBase.db_ops(self, tid, essay) + swdb.opt_ops(_db_path(self.path), swdb.ATTR_MEMORY, essay.1) + swdb.opt_ops(_db_path(self.path), swdb.ATTR_DYNSTATE, dynstate)
+    mut def db_ops(self, tid: str, essay: (?gdata.Node, ?gdata.Node)) -> list[swdb.BufferOp]:
+        return _TransformTransactionBase.db_ops(self, tid, essay) + self.state_ops(tid, essay)
 
-    def restore(self, attr: str, qualifier: ?str, raw: bytes) -> None:
+    def restore_value(self, attr: str, qualifier: ?str, node: gdata.Node) -> None:
         if attr == swdb.ATTR_MEMORY:
             if qualifier is not None:
                 raise ValueError("Unexpected persistence qualifier for RFS transform memory at {_format_path(self.path)}")
-            self.memory = _decode_persisted(self.path, attr, qualifier, raw)
+            self.memory = node
             return
         if attr == swdb.ATTR_DYNSTATE:
             if qualifier is not None:
                 raise ValueError("Unexpected persistence qualifier for RFS transform dynstate at {_format_path(self.path)}")
-            self.dynstate = _decode_persisted(self.path, attr, qualifier, raw)
+            self.dynstate = node
+            self.stored_dynstate = node
             return
-        _TransformTransactionBase.restore(self, attr, qualifier, raw)
+        _TransformTransactionBase.restore_value(self, attr, qualifier, node)
 
     proc def init_actor(self,
                         node: Node,
