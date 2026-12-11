@@ -5,6 +5,7 @@
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import { takeNotice } from '#lib/core/notice.ts';
   import { createPoller } from '#lib/core/polling/poller.ts';
+  import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import WeekCalendar from '#lib/maintenance/WeekCalendar.svelte';
   import { SCHEDULE_COLOR_OTHER, scheduleColors } from '#lib/maintenance/palette.ts';
@@ -66,7 +67,7 @@
   </div>
   <div class="page-actions">
     <a class="btn btn-secondary" href="/schedules/freezes">Freeze dates</a>
-    <a class="btn btn-primary" href="/schedules/new">New schedule</a>
+    <AccessLink class="btn btn-primary" href="/schedules/new">New schedule</AccessLink>
   </div>
 </div>
 

@@ -30,7 +30,7 @@ Node 22.17 or newer), then `just build` and commit `build/`.
 The top serves the UI only after a login, and keeps the login in a session
 cookie that the browser sends with every request (`src/lib/core/login.ts`). A
 `401` sends the tab to the login page, which comes back after the login. The
-header shows the user from `/session`, and Log out posts to `/logout`. The
+header shows the user from `/access`, and Log out posts to `/logout`. The
 login page is `build/login.html`, which `vite.login.config.ts` builds from
 `src/login.html` and `src/login.css`. The top serves it without a login, so
 it can load no other file: the build puts the CSS in the page, and the fonts
@@ -38,6 +38,14 @@ and the logo in the CSS.
 
 ## How it reads and writes
 
+- At start, and on Refresh, the UI asks the top what the user may do,
+  `GET /access`: the operations on each top-level node, and whether the
+  user has full access (`access.svelte.ts`). It shows every page and
+  button. Those that the user may not open or use get a lock and do
+  nothing (`AccessLink.svelte`, `AccessButton.svelte`); the forms of a user
+  who may only read are disabled. A page the user may not open says so,
+  and a user who may open no page is told that the user has no role. NACM
+  refuses the rest of RESTCONF anyway.
 - Creates and updates PATCH `/restconf/data` with module-qualified
   wrappers: `"fleetmgr:fleet"` for inventory (devices),
   `"software:software"` for campaigns. The backend rejects a PATCH whose

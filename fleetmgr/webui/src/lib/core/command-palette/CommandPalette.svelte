@@ -1,6 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
+
+  import { mayOpen } from '#lib/core/access.svelte.ts';
 
   import { NAVIGATION, SOURCES, searchEntries } from './index-builder';
   import type { PaletteEntry, PaletteGroup } from './types';
@@ -22,9 +24,10 @@
 
   let groups = $derived.by<PaletteGroup[]>(() => {
     const out: PaletteGroup[] = [];
-    const nav = searchEntries(NAVIGATION, query);
+    const nav = searchEntries(NAVIGATION.filter((entry) => mayOpen(entry.href)), query);
     if (nav.total > 0) out.push({ category: 'Navigation', entries: nav.entries });
     for (const source of SOURCES) {
+      if (!mayOpen(source.listHref(''))) continue;
       const all = loaded[source.category];
       if (!all) continue;
       const { entries, total } = searchEntries(all, query);
@@ -56,8 +59,10 @@
     selectedIndex = 0;
     query = '';
     const current = ++generation;
-    pending = SOURCES.length;
-    for (const source of SOURCES) {
+    // Only what the user may open: a read of the rest is refused.
+    const sources = untrack(() => SOURCES.filter((source) => mayOpen(source.listHref(''))));
+    pending = sources.length;
+    for (const source of sources) {
       source
         .load()
         .then((entries) => {

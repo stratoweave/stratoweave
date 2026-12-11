@@ -3,9 +3,11 @@
   import { flip } from 'svelte/animate';
   import { goto, invalidate } from '$app/navigation';
 
+  import { FLEET, GROUPS, mayChange } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { leaveNotice, takeNotice } from '#lib/core/notice.ts';
   import { getListEntryPath, restconfDelete, restconfPatchJson } from '#lib/core/restconf/client.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
   import SegmentedControl from '#lib/core/ui/SegmentedControl.svelte';
@@ -84,7 +86,8 @@
     return order.map((n) => byName.get(n)).filter((d): d is Device => d !== undefined);
   });
   let paged = $derived(paginate(shown, page, PAGE_SIZE));
-  let canMove = $derived(members.length > 1);
+  // The members and their priorities are on the fleet's devices.
+  let canMove = $derived(members.length > 1 && mayChange(FLEET));
   let tbody = $state<HTMLElement | null>(null);
 
   onMount(() => {
@@ -463,14 +466,14 @@
   </div>
   <div class="page-actions">
     {#if members.length > 0 || hasEntry}
-      <button
+      <AccessButton
+        node={FLEET}
         class="btn btn-secondary btn-danger-ghost"
-        type="button"
         disabled={busy}
         onclick={() => (confirmDelete = true)}
       >
         Delete
-      </button>
+      </AccessButton>
     {/if}
   </div>
 </div>
@@ -562,7 +565,7 @@
                   aria-label={`Priority of ${member.name}`}
                   title="0 to 65535, lower goes first"
                   value={drafts.get(member.name) ?? String(member.priority)}
-                  readonly={busy}
+                  readonly={busy || !mayChange(FLEET)}
                   aria-disabled={busy ? 'true' : undefined}
                   oninput={(e) => setDraft(member.name, e.currentTarget.value)}
                   onkeydown={(e) => {
@@ -592,15 +595,15 @@
                 {/each}
               </td>
               <td class="col-action">
-                <button
+                <AccessButton
+                  node={FLEET}
                   class="btn btn-ghost btn-sm row-remove on-row"
-                  type="button"
                   aria-label={`Remove ${member.name}`}
                   disabled={busy}
                   onclick={() => (removeTarget = member)}
                 >
                   Remove
-                </button>
+                </AccessButton>
               </td>
             </tr>
           {/each}
@@ -609,7 +612,7 @@
     </div>
     <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (page = p)} />
   {/if}
-  <div class="add-row">
+  <fieldset class="add-row plain" disabled={!mayChange(FLEET)}>
     <TokenSelect
       id={`${uid}-add`}
       options={addOptions}
@@ -622,22 +625,22 @@
       bind:draft={addDraft}
       onchange={(next) => (adding = next)}
     >
-      <button
+      <AccessButton
+        node={FLEET}
         class="btn btn-secondary"
-        type="button"
         disabled={busy || !!addError || (adding.length === 0 && !addDraft.trim())}
         onclick={addMembers}
       >
         Add
-      </button>
+      </AccessButton>
     </TokenSelect>
     <small id={`${uid}-add-meta`} class="field__meta" class:field__meta--error={!!addError}>{addError || ' '}</small>
-  </div>
+  </fieldset>
 </section>
 
 <section class="card">
   <h2 class="panel-title" title="YANG: separation-policy, min-separation, failure-policy">Policy</h2>
-  <div class="policy">
+  <fieldset class="policy plain" disabled={!mayChange(GROUPS)}>
     <span class="policy-label">Separation</span>
     <div>
       <div class="policy-row">
@@ -673,16 +676,16 @@
         <SegmentedControl options={FAILURES} value={failurePolicy} ariaLabel="Failure policy" onchange={pickFailure} />
       </div>
     </div>
-  </div>
+  </fieldset>
   <div class="policy-actions">
-    <button
+    <AccessButton
+      node={GROUPS}
       class="btn btn-primary"
-      type="button"
       disabled={busy || !policyChanged || minSeparation === null}
       onclick={savePolicy}
     >
       Save
-    </button>
+    </AccessButton>
     <!-- In place before any message, so that a screen reader reads each one. -->
     <span role="status">
       {#if policyMessage?.type === 'success'}<span class="save-ok">{policyMessage.text}</span>{/if}

@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
 
   import { takeNotice } from '#lib/core/notice.ts';
+  import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
   import { formatDuration } from '#lib/core/time.ts';
@@ -46,7 +47,7 @@
     <h1>Redundancy groups</h1>
   </div>
   <div class="page-actions">
-    <a class="btn btn-primary" href="/groups/new">New group</a>
+    <AccessLink class="btn btn-primary" href="/groups/new">New group</AccessLink>
   </div>
 </div>
 

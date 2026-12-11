@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { invalidate } from '$app/navigation';
 
+  import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import AdminStatePill from '#lib/software/AdminStatePill.svelte';
   import CampaignProgress from '#lib/software/CampaignProgress.svelte';
@@ -98,7 +99,7 @@
     {/if}
   </div>
   <div class="page-actions">
-    <a class="btn btn-primary" href="/campaigns/new">New campaign</a>
+    <AccessLink class="btn btn-primary" href="/campaigns/new">New campaign</AccessLink>
   </div>
 </div>
 
@@ -108,8 +109,8 @@
   <section class="card">
     {#if campaigns.length === 0}
       <div class="empty-state">
-        No campaigns yet. <a href="/campaigns/new">Create one</a> to plan an upgrade; nothing
-        changes on the devices until you run it.
+        No campaigns yet. <AccessLink href="/campaigns/new">Create one</AccessLink> to plan an upgrade;
+        nothing changes on the devices until you run it.
       </div>
     {:else}
       <div class="table-wrap">
@@ -231,7 +232,7 @@
     font-weight: 600;
   }
 
-  .empty-state a {
+  .empty-state :global(a) {
     color: var(--sw-accent-bright);
   }
 

@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
 
+  import { FLEET, mayChange } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { takeNotice } from '#lib/core/notice.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
+  import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
@@ -439,23 +442,23 @@
   </div>
   <!-- Both check the names against the list, so they need it. -->
   <div class="page-actions">
-    <button
+    <AccessButton
+      node={FLEET}
       class="btn btn-secondary"
-      type="button"
       onclick={openImport}
       disabled={loading || !!fleet?.loadError || saving || applying}
     >
       Import
-    </button>
-    <button
-      bind:this={addButton}
+    </AccessButton>
+    <AccessButton
+      bind:element={addButton}
+      node={FLEET}
       class="btn btn-primary"
-      type="button"
       onclick={openNew}
       disabled={loading || !!fleet?.loadError || saving || applying}
     >
       Add device
-    </button>
+    </AccessButton>
   </div>
 </div>
 
@@ -784,15 +787,15 @@
                   </td>
                 {/if}
                 <td class="col-action">
-                  <button
+                  <AccessButton
+                    node={FLEET}
                     class="btn btn-ghost btn-sm row-remove on-row"
-                    type="button"
                     aria-label={`Remove ${device.name}`}
                     disabled={saving || deleting || applying}
                     onclick={() => (deleteTarget = device)}
                   >
                     Remove
-                  </button>
+                  </AccessButton>
                 </td>
               </tr>
             {/each}
@@ -819,7 +822,7 @@
           id="bind-choice"
           class="select compact"
           bind:value={bindChoice}
-          disabled={applying}
+          disabled={applying || !mayChange(FLEET)}
           onchange={() => (bindError = '')}
         >
           <option value="" disabled>choose…</option>
@@ -829,7 +832,7 @@
           {/each}
         </select>
         {#if scheduleNames.length === 0}
-          <a class="link-button" href="/schedules/new">create a schedule</a>
+          <AccessLink class="link-button" href="/schedules/new">create a schedule</AccessLink>
         {/if}
         {#if bindPlan && bindPlan.change.length === 0}
           <span class="dim">already set on all selected</span>
@@ -840,14 +843,14 @@
             Stop
           </button>
         {:else}
-          <button
+          <AccessButton
+            node={FLEET}
             class="btn btn-primary btn-sm"
-            type="button"
             disabled={applying || !bindPlan || bindPlan.change.length === 0}
             onclick={() => (confirmBind = true)}
           >
             {applying ? 'Applying…' : 'Apply'}
-          </button>
+          </AccessButton>
         {/if}
         <!-- In place before an error, so that a screen reader reads it. -->
         <div class="bar-error" role="alert">{bindError}</div>

@@ -5,7 +5,9 @@
   // only what the edits changed, into the entry as stored at the save.
   import type { Snippet } from 'svelte';
 
+  import { FLEET, mayChange } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import FieldText from '#lib/core/ui/FieldText.svelte';
   import SegmentedControl from '#lib/core/ui/SegmentedControl.svelte';
@@ -516,7 +518,7 @@
   </div>
 
   {#if view === 'form'}
-    <div class="form">
+    <fieldset class="form plain" disabled={!mayChange(FLEET)}>
       {@render section('General', '', general)}
       <DeviceConnectionFields {...fieldsOf('connection')} {section} />
       {@render section('File transfer', '/fleet/device/file-transfer', transfer)}
@@ -527,7 +529,7 @@
       {@render section('Configuration changes', '', changes, true)}
       {@render section('Logging', '/fleet/device/debug', logging)}
       {@render section('Mock', '/fleet/device/mock', mock, !mockDetails)}
-    </div>
+    </fieldset>
   {:else if edited}
     {@const text = jsonText ?? edited.text}
     <div class="json-view">
@@ -544,6 +546,7 @@
         aria-describedby={`${jsonError ? `${uid}-json-error ` : ''}${uid}-json-tip`}
         value={text}
         disabled={saving}
+        readonly={!mayChange(FLEET)}
         oninput={(e) => {
           jsonText = e.currentTarget.value;
           message = null;
@@ -571,9 +574,9 @@
     </div>
     <div class="actions">
       <button class="btn btn-secondary" type="button" disabled={saving || !changed} onclick={reset}>Reset</button>
-      <button class="btn btn-primary" type="button" disabled={saving || !changed} onclick={save}>
+      <AccessButton node={FLEET} class="btn btn-primary" disabled={saving || !changed} onclick={save}>
         {saving ? 'Saving…' : 'Save'}
-      </button>
+      </AccessButton>
     </div>
   </div>
 </section>

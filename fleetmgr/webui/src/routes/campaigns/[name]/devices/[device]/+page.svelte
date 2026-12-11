@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { goto, invalidate } from '$app/navigation';
 
+  import { SOFTWARE } from '#lib/core/access.svelte.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
   import DeviceLog from '#lib/software/DeviceLog.svelte';
@@ -223,24 +225,24 @@
     <div class="head-end">
       <StatusPill status={row.status} raw={row.raw} rollbackFailed={rollbackFailed(row)} />
       <div class="page-actions">
-        <button
+        <AccessButton
+          node={SOFTWARE}
           class="btn btn-secondary btn-danger-ghost"
-          type="button"
           disabled={busy}
           onclick={() => (confirmAction = 'remove')}
         >
           Remove from campaign
-        </button>
+        </AccessButton>
         {#if device !== null}
           {#if mayPrepareAgain(campaign)}
-            <button class="btn btn-secondary" type="button" disabled={busy} onclick={() => (confirmAction = 'prepare')}>
+            <AccessButton node={SOFTWARE} class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'prepare')}>
               Prepare again
-            </button>
+            </AccessButton>
           {/if}
           {#if mayTryAgain(row, campaign.attempt)}
-            <button class="btn btn-secondary" type="button" disabled={busy} onclick={() => (confirmAction = 'try')}>
+            <AccessButton node={SOFTWARE} class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'try')}>
               Try again
-            </button>
+            </AccessButton>
           {/if}
           <a class="btn btn-secondary" href={deviceHref(device.name)}>Device settings</a>
         {/if}
