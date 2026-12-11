@@ -1,0 +1,1 @@
+import{i as e}from"./Mxdineic.js";import{n as t}from"./Cvb788us.js";function n(){return t(),e()}export{n as t};
