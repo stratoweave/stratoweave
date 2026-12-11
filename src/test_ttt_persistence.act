@@ -1960,3 +1960,209 @@ actor restore_gives_transform_actor_its_dynstate(t: testing.EnvT):
             ttt.Session("seed", tr, None, store, swdb.Buffer()).recompute(restore)
 
         layer.edit_config(gdata.Leaf(1), committed)
+
+
+# Tests of the records that a commit writes to the store.
+#
+# Each test runs steps on a stack of layers and returns a transcript of the
+# records that each step wrote. After each step, a second stack loads the
+# store and must have the same config. It then recomputes, and its writes
+# go into the transcript too.
+
+
+actor LoggingStore(inner: swdb.Store, hook: action(list[(key: bytes, value: ?bytes)], action(?Exception) -> None) -> None) < swdb.Store:
+    """A store whose writes go through hook on their way to inner."""
+
+    def get(key: bytes, done: action(?bytes, ?Exception) -> None) -> None:
+        inner.get(key, done)
+
+    def read() -> swdb.Reader:
+        return inner.read()
+
+    def write(writes: list[(key: bytes, value: ?bytes)], done: action(?Exception) -> None) -> None:
+        hook(writes, done)
+
+    def close(done: action(?Exception) -> None) -> None:
+        inner.close(done)
+
+
+actor Writes(t: testing.EnvT, fs: file.FS, db_path: str, db: swlmdb.LmdbStore):
+    """Runs the steps of test t. Writes go through store to db, and this
+    actor records them for the transcript."""
+    var writes: list[list[(key: bytes, value: ?bytes)]] = []
+    var transcript: list[str] = []
+    var finished = False
+    # Set by run
+    var build: ?com(swdb.Store) -> list[ttt.Layer] = None
+    var source_name: ?(gdata.Node) -> str = None
+    var names: dict[str, str] = {}
+    var stack: list[ttt.Layer] = []
+    var steps: list[(what: str, edit: action(ttt.Layer, action(value) -> None) -> None)] = []
+
+    def write(ws: list[(key: bytes, value: ?bytes)], done: action(?Exception) -> None) -> None:
+        writes.append(ws)
+        db.write(ws, done)
+
+    store = LoggingStore(db, write)
+
+    def take() -> list[(path: str, attr: str, qualifier: ?str, value: ?bytes)]:
+        """Return the records written since the last take, without the
+        metadata. Paths have no namespaces."""
+        codec = swdb.decode_key_codec(db.db.get(swdb.META_KEY))
+        out = []
+        for w in writes:
+            for r in w:
+                if r.key != swdb.META_KEY:
+                    p = swdb.parse_attr_key(r.key, codec)
+                    path = "/".join([segment.split("#")[0] for segment in p.path])
+                    out.append((path=path, attr=p.attr, qualifier=p.qualifier, value=r.value))
+        writes = []
+        return out
+
+    def record(what: str) -> None:
+        """Add the records written since the last take to the transcript,
+        under the heading what."""
+        lines = []
+        for rec in take():
+            attr = rec.attr
+            qualifier = rec.qualifier
+            value = rec.value
+            if qualifier is not None:
+                name = source_name
+                if name is not None and attr == swdb.ATTR_RUNNING and qualifier != "_" and qualifier not in names and value is not None:
+                    names[qualifier] = name(swdb.decode_node_bytes(value))
+                attr += "[" + names.get_def(qualifier, qualifier) + "]"
+            op = "put" if value is not None else "del"
+            lines.append("  {rec.path} {attr} {op}")
+        transcript.append("\n".join([what] + (sorted(lines) if lines else ["  nothing"])))
+
+    def run(b: com(swdb.Store) -> list[ttt.Layer], name: (gdata.Node) -> str, s: list[(what: str, edit: action(ttt.Layer, action(value) -> None) -> None)]) -> None:
+        """Build the stack with b and run the steps in s in order. Each edit
+        gets the top layer and a callback for its result. After each step,
+        record its writes and restart. Then finish the test.
+
+        name gives each source a name for the transcript, from its first
+        running config. The source _ of a layer's own edits keeps its
+        name."""
+        build = b
+        source_name = name
+        stack = b(store)
+        steps = s
+        next_step()
+
+    def next_step() -> None:
+        if len(steps) == 0:
+            finish(None)
+            return
+        steps[0].edit(stack[0], edited)
+
+    def edited(r: value) -> None:
+        what = steps.pop(0).what
+        if isinstance(r, Exception):
+            finish(r)
+            return
+        record(what)
+        b = build
+        if b is not None:
+            restart(what, b(store))
+
+    def restart(what: str, restarted: list[ttt.Layer]) -> None:
+        """Load restarted from the store and check that each layer has the
+        same config as in stack. Then recompute restarted, record its
+        writes and run the next step."""
+        def recomputed(r: value) -> None:
+            if isinstance(r, Exception):
+                finish(r)
+                return
+            record("Restart")
+            next_step()
+
+        def loaded(error: ?Exception) -> None:
+            if error is not None:
+                finish(error)
+                return
+            for i in range(len(stack)):
+                got = restarted[i].get()
+                expected = stack[i].get()
+                if got != expected:
+                    finish(AssertionError("After {what}, a restart gives layer {i} the config\n{got.prsrc()}\nnot\n{expected.prsrc()}"))
+                    return
+            restarted[0].newsession().recompute(None, recomputed)
+
+        restarted[0].load_from_db(loaded)
+
+    def finish(error: ?Exception) -> None:
+        """Close db, remove its directory, and report the error or the
+        transcript."""
+        if finished:
+            return
+        finished = True
+        await async db.db.close()
+        await async fs.rmtree(db_path)
+        await async fs.rmdir(db_path)
+        if error is not None:
+            t.failure(error)
+        elif transcript:
+            t.success("\n\n".join(transcript) + "\n")
+        else:
+            t.success()
+
+
+proc def writes(t: testing.EnvT, tag: str) -> Writes:
+    """A Writes on an LMDB store in a new directory."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    db_path = fs.mktmpdir("test_ttt_persistence_writes_{tag}_")
+    return Writes(t, fs, db_path, swlmdb.LmdbStore(file.WriteFileCap(fc), db_path))
+
+
+#### Two upper transforms, both sources of one lower transform ####
+
+lower_total = ttt.Container({
+    q("total"): ttt.Transform(ttt.PassThrough)
+})
+
+
+def part(leaf: str, v: int) -> gdata.Node:
+    """The config of total with leaf set to v."""
+    return gdata.Container({q("total"): gdata.Container({q(leaf): gdata.Leaf(v)})})
+
+
+def sources_stack(store: swdb.Store) -> list[ttt.Layer]:
+    """Two layers: upper holds x and y transform, lower holds total."""
+    lower = ttt.Layer("lower", lower_total, None, store)
+    upper = ttt.Layer("upper", ttt.Container({
+        q("x"): ttt.Transform(ttt.PassThrough),
+        q("y"): ttt.Transform(ttt.PassThrough)
+    }), lower, store)
+    return [upper, lower]
+
+
+def x_or_y(running: gdata.Node) -> str:
+    """Name a source of total x if its running config has left, else y."""
+    return "x" if running.get_opt_leaf(q("left")) is not None else "y"
+
+
+actor sources_of_one_transformActor(w: Writes):
+    """x and y transform both write to total. Editing x writes nothing of
+    y. Erasing y deletes y's records and its running config in total."""
+
+    def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 1), q("y"): part("right", 2)}), None, done)
+
+    def edit_x(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 3)}), None, done)
+
+    def erase_y(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("y"): gdata.Absent()}), None, done)
+
+    def __startup__():
+        w.run(sources_stack, x_or_y, [
+            (what="Configure x and y", edit=configure),
+            (what="Edit x", edit=edit_x),
+            (what="Erase y", edit=erase_y),
+        ])
+
+
+proc def _test_sources_of_one_transform(t: testing.EnvT):
+    sources_of_one_transformActor(writes(t, "sources"))
