@@ -2128,12 +2128,24 @@ def part(leaf: str, v: int) -> gdata.Node:
     return gdata.Container({q("total"): gdata.Container({q(leaf): gdata.Leaf(v)})})
 
 
+def y_config(note: str) -> gdata.Node:
+    """The config of total with right and a note."""
+    return gdata.Container({q("total"): gdata.Container({q("right"): gdata.Leaf(2), q("note"): gdata.Leaf(note)})})
+
+
+class DropNote(ttt.TransformFunction):
+    """Pass the config through without its note."""
+    def transform_wrapper(self, cfg, linked, memory, dynstate, prev_output):
+        total = cfg.get_cnt(q("total"))
+        return gdata.Container({q("total"): gdata.Container({q("right"): total.get_leaf(q("right"))})}), memory
+
+
 def sources_stack(store: swdb.Store) -> list[ttt.Layer]:
     """Two layers: upper holds x and y transform, lower holds total."""
     lower = ttt.Layer("lower", lower_total, None, store)
     upper = ttt.Layer("upper", ttt.Container({
         q("x"): ttt.Transform(ttt.PassThrough),
-        q("y"): ttt.Transform(ttt.PassThrough)
+        q("y"): ttt.Transform(DropNote)
     }), lower, store)
     return [upper, lower]
 
@@ -2145,13 +2157,18 @@ def x_or_y(running: gdata.Node) -> str:
 
 actor sources_of_one_transformActor(w: Writes):
     """x and y transform both write to total. Editing x writes nothing of
-    y. Erasing y deletes y's records and its running config in total."""
+    y. Editing the note of y writes only y's running config, because y
+    transform drops the note. Erasing y deletes y's records and its running
+    config in total."""
 
     def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
-        upper.edit_config(gdata.Container({q("x"): part("left", 1), q("y"): part("right", 2)}), None, done)
+        upper.edit_config(gdata.Container({q("x"): part("left", 1), q("y"): y_config("a")}), None, done)
 
     def edit_x(upper: ttt.Layer, done: action(value) -> None) -> None:
         upper.edit_config(gdata.Container({q("x"): part("left", 3)}), None, done)
+
+    def edit_note(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("y"): y_config("b")}), None, done)
 
     def erase_y(upper: ttt.Layer, done: action(value) -> None) -> None:
         upper.edit_config(gdata.Container({q("y"): gdata.Absent()}), None, done)
@@ -2160,9 +2177,62 @@ actor sources_of_one_transformActor(w: Writes):
         w.run(sources_stack, x_or_y, [
             (what="Configure x and y", edit=configure),
             (what="Edit x", edit=edit_x),
+            (what="Edit the note of y", edit=edit_note),
             (what="Erase y", edit=erase_y),
+        ])
+
+
+#### Memory and output ####
+
+class KeepFirst(ttt.TransformFunction):
+    """Output the first config and keep it in memory."""
+    def transform_wrapper(self, cfg, linked, memory, dynstate, prev_output):
+        first = memory if memory is not None else cfg
+        return first, first
+
+
+def state_stack(store: swdb.Store) -> list[ttt.Layer]:
+    """Two layers: upper holds a KeepFirst transform, lower holds total."""
+    lower = ttt.Layer("lower", lower_total, None, store)
+    return [ttt.Layer("upper", ttt.Transform(KeepFirst), lower, store), lower]
+
+
+def named_upper(_running: gdata.Node) -> str:
+    return "upper"
+
+
+actor transform_stateActor(w: Writes):
+    """upper transform outputs its first config and keeps it in memory. If
+    a restart lost the memory, the output would change. Editing the config
+    writes only the config. write_output writes the output but not the
+    memory, and a restart then computes the output from the memory again.
+    Deleting the config deletes all records of upper and its running config
+    in total."""
+
+    def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(part("left", 1), None, done)
+
+    def edit(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(part("left", 3), None, done)
+
+    def replace_output(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.newsession().write_output(part("left", 2), None, done)
+
+    def delete(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.diff(part("left", 3), gdata.Container())!, None, done)
+
+    def __startup__():
+        w.run(state_stack, named_upper, [
+            (what="Configure upper", edit=configure),
+            (what="Edit the config", edit=edit),
+            (what="Replace the output", edit=replace_output),
+            (what="Delete the config", edit=delete),
         ])
 
 
 proc def _test_sources_of_one_transform(t: testing.EnvT):
     sources_of_one_transformActor(writes(t, "sources"))
+
+
+proc def _test_transform_state(t: testing.EnvT):
+    transform_stateActor(writes(t, "state"))
