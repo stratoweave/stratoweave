@@ -1967,7 +1967,8 @@ actor restore_gives_transform_actor_its_dynstate(t: testing.EnvT):
 # Each test runs steps on a stack of layers and returns a transcript of the
 # records that each step wrote. After each step, a second stack loads the
 # store and must have the same config. It then recomputes, and its writes
-# go into the transcript too.
+# go into the transcript too. Two tests drive transactions by hand and
+# check the stored dynstate.
 
 
 actor LoggingStore(inner: swdb.Store, hook: action(list[(key: bytes, value: ?bytes)], action(?Exception) -> None) -> None) < swdb.Store:
@@ -2091,6 +2092,13 @@ actor Writes(t: testing.EnvT, fs: file.FS, db_path: str, db: swlmdb.LmdbStore):
 
         restarted[0].load_from_db(loaded)
 
+    def stored(path: list[value], attr: str) -> ?gdata.Node:
+        """Return the record of attr at path that db holds."""
+        raw = db.db.get(swdb.to_attr_key(path, attr))
+        if raw is not None:
+            return swdb.decode_node_bytes(raw)
+        return None
+
     def finish(error: ?Exception) -> None:
         """Close db, remove its directory, and report the error or the
         transcript."""
@@ -2182,7 +2190,7 @@ actor sources_of_one_transformActor(w: Writes):
         ])
 
 
-#### Memory and output ####
+#### Memory, dynstate and output ####
 
 class KeepFirst(ttt.TransformFunction):
     """Output the first config and keep it in memory."""
@@ -2204,16 +2212,21 @@ def named_upper(_running: gdata.Node) -> str:
 actor transform_stateActor(w: Writes):
     """upper transform outputs its first config and keeps it in memory. If
     a restart lost the memory, the output would change. Editing the config
-    writes only the config. write_output writes the output but not the
-    memory, and a restart then computes the output from the memory again.
-    Deleting the config deletes all records of upper and its running config
-    in total."""
+    writes only the config. Saving a dynstate writes only the dynstate.
+    write_output writes the output but not the memory, and a restart then
+    computes the output from the memory again. Deleting the config deletes
+    all records of upper and its running config in total."""
 
     def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
         upper.edit_config(part("left", 1), None, done)
 
     def edit(upper: ttt.Layer, done: action(value) -> None) -> None:
         upper.edit_config(part("left", 3), None, done)
+
+    def save_dynstate(upper: ttt.Layer, done: action(value) -> None) -> None:
+        tr: ttt.Transaction = upper.root.newtrans()
+        await async tr.update_dynstate(gdata.Leaf("saved"))
+        upper.newsession().recompute(None, done)
 
     def replace_output(upper: ttt.Layer, done: action(value) -> None) -> None:
         upper.newsession().write_output(part("left", 2), None, done)
@@ -2225,9 +2238,112 @@ actor transform_stateActor(w: Writes):
         w.run(state_stack, named_upper, [
             (what="Configure upper", edit=configure),
             (what="Edit the config", edit=edit),
+            (what="Save a dynstate", edit=save_dynstate),
             (what="Replace the output", edit=replace_output),
             (what="Delete the config", edit=delete),
         ])
+
+
+#### Transactions driven by hand ####
+
+def dynstate_mismatch(got: ?gdata.Node, expected: gdata.Node) -> ?Exception:
+    """Compare got, the dynstate that the store holds for probe, with
+    expected."""
+    if got is not None:
+        if got != expected:
+            return AssertionError("The store holds dynstate {got.to_json_str()}, not {expected.to_json_str()}")
+        return None
+    return AssertionError("The store holds no dynstate")
+
+
+actor Driver(tr: ttt.Transaction, w: Writes):
+    """Runs the transactions of tr by hand. A failed step finishes the
+    test."""
+
+    def lock(tid: str, cfg_by_src: dict[str, gdata.Node], differential: bool, buf: swdb.Buffer, locked: action() -> None) -> None:
+        """Configure tid with cfg_by_src. Call locked when tid holds the
+        lock."""
+        r = tr.configure(tid, cfg_by_src, None, buf, differential=differential)
+        if r.errors:
+            w.finish(r.errors[0])
+            return
+
+        def done(res: ttt.CfgResult) -> None:
+            if res.errors:
+                w.finish(res.errors[0])
+            else:
+                locked()
+
+        tr.lock(tid, None, done, buf)
+
+    def commit(tid: str, buf: swdb.Buffer, committed: action() -> None) -> None:
+        """Write buf to the store, commit tid and call committed."""
+        def flushed(error: ?Exception) -> None:
+            if error is not None:
+                w.finish(error)
+                return
+            await async tr.commit(tid, True)
+            committed()
+
+        buf.flush_to_db(w.store, flushed)
+
+    def run(tid: str, cfg_by_src: dict[str, gdata.Node], differential: bool, buf: swdb.Buffer, committed: action() -> None) -> None:
+        """Configure, lock and commit tid, then call committed."""
+        def locked() -> None:
+            commit(tid, buf, committed)
+
+        lock(tid, cfg_by_src, differential, buf, locked)
+
+
+proc def probe() -> ttt.Transaction:
+    node: ttt.Node = ttt.Transform(ttt.PassThrough)(ttt.PathRoot("probe"), None)
+    return node.newtrans()
+
+
+actor dynstate_update_during_a_locked_edit_reaches_the_storeActor(w: Writes, tr: ttt.Transaction):
+    """The dynstate changes while transaction C holds the transform's
+    lock. C commits without it, and recompute R after C writes it."""
+    d = Driver(tr, w)
+    saved = gdata.Leaf("saved")
+    bufc = swdb.Buffer()
+
+    def r_committed() -> None:
+        w.finish(dynstate_mismatch(w.stored(["probe"], swdb.ATTR_DYNSTATE), saved))
+
+    def c_committed() -> None:
+        pass
+
+    def c_locked() -> None:
+        await async tr.update_dynstate(saved)
+        d.run("R", {}, True, swdb.Buffer(), r_committed)
+        d.commit("C", bufc, c_committed)
+
+    def seeded() -> None:
+        d.lock("C", {"_": gdata.Container({q("v"): gdata.Leaf(2)})}, False, bufc, c_locked)
+
+    def __startup__():
+        d.run("S", {"_": gdata.Container({q("v"): gdata.Leaf(1)})}, False, swdb.Buffer(), seeded)
+
+
+actor aborted_dynstate_save_is_written_laterActor(w: Writes, tr: ttt.Transaction):
+    """Recompute A stages a new dynstate and aborts. Recompute R after it
+    writes the dynstate."""
+    d = Driver(tr, w)
+    saved = gdata.Leaf("saved")
+
+    def r_committed() -> None:
+        w.finish(dynstate_mismatch(w.stored(["probe"], swdb.ATTR_DYNSTATE), saved))
+
+    def a_locked() -> None:
+        await async tr.commit("A", False)
+        d.run("R", {}, True, swdb.Buffer(), r_committed)
+
+    def seeded() -> None:
+        await async tr.update_dynstate(saved)
+        d.lock("A", {}, True, swdb.Buffer(), a_locked)
+
+    def __startup__():
+        d.run("S", {"_": gdata.Container({q("v"): gdata.Leaf(1)})}, False, swdb.Buffer(), seeded)
 
 
 proc def _test_sources_of_one_transform(t: testing.EnvT):
@@ -2236,3 +2352,11 @@ proc def _test_sources_of_one_transform(t: testing.EnvT):
 
 proc def _test_transform_state(t: testing.EnvT):
     transform_stateActor(writes(t, "state"))
+
+
+proc def _test_dynstate_update_during_a_locked_edit_reaches_the_store(t: testing.EnvT):
+    dynstate_update_during_a_locked_edit_reaches_the_storeActor(writes(t, "dynstate_race"), probe())
+
+
+proc def _test_aborted_dynstate_save_is_written_later(t: testing.EnvT):
+    aborted_dynstate_save_is_written_laterActor(writes(t, "dynstate_abort"), probe())
