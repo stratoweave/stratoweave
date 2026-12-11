@@ -353,7 +353,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
 
     Really one half of the DeviceMgr, split out only to keep the code
     readable, so tight coupling is fine: status changes are pushed straight
-    to devmgr.on_software_state.
+    to devmgr.software_state_changed.
 
     Implemented so far: check, prepare, pre-checks, install, post-checks,
     commit or rollback, then a check to read the release back, a resync and
@@ -681,7 +681,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         unpublished = False
         # Push a copy: Acton does not copy local message arguments, and the
         # DeviceMgr keeps what it receives in its oper tree.
-        devmgr.on_software_state(state.copy())
+        devmgr.software_state_changed(state.copy())
 
     def _record(status: str) -> None:
         """Set the status of the run's attempt, and publish the state if it
@@ -781,7 +781,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
                     _prepare_ahead()
                 return
         _start()
-        adapter.check(_on_check_done)
+        adapter.check(_release_checked)
 
     def _start() -> None:
         """Start a read or run for the configured attempt."""
@@ -901,9 +901,9 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         _log.info("software: preparing ahead of the install",
                   {"device": name, "target": t})
         _job_start(JOB_PREPARE, t)
-        adapter.prepare(_on_ahead_done, t)
+        adapter.prepare(_ahead_done, t)
 
-    def _on_ahead_done(err: ?Exception) -> None:
+    def _ahead_done(err: ?Exception) -> None:
         """End the prepare ahead. A try that ended after its intent changed
         is not tried again: the change reconciles, and its wait starts
         over."""
@@ -974,7 +974,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         if gen == read_gen:
             _reconcile()
 
-    def _on_check_done(running: ?str, err: ?Exception) -> None:
+    def _release_checked(running: ?str, err: ?Exception) -> None:
         """Decide whether there is anything to do, from what the device reports."""
         if target_release != run_target or upgrade_campaign != run_campaign \
            or attempt != run_attempt:
@@ -1045,9 +1045,9 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         # waits.
         _job_start(JOB_PREPARE, t, False)
         _record(ST_IN_PROGRESS)
-        adapter.prepare(_on_prepare_done, t)
+        adapter.prepare(_prepare_done, t)
 
-    def _on_prepare_done(err: ?Exception) -> None:
+    def _prepare_done(err: ?Exception) -> None:
         """End the prepare of the run. After a transient failure the run
         waits to try the prepare again, unless it may not install."""
         _job_end(JOB_PREPARE, err, True)
@@ -1088,17 +1088,17 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         _log.info("software: trying the prepare of the run again",
                   {"device": name, "target": run_target})
         _job_start(JOB_PREPARE, run_target!)
-        adapter.prepare(_on_prepare_done, run_target!)
+        adapter.prepare(_prepare_done, run_target!)
 
-    def _on_install_done(err: ?Exception) -> None:
+    def _install_done(err: ?Exception) -> None:
         _job_end(JOB_INSTALL, err)
         if err is not None:
             _log.error("software install failed", {"device": name, "error": str(err)})
             _fail(error_text(err!))
             return
-        adapter.commit_window(_on_commit_window)
+        adapter.commit_window(_commit_window_received)
 
-    def _on_commit_window(w: ?int) -> None:
+    def _commit_window_received(w: ?int) -> None:
         limit = postcheck_timeout
         if w is not None:
             # Until the commit or the rollback, the install job says when
@@ -1135,14 +1135,14 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
             reg[n](_check_done(gen, n))
         # Counted from now, when the checks were asked, however late this
         # message runs.
-        after now limit: _on_check_timeout(gen)
+        after now limit: _check_timed_out(gen)
 
     def _check_done(gen: int, registrant: str) -> action(bool, str) -> None:
         def done(ok: bool, reason: str) -> None:
-            _on_check_result(gen, registrant, ok, reason)
+            _check_result_received(gen, registrant, ok, reason)
         return done
 
-    def _on_check_result(gen: int, registrant: str, ok: bool, reason: str) -> None:
+    def _check_result_received(gen: int, registrant: str, ok: bool, reason: str) -> None:
         if gen != decision or registrant not in pending:
             _log.debug("software: late check reply ignored",
                        {"device": name, "check": registrant})
@@ -1155,7 +1155,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         if len(pending) == 0:
             _checks_passed()
 
-    def _on_check_timeout(gen: int) -> None:
+    def _check_timed_out(gen: int) -> None:
         if gen != decision:
             return
         silent = ", ".join(sorted(pending.keys()))
@@ -1191,10 +1191,10 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
             e = _answer()
             e.stage = STAGE_INSTALL
             _job_start(JOB_INSTALL, run_target!)
-            adapter.install(_on_install_done, run_target!)
+            adapter.install(_install_done, run_target!)
         else:
             _set_stage(STAGE_COMMIT)
-            adapter.commit(_on_commit_done)
+            adapter.commit(_commit_done)
 
     def _why_not_install() -> ?str:
         """Why the run under way may not install, or None: its target was
@@ -1234,7 +1234,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
 
     #### commit and rollback ################################################
 
-    def _on_commit_done(err: ?Exception) -> None:
+    def _commit_done(err: ?Exception) -> None:
         if err is not None:
             # The device drops an uncommitted release on its own timer anyway.
             # Abort now so the outcome is known.
@@ -1242,7 +1242,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
             return
         _job_note(JOB_INSTALL, None)
         # Check the device is on the target: it may have reverted on its own.
-        adapter.check(_on_final_check)
+        adapter.check(_final_check_done)
 
     def _start_rollback(why: str) -> None:
         _log.error("software: rolling back", {"device": name, "reason": why})
@@ -1250,9 +1250,9 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         _set_reason(why)
         _job_note(JOB_INSTALL, None)
         _set_stage(STAGE_ROLLBACK)
-        adapter.rollback(_on_rollback_done, previous_release)
+        adapter.rollback(_rollback_done, previous_release)
 
-    def _on_rollback_done(err: ?Exception) -> None:
+    def _rollback_done(err: ?Exception) -> None:
         # The release can change without a reconnect, so read the platform
         # again, also when the rollback failed.
         devmgr.read_platform()
@@ -1306,7 +1306,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         e.stage = None
         e.reason = failed + " failed its rollback"
 
-    def _on_final_check(running: ?str, err: ?Exception) -> None:
+    def _final_check_done(running: ?str, err: ?Exception) -> None:
         if err is not None:
             # Install already confirmed the target release. Preserve success if
             # this final read fails.
@@ -1327,9 +1327,9 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         # reconnect, so read the platform again too.
         devmgr.refresh_config()
         devmgr.read_platform()
-        adapter.cleanup(_on_cleanup_done)
+        adapter.cleanup(_cleanup_done)
 
-    def _on_cleanup_done(err: ?Exception) -> None:
+    def _cleanup_done(err: ?Exception) -> None:
         """The device runs the target, committed, so the run succeeded also
         when the cleanup failed. The reason says so."""
         if err is not None:
@@ -1341,7 +1341,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
 
     def __startup__():
         # Report the initial state, so the DeviceMgr's entry oper starts complete.
-        devmgr.on_software_state(state.copy())
+        devmgr.software_state_changed(state.copy())
 
 
 
@@ -1532,7 +1532,7 @@ actor _GetPlatformRead(dev: DeviceMgr, probe: GetPlatformProbe,
                        done: action(?Platform, ?Exception) -> None):
     """One read of a GetPlatformProbe: the get, then the probe's parse."""
     def __startup__():
-        def on_reply(root: ?ygdata.Node, err: ?Exception) -> None:
+        def reply_received(root: ?ygdata.Node, err: ?Exception) -> None:
             if err is not None:
                 done(None, err)
                 return
@@ -1545,7 +1545,7 @@ actor _GetPlatformRead(dev: DeviceMgr, probe: GetPlatformProbe,
             except Exception as e:
                 done(None, e)
 
-        dev.get(on_reply, probe.filt)
+        dev.get(reply_received, probe.filt)
 
 
 
@@ -1783,7 +1783,7 @@ actor SchemaRegistry(on_progress: ?action(str, int, int, str) -> None=None, cach
 
     def _compile(key: SchemaKey, yang_src: list[str], transforms: list[SchemaTreeTransform]) -> None:
         _report("compile", len(yang_src), len(yang_src))
-        _SchemaCompiler().compile(_on_compiled, key, yang_src, transforms)
+        _SchemaCompiler().compile(_compiled, key, yang_src, transforms)
 
     def fetch_failed(key: SchemaKey, error: Exception) -> None:
         """Report that the download of the modules of key failed
@@ -1793,7 +1793,7 @@ actor SchemaRegistry(on_progress: ?action(str, int, int, str) -> None=None, cach
         for done in waiting.pop_def(key, []):
             done(None, SchemaFetchError("Failed to download YANG modules: {error}"))
 
-    def _on_compiled(key: SchemaKey, schema: ?yschema.DRoot, error: ?Exception) -> None:
+    def _compiled(key: SchemaKey, schema: ?yschema.DRoot, error: ?Exception) -> None:
         if schema is not None:
             store[key] = schema
         elif error is not None:
@@ -2179,7 +2179,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     # The software state as the log showed it last
     var software_logged = ""
 
-    def on_software_state(state: SoftwareState) -> None:
+    def software_state_changed(state: SoftwareState) -> None:
         """SoftwareManager pushes its oper state: fuse and publish. Log it
         when what the log shows of it changed."""
         fields = software_log_fields(state)
@@ -2400,11 +2400,11 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
     def get_target_conf():
         return target_conf
 
-    def on_modset_update(new_modset: dict[str, ModCap]):
+    def modset_updated(new_modset: dict[str, ModCap]):
         _log.debug("Modset updated", {"new_modset": new_modset})
         on_reconf(name)
 
-    def _on_config_change(ev: ?NotifEvent, err: ?Exception):
+    def _config_changed(ev: ?NotifEvent, err: ?Exception):
         # Channel trouble (err) is resync-neutral: reconnects already resync,
         # which covers any config-change events missed while the channel was
         # down. Only an actual event triggers work.
@@ -2421,7 +2421,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
         # Only a DeviceMgr that keeps the configuration subscribes.
         if config_tracked and MODULE_NETCONF_NOTIFICATIONS in new_modset:
             declare_notif_subscriptions("devicemgr-config-change",
-                _on_config_change, {NotifSpec(CONFIG_CHANGE_NOTIF)})
+                _config_changed, {NotifSpec(CONFIG_CHANGE_NOTIF)})
         else:
             remove_notif_subscriptions("devicemgr-config-change")
 
@@ -2712,7 +2712,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
         platform_read += 1
         step = platform_read
 
-        def on_read(p: ?Platform, err: ?Exception) -> None:
+        def platform_received(p: ?Platform, err: ?Exception) -> None:
             if gen != platform_gen or step != platform_read:
                 # A reply from an earlier connection or read, or a second
                 # call of done.
@@ -2743,9 +2743,9 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
             after retry: _probe_platform(gen, probes, idx, mods, min([retry * 2.0, PLATFORM_RETRY_MAX]))
 
         try:
-            probe.read(self, on_read)
+            probe.read(self, platform_received)
         except Exception as e:
-            on_read(None, e)
+            platform_received(None, e)
 
     def _pick_software(os: ?str) -> None:
         """Give the SoftwareManager the adapter of the software type of os,
@@ -3059,7 +3059,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
                     _log.debug("DeviceMgr._send_config: no pending work as config queue items pend approval")
                 return
 
-        def on_configured(error: ?Exception, resulting_config, new_diff):
+        def configured(error: ?Exception, resulting_config, new_diff):
             """Handle transaction completion
 
             This callback is called when the adapter finishes the configuration
@@ -3165,7 +3165,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
                 # The resulting running view includes any platform-specific
                 # preservation applied by config_fixer, while target_conf
                 # remains the rendered intent in send_conf.
-                adapter.configure(lambda e, c: on_configured(e, c, send_diff), send_diff, send_conf2!, running_conf)
+                adapter.configure(lambda e, c: configured(e, c, send_diff), send_diff, send_conf2!, running_conf)
             else:
                 # No diff: the device already holds the intended config, so the
                 # pending transactions and any reconf_tids are satisfied.
@@ -3235,7 +3235,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
         """
         _track_config()
 
-        def on_fetch_config_done(new_conf: ?ygdata.Node, err: ?Exception) -> None:
+        def config_fetched(new_conf: ?ygdata.Node, err: ?Exception) -> None:
             if err is not None:
                 _log.error("Error fetching config from device", {"error": err})
             elif new_conf is not None:
@@ -3300,7 +3300,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
                     w(None, ValueError("The device gave no configuration"))
 
         _log.debug("DeviceMgr.resync: starting resync", {"local_device_txid": running_conf.txid if running_conf is not None else None})
-        adapter.fetch_config(on_fetch_config_done)
+        adapter.fetch_config(config_fetched)
 
     def wait_complete(tid: str, done: action(value) -> None):
         _log.debug("DeviceMgr.wait_complete: confq", {"confq": list(confq.keys())})
