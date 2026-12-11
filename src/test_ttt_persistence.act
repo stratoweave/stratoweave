@@ -406,6 +406,72 @@ actor lmdb_store_uses_callback_scan_and_write(t: testing.EnvT):
         StoreCallbackFlow(t, fs, db_path, store)
 
 
+actor lmdb_store_close_finishes_writes(t: testing.EnvT):
+    """A write sent before close lands and a write sent after close fails.
+    The database is closed once close is done, and it opens again with the
+    write in it."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    var events: list[str] = []
+
+    def log(what: str, error: ?Exception) -> None:
+        if error is not None:
+            events.append("{what}: {error.error_message}")
+        else:
+            events.append("{what}: ok")
+
+    def __startup__():
+        db_path = fs.mktmpdir("test_ttt_store_close_")
+        store = swlmdb.LmdbStore(file.WriteFileCap(fc), db_path)
+
+        def wrote_before(error: ?Exception) -> None:
+            log("write before close", error)
+
+        def wrote_after(error: ?Exception) -> None:
+            log("write after close", error)
+
+        def closed(error: ?Exception) -> None:
+            log("close", error)
+            # A second open of a path that is still open can succeed, so
+            # check the first database itself.
+            try:
+                await async store.db.get(b"a")
+                events.append("db after close: open")
+            except Exception as e:
+                events.append("db after close: {e.error_message}")
+            reopened = swlmdb.LmdbStore(file.WriteFileCap(fc), db_path)
+
+            def reopened_closed(error: ?Exception) -> None:
+                log("close again", error)
+                await async fs.rmtree(db_path)
+                await async fs.rmdir(db_path)
+                try:
+                    testing.assertEqual(events, [
+                        "write after close: LMDB store is closed",
+                        "write before close: ok",
+                        "close: ok",
+                        "db after close: Database is closed",
+                        "a: 1",
+                        "close again: ok",
+                    ])
+                    t.success()
+                except Exception as e:
+                    t.failure(e)
+
+            def got(value: ?bytes, error: ?Exception) -> None:
+                if value is not None:
+                    events.append("a: {value.decode()}")
+                else:
+                    log("get", error)
+                reopened.close(reopened_closed)
+
+            reopened.get(b"a", got)
+
+        store.write([(key=b"a", value=b"1")], wrote_before)
+        store.close(closed)
+        store.write([(key=b"b", value=b"2")], wrote_after)
+
+
 
 actor TransformWriteFlow(t: testing.EnvT, fs: file.FS, db_path: str, db: swlmdb.LmdbStore, layer: ttt.Layer):
     def after_commit_cb(_r: value) -> None:
@@ -534,7 +600,7 @@ actor DbufferRefreshesOnLockReconfigureActor(
     t: testing.EnvT,
     fs,
     db_path,
-    db,
+    db: swlmdb.LmdbStore,
     tr: ttt.Transaction,
     seedbuf: swdb.Buffer,
     t1buf: swdb.Buffer,
@@ -1662,7 +1728,7 @@ actor SlowScan(
     tracker: OpenScans,
     start: bytes,
     end: ?bytes
-):
+) < swdb.Scan:
     """Scan over captured rows that answers each read a little later, so
     restores overlap in time."""
     var index = 0
@@ -1710,40 +1776,32 @@ class SlowReader(swdb.Reader):
         self.tracker = tracker
 
     def scan(self, start: bytes, end: ?bytes) -> swdb.Scan:
-        scan = SlowScan(self.rows, self.tracker, start, end)
-        return swdb.Scan(scan.next, scan.seek_ge, scan.close)
+        return SlowScan(self.rows, self.tracker, start, end)
 
     def close(self, done: action(?Exception) -> None) -> None:
         done(None)
 
 
-class SlowStore(swdb.Store):
+actor SlowStore(rows: list[(key: bytes, value: bytes)], tracker: OpenScans) < swdb.Store:
     """Read-only Store over captured rows with slow scans."""
-    rows: list[(key: bytes, value: bytes)]
-    tracker: OpenScans
 
-    def __init__(self, rows: list[(key: bytes, value: bytes)], tracker: OpenScans):
-        self.rows = rows
-        self.tracker = tracker
-
-    def get(self, key: bytes, done: action(?bytes, ?Exception) -> None) -> None:
-        for row in self.rows:
+    def get(key: bytes, done: action(?bytes, ?Exception) -> None) -> None:
+        for row in rows:
             if row.key == key:
                 done(row.value, None)
                 return
         done(None, None)
 
-    def read(self) -> swdb.Reader:
-        return SlowReader(self.rows, self.tracker)
+    def read() -> swdb.Reader:
+        return SlowReader(rows, tracker)
 
     def write(
-        self,
         writes: list[(key: bytes, value: ?bytes)],
         done: action(?Exception) -> None
     ) -> None:
         done(ValueError("Slow test store is read-only"))
 
-    def close(self, done: action(?Exception) -> None) -> None:
+    def close(done: action(?Exception) -> None) -> None:
         done(None)
 
 
