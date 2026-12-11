@@ -110,6 +110,12 @@ and the logo in the CSS.
   again, on the page of a member whose status for its `attempt` is
   `failed`, `rolled-back` or `not-started`, and for all such members on the
   campaign page, merges each member's `attempt` one higher.
+- The campaign page's header names the releases its members go to: each
+  member's image's version in the image list, or the one the image's
+  name carries. Its tip lists each model's images and how many members
+  install them. The device table filters by model, from each row's
+  `model` or, for a freed member, its fleet device's; the filter chips
+  then count within that model.
 - Add devices, on the campaign page, merges new `device` entries, each
   with its `image`, into the campaign. It does not offer the campaign's
   own members, freed ones too: merged again, a member would only get a

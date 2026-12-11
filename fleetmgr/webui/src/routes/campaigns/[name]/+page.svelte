@@ -44,7 +44,7 @@
   import { formatClock, formatDayClock } from '#lib/core/time.ts';
   import { budgetText, budgetTip, failureBudget } from '#lib/software/budget.ts';
   import { planTimes } from '#lib/software/plan-times.ts';
-  import { upgradeCounts } from '#lib/software/campaign-images.ts';
+  import { upgradeCounts, type UpgradeCount } from '#lib/software/campaign-images.ts';
   import type { CatalogImage } from '#lib/software/images.ts';
   import { HELD_KINDS, HELD_KIND_LABEL, heldCounts, heldKind, type HeldKind } from '#lib/software/device-state.ts';
   import { removeMembers, removeText } from '#lib/software/campaign-members.ts';
@@ -100,6 +100,9 @@
    * members in no window, or the members whose prepare ahead failed. */
   type RowFilter = '' | `status:${KnownStatus}` | `held:${HeldKind}` | 'unplaced' | 'prepare-failed';
   let filter = $state<RowFilter>('');
+  /** The model the devices table shows, null for all; '' is the devices
+   * that have not reported one. */
+  let modelFilter = $state<string | null>(null);
   let searchText = $state('');
   let page = $state(1);
   // The members picked in the devices table, by name; they stay picked
@@ -163,6 +166,7 @@
       paceOpen = false;
       onTargetOpen = false;
       filter = '';
+      modelFilter = null;
       searchText = '';
       page = 1;
       selected = new Set();
@@ -220,8 +224,13 @@
       live = false;
     };
   });
-  // The image pills: the members by hardware model and the release they
-  // upgrade to; each pill's tip names the image.
+  /** A row's hardware model; '' when its device has not reported one. */
+  function modelOf(r: DeviceStatusRow): string {
+    return r.model || fleetModels.get(r.device) || '';
+  }
+
+  // The members by hardware model and the release they upgrade to: the
+  // header names the releases, and its tip each model's image.
   let upgrades = $derived(
     campaign
       ? upgradeCounts(
@@ -232,6 +241,32 @@
         )
       : []
   );
+  let releases = $derived([...new Set(upgrades.map(releaseOf))]);
+
+  function releaseOf(u: UpgradeCount): string {
+    return u.version || u.images[0] || 'no image';
+  }
+
+  /** The device table's models, most rows first, each with the releases
+   * its members go to. */
+  let models = $derived.by(() => {
+    const count = new Map<string, number>();
+    for (const r of campaign?.deviceStatus ?? []) count.set(modelOf(r), (count.get(modelOf(r)) ?? 0) + 1);
+    return [...count]
+      .map(([model, n]) => ({
+        model,
+        count: n,
+        to: [...new Set(upgrades.filter((u) => u.model === model).map(releaseOf))]
+      }))
+      .sort((a, b) => b.count - a.count || a.model.localeCompare(b.model, undefined, { numeric: true }));
+  });
+
+  /** A model as the model filter names it: with its releases when the
+   * campaign has more than one. */
+  function modelLabel(m: { model: string; to: string[] }): string {
+    const name = m.model || 'unknown model';
+    return releases.length > 1 && m.to.length > 0 ? `${name} → ${m.to.join(', ')}` : name;
+  }
 
   // Members that ran the target already take no cell in the timeline: they
   // have nothing to install, and are listed under the plan instead.
@@ -314,9 +349,10 @@
   let devicesSection: HTMLElement | null = $state(null);
 
   /** Lists the devices held for a reason in the device table, and goes
-   * there. */
+   * there: of every model, as the pill counts them. */
   async function showHeld(kind: HeldKind): Promise<void> {
     filter = `held:${kind}`;
+    modelFilter = null;
     devicesOpen = true;
     page = 1;
     await tick();
@@ -363,13 +399,25 @@
       : null
   );
 
-  /** The stored pace and limits, and when the campaign first ran, as the
-   * header's icons say them; each tip has the whole of it. The failure
-   * budget counts the failures, amber near it and red over it. */
+  /** The releases, the stored pace and limits, and when the campaign first
+   * ran, as the header's icons say them; each tip has the whole of it. The
+   * failure budget counts the failures, amber near it and red over it. */
   let limits = $derived.by((): { icon: NavIconName; text: string; tip: string; tone?: 'warning' | 'danger' }[] => {
     if (!campaign || !savedPlanning) return [];
     const p = savedPlanning;
     const out: { icon: NavIconName; text: string; tip: string; tone?: 'warning' | 'danger' }[] = [];
+    if (upgrades.length > 0) {
+      const text =
+        releases.length === 1
+          ? `To ${releases[0]}`
+          : releases.length === 2
+            ? `To ${releases.join(' and ')}`
+            : `To ${releases.length} releases`;
+      const tip = upgrades
+        .map((u) => `${u.model || 'unknown model'} → ${u.images.map((i) => i || 'no image').join(', ')}: ${u.count.toLocaleString()}`)
+        .join('\n');
+      out.push({ icon: 'images', text, tip });
+    }
     const pace =
       p.deadline !== null
         ? `Deadline ${formatClock(p.deadline)}`
@@ -433,7 +481,6 @@
     }
   }
 
-  /** The groups card took a member out of a group: the campaign plans again. */
   // A failed rollback first: its device needs an operator.
   let failedRows = $derived(
     (campaign?.deviceStatus ?? [])
@@ -473,9 +520,28 @@
     return r.held !== null && `held:${heldKind(r.held)}` === f;
   }
 
+  let modelRows = $derived(
+    modelFilter === null
+      ? (campaign?.deviceStatus ?? [])
+      : (campaign?.deviceStatus ?? []).filter((r) => modelOf(r) === modelFilter)
+  );
+  /** Each filter chip's count, within the model picked. Which chips show
+   * goes by the whole campaign, so they stay put when the model changes. */
+  let chipCounts = $derived.by(() => {
+    const counts = new Map<RowFilter, number>();
+    const add = (f: RowFilter) => counts.set(f, (counts.get(f) ?? 0) + 1);
+    for (const r of modelRows) {
+      add(`status:${r.status}`);
+      if (r.held !== null) add(`held:${heldKind(r.held)}`);
+      if (unplacedSet.has(r.device)) add('unplaced');
+      if (prepare.get(r.device)?.state === 'failed') add('prepare-failed');
+    }
+    return counts;
+  });
+
   let filteredRows = $derived.by(() => {
     const matchName = nameMatcher(searchText.trim());
-    return (campaign?.deviceStatus ?? []).filter((r) => passes(r, filter) && matchName(r.device));
+    return modelRows.filter((r) => passes(r, filter) && matchName(r.device));
   });
   let paged = $derived(paginate(filteredRows, page, PAGE_SIZE));
 
@@ -635,27 +701,6 @@
     if (facts !== null) announcer.update(facts);
   });
 
-  /** Whether the image pills scroll, and whether more lie past the right
-   * edge. */
-  let pills = $state({ scroll: false, more: false });
-
-  function watchPills(scroller: HTMLElement): () => void {
-    const measure = () => {
-      const scroll = scroller.scrollWidth > scroller.clientWidth + 1;
-      const more = scroll && scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1;
-      if (scroll !== pills.scroll || more !== pills.more) pills = { scroll, more };
-    };
-    // The track is as wide as the pills, so it resizes when they change.
-    const observer = new ResizeObserver(measure);
-    observer.observe(scroller);
-    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
-    scroller.addEventListener('scroll', measure, { passive: true });
-    return () => {
-      observer.disconnect();
-      scroller.removeEventListener('scroll', measure);
-    };
-  }
-
   async function handleConfirm(): Promise<void> {
     const action = confirmAction;
     confirmAction = null;
@@ -787,30 +832,6 @@
       {/if}
     </div>
   </div>
-
-  {#if campaign.images.length > 0}
-    <!-- The full width under the header, so a few images fit one line;
-         more scroll sideways, so the strip takes focus then. -->
-    <div class="image-pills" class:more={pills.more}>
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div
-        class="pills-scroll"
-        role="region"
-        aria-label="Images"
-        tabindex={pills.scroll ? 0 : undefined}
-        {@attach watchPills}
-      >
-        <div class="pills-track">
-          {#each upgrades as u (`${u.model}\0${u.version || u.images[0]}`)}
-            <span class="pill image-pill" title={u.images.map((i) => i || 'no image').join(', ')}>
-              <span class="mono">{u.model || 'unknown model'} → {u.version || u.images[0] || 'no image'}</span>
-              <span class="n tn">{u.count.toLocaleString()}</span>
-            </span>
-          {/each}
-        </div>
-      </div>
-    </div>
-  {/if}
 
   {#if counters !== null}
     <section class="progress-line" aria-label="Progress">
@@ -1030,13 +1051,14 @@
               page = 1;
             }}
           >
-            all {campaign.deviceStatus.length}
+            all {modelRows.length}
           </button>
           {#each KNOWN_STATUSES as status (status)}
             {#if statusCounts.get(status)}
               <button
                 class="chip"
                 class:active={filter === `status:${status}`}
+                class:none={!chipCounts.get(`status:${status}`)}
                 type="button"
                 aria-pressed={filter === `status:${status}`}
                 onclick={() => {
@@ -1044,7 +1066,7 @@
                   page = 1;
                 }}
               >
-                {STATUS_LABEL[status]} {statusCounts.get(status)}
+                {STATUS_LABEL[status]} {chipCounts.get(`status:${status}`) ?? 0}
               </button>
             {/if}
           {/each}
@@ -1052,6 +1074,7 @@
             <button
               class="chip"
               class:active={filter === 'unplaced'}
+              class:none={!chipCounts.get('unplaced')}
               type="button"
               aria-pressed={filter === 'unplaced'}
               onclick={() => {
@@ -1059,7 +1082,7 @@
                 page = 1;
               }}
             >
-              in no window {campaign.plan.unplaced.length}
+              in no window {chipCounts.get('unplaced') ?? 0}
             </button>
           {/if}
           {#if held.byKind.size > 0}
@@ -1069,6 +1092,7 @@
                 <button
                   class="chip held-chip"
                   class:active={filter === `held:${kind}`}
+                  class:none={!chipCounts.get(`held:${kind}`)}
                   type="button"
                   aria-pressed={filter === `held:${kind}`}
                   onclick={() => {
@@ -1076,7 +1100,7 @@
                     page = 1;
                   }}
                 >
-                  held: {HELD_KIND_LABEL[kind]} {held.byKind.get(kind)}
+                  held: {HELD_KIND_LABEL[kind]} {chipCounts.get(`held:${kind}`) ?? 0}
                 </button>
               {/if}
             {/each}
@@ -1085,6 +1109,7 @@
             <button
               class="chip"
               class:active={filter === 'prepare-failed'}
+              class:none={!chipCounts.get('prepare-failed')}
               type="button"
               aria-pressed={filter === 'prepare-failed'}
               onclick={() => {
@@ -1092,8 +1117,21 @@
                 page = 1;
               }}
             >
-              prepare failed {prepared.failed}
+              prepare failed {chipCounts.get('prepare-failed') ?? 0}
             </button>
+          {/if}
+          {#if models.length > 1 || modelFilter !== null}
+            <select
+              class="select compact model-select"
+              aria-label="Model"
+              bind:value={modelFilter}
+              onchange={() => (page = 1)}
+            >
+              <option value={null}>All models</option>
+              {#each models as m (m.model)}
+                <option value={m.model}>{modelLabel(m)} · {m.count.toLocaleString()}</option>
+              {/each}
+            </select>
           {/if}
           <input
             class="input compact mono search"
@@ -1201,45 +1239,6 @@
   .limits .danger,
   .limits .danger :global(svg) {
     color: var(--sw-danger-text);
-  }
-
-  /* One line; more images than fit scroll sideways, and fade out at the
-     edge while more lie past it. */
-  .image-pills {
-    position: relative;
-    margin: -12px 0 20px;
-  }
-
-  .image-pills.more::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: 48px;
-    background: linear-gradient(to right, transparent, var(--sw-bg-deep));
-    pointer-events: none;
-  }
-
-  .pills-scroll {
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-
-  .pills-track {
-    display: flex;
-    gap: 8px;
-    width: max-content;
-  }
-
-  .image-pill {
-    flex: none;
-    padding: 3px 10px;
-  }
-
-  .image-pill .n {
-    color: var(--sw-text-primary);
-    font-weight: 600;
   }
 
   /* One bar and one line of counts between the header and the plan. */
@@ -1437,6 +1436,23 @@
   .search {
     width: auto;
     margin-left: auto;
+  }
+
+  /* A chip with none of the model picked stays in its place, faint. */
+  .chip.none:not(.active) {
+    color: var(--sw-text-muted);
+    border-color: var(--sw-border-subtle);
+    background: transparent;
+  }
+
+  /* The model and the search go to the end of the chips, together. */
+  .model-select {
+    width: auto;
+    margin-left: auto;
+  }
+
+  .model-select + .search {
+    margin-left: 0;
   }
 
   /* Sticks to the bottom of the view while a long page scrolls, above the
