@@ -2899,6 +2899,8 @@ actor TransformTransactionBase(path: Path, build_links: ?(gdata.Node) -> list[Ta
     var merge_memo: dict[(str, str), (left: gdata.Node, right: gdata.Node, result: gdata.Node)] = {}
     var memory: ?gdata.Node = None
     var dynstate: ?gdata.Node = None
+    var committed_dynstate: ?gdata.Node = None                      # The dynstate as of the last commit, which the store holds
+    var candidate_dynstate: dict[str, ?gdata.Node] = {}             # The dynstate each ongoing transaction staged
     var node: ?Node = None
     var output: ?gdata.Node = None
     var oper: ?gdata.Node = None
@@ -2964,7 +2966,6 @@ actor TransformTransactionBase(path: Path, build_links: ?(gdata.Node) -> list[Ta
                     cfg = gdata.patch(cfg, diff)
                 except Exception as e:
                     candidates.pop(tid)
-                    stage_db_state(tid, dbuf, clear=True)
                     return CfgError(e)
             if cfg is not None and not empty_cfg(cfg):
                 newconf[src] = cfg
@@ -3009,7 +3010,6 @@ actor TransformTransactionBase(path: Path, build_links: ?(gdata.Node) -> list[Ta
             except Exception as e:
                 #print('   #', tid, '(Transform)', _format_path(path), 'FAILURE', e, err=True)
                 candidates.pop(tid)
-                stage_db_state(tid, dbuf, clear=True)
                 return CfgError(e)
             else:
                 stage_db_state(tid, dbuf)
@@ -3157,31 +3157,23 @@ actor TransformTransactionBase(path: Path, build_links: ?(gdata.Node) -> list[Ta
     def lock_cont2(res):
         pass
 
-    def stage_db_state(tid: str, dbuf: ?swdb.Buffer, clear=False) -> None:
+    def stage_db_state(tid: str, dbuf: ?swdb.Buffer) -> None:
+        """Stage the records that a commit of tid changes."""
         if dbuf is not None:
-            slot = swdb.slot_key(_db_path(path), "transform")
-            if clear:
-                dbuf.replace(slot, [])
-                return
+            db_path = _db_path(path)
+            ops = []
             essay = essays.get(tid)
             if essay is not None:
-                ops = db_ops(tid, essay)
-                dbuf.replace(slot, ops)
-            else:
-                dbuf.replace(slot, [])
-            return
-        return
-
-    def db_ops(tid: str, essay) -> list[swdb.BufferOp]:
-        candidate = candidates.get_def(tid, ({}, None)).0
-        old_sources = set(running.keys())
-        return [
-            swdb.put_op(_db_path(path), swdb.ATTR_RUNNING, candidate[src], src)
-            for src in sorted(candidate.keys())
-        ] + [
-            swdb.del_op(_db_path(path), swdb.ATTR_RUNNING, src)
-            for src in old_sources - set(candidate.keys())
-        ] + swdb.opt_ops(_db_path(path), swdb.ATTR_OUTPUT, essay.0)
+                candidate = candidates[tid].0
+                # A transform whose config is gone keeps no dynstate
+                _dynstate = dynstate if candidate else None
+                candidate_dynstate[tid] = _dynstate
+                for src in set(candidate.keys()) | set(running.keys()):
+                    ops.extend(swdb.changed_ops(db_path, swdb.ATTR_RUNNING, running.get(src), candidate.get(src), src))
+                ops.extend(swdb.changed_ops(db_path, swdb.ATTR_OUTPUT, output, essay.0))
+                ops.extend(swdb.changed_ops(db_path, swdb.ATTR_MEMORY, memory, essay.1))
+                ops.extend(swdb.changed_ops(db_path, swdb.ATTR_DYNSTATE, committed_dynstate, _dynstate))
+            dbuf.replace(swdb.slot_key(db_path, "transform"), ops)
 
     def commit(tid, ok):
         #print('####', tid, '(Transform)', _format_path(path), 'commit', ok, err=True)
@@ -3195,6 +3187,7 @@ actor TransformTransactionBase(path: Path, build_links: ?(gdata.Node) -> list[Ta
         diffs.pop(tid)
         candidate, merged = candidates.pop_def(tid, ({}, None))
         essay = essays.pop_def(tid, (None, None))
+        _dynstate = candidate_dynstate.pop_def(tid, committed_dynstate)
         _linked, _merged_linked = candidate_linked.pop_def(tid, (linked, merged_linked))
         candidate_link_updates.pop_def(tid, [])
         _subscriptions = candidate_subscriptions.pop_def(tid, subscriptions)
@@ -3204,11 +3197,12 @@ actor TransformTransactionBase(path: Path, build_links: ?(gdata.Node) -> list[Ta
                 running = candidate
                 #print('   #', tid, '(Transform)', _format_path(path), 'COMMITTED RUNNING:\n' + per_src(running), err=True)
                 merged_running = merged! if candidate else gdata.Container()
-                output = essay.0 if essay is not None else None
+                output = essay.0
                 if candidate == {}:
                     oper = None
                     dynstate = None
-                memory = essay.1 if essay is not None else None
+                committed_dynstate = _dynstate
+                memory = essay.1
                 linked = _linked
                 merged_linked = _merged_linked
                 subscriptions = _subscriptions
@@ -3250,6 +3244,7 @@ actor TransformTransactionBase(path: Path, build_links: ?(gdata.Node) -> list[Ta
     def restored() -> None:
         merge_memo = {}
         merged_running = mmerge(running, merge_memo) if running else gdata.Container()
+        committed_dynstate = dynstate
 
     def is_empty() -> bool:
         return running == {} and output is None
@@ -3423,13 +3418,6 @@ actor TransformTransaction(path, function, build_links, lower, log_handler: ?log
             #print('   #', tid, '(Transform)', _format_path(path), 'CLEARING ' + output.prsrc(), err=True)
             out.write_config(tid, me, gdata.Container())
 
-    def db_ops(tid: str, essay) -> list[swdb.BufferOp]:
-        # A transform whose config is gone keeps no dynstate
-        _dynstate = dynstate if candidates[tid].0 else None
-        return TransformTransactionBase.db_ops(tid, essay) + \
-               swdb.opt_ops(_db_path(path), swdb.ATTR_MEMORY, essay.1) + \
-               swdb.opt_ops(_db_path(path), swdb.ATTR_DYNSTATE, _dynstate)
-
     def restore(attr: str, qualifier: ?str, raw: bytes) -> None:
         if attr == swdb.ATTR_MEMORY:
             if qualifier is not None:
@@ -3590,13 +3578,6 @@ actor RFSTransaction(path, function, dev_registry, lower, log_handler: ?logging.
                 ])
             })
         }, ns=NS_stratoweave_device, module="stratoweave-device")
-
-    def db_ops(tid: str, essay) -> list[swdb.BufferOp]:
-        # A transform whose config is gone keeps no dynstate
-        _dynstate = dynstate if candidates[tid].0 else None
-        return TransformTransactionBase.db_ops(tid, essay) + \
-               swdb.opt_ops(_db_path(path), swdb.ATTR_MEMORY, essay.1) + \
-               swdb.opt_ops(_db_path(path), swdb.ATTR_DYNSTATE, _dynstate)
 
     def restore(attr: str, qualifier: ?str, raw: bytes) -> None:
         if attr == swdb.ATTR_MEMORY:

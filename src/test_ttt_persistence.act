@@ -1960,3 +1960,446 @@ actor restore_gives_transform_actor_its_dynstate(t: testing.EnvT):
             ttt.Session("seed", tr, None, store, swdb.Buffer()).recompute(restore)
 
         layer.edit_config(gdata.Leaf(1), committed)
+
+
+# Tests of the records that a commit writes to the store.
+#
+# Each test runs steps on a stack of layers and returns a transcript of the
+# records that each step wrote. After each step, a second stack loads the
+# store and must have the same config. It then recomputes, and its writes
+# go into the transcript too. Two tests drive transactions by hand and
+# check the stored dynstate.
+
+
+actor LoggingStore(inner: swdb.Store, hook: action(list[(key: bytes, value: ?bytes)], action(?Exception) -> None) -> None) < swdb.Store:
+    """A store whose writes go through hook on their way to inner."""
+
+    def get(key: bytes, done: action(?bytes, ?Exception) -> None) -> None:
+        inner.get(key, done)
+
+    def read() -> swdb.Reader:
+        return inner.read()
+
+    def write(writes: list[(key: bytes, value: ?bytes)], done: action(?Exception) -> None) -> None:
+        hook(writes, done)
+
+    def close(done: action(?Exception) -> None) -> None:
+        inner.close(done)
+
+
+actor Writes(t: testing.EnvT, fs: file.FS, db_path: str, db: swlmdb.LmdbStore):
+    """Runs the steps of test t. Writes go through store to db, and this
+    actor records them for the transcript."""
+    var writes: list[list[(key: bytes, value: ?bytes)]] = []
+    var transcript: list[str] = []
+    var finished = False
+    var rejecting = False                   # Reject the next write
+    var rejected = False                    # The current step's write was rejected
+    # Set by run
+    var build: ?com(swdb.Store) -> list[ttt.Layer] = None
+    var source_name: ?(gdata.Node) -> str = None
+    var names: dict[str, str] = {}
+    var stack: list[ttt.Layer] = []
+    var steps: list[(what: str, edit: action(ttt.Layer, action(value) -> None) -> None)] = []
+
+    def write(ws: list[(key: bytes, value: ?bytes)], done: action(?Exception) -> None) -> None:
+        if rejecting:
+            rejecting = False
+            rejected = True
+            done(ValueError("The store rejects the write"))
+            return
+        writes.append(ws)
+        db.write(ws, done)
+
+    def reject_next_write() -> None:
+        """Reject the next write. The step that makes it must fail."""
+        rejecting = True
+
+    store = LoggingStore(db, write)
+
+    def take() -> list[(path: str, attr: str, qualifier: ?str, value: ?bytes)]:
+        """Return the records written since the last take, without the
+        metadata. Paths have no namespaces."""
+        codec = swdb.decode_key_codec(db.db.get(swdb.META_KEY))
+        out = []
+        for w in writes:
+            for r in w:
+                if r.key != swdb.META_KEY:
+                    p = swdb.parse_attr_key(r.key, codec)
+                    path = "/".join([segment.split("#")[0] for segment in p.path])
+                    out.append((path=path, attr=p.attr, qualifier=p.qualifier, value=r.value))
+        writes = []
+        return out
+
+    def record(what: str) -> None:
+        """Add the records written since the last take to the transcript,
+        under the heading what."""
+        lines = []
+        for rec in take():
+            attr = rec.attr
+            qualifier = rec.qualifier
+            value = rec.value
+            if qualifier is not None:
+                name = source_name
+                if name is not None and attr == swdb.ATTR_RUNNING and qualifier != "_" and qualifier not in names and value is not None:
+                    names[qualifier] = name(swdb.decode_node_bytes(value))
+                attr += "[" + names.get_def(qualifier, qualifier) + "]"
+            op = "put" if value is not None else "del"
+            lines.append("  {rec.path} {attr} {op}")
+        transcript.append("\n".join([what] + (sorted(lines) if lines else ["  nothing"])))
+
+    def run(b: com(swdb.Store) -> list[ttt.Layer], name: (gdata.Node) -> str, s: list[(what: str, edit: action(ttt.Layer, action(value) -> None) -> None)]) -> None:
+        """Build the stack with b and run the steps in s in order. Each edit
+        gets the top layer and a callback for its result. After each step,
+        record its writes and restart. Then finish the test.
+
+        name gives each source a name for the transcript, from its first
+        running config. The source _ of a layer's own edits keeps its
+        name."""
+        build = b
+        source_name = name
+        stack = b(store)
+        steps = s
+        next_step()
+
+    def next_step() -> None:
+        if len(steps) == 0:
+            finish(None)
+            return
+        steps[0].edit(stack[0], edited)
+
+    def edited(r: value) -> None:
+        what = steps.pop(0).what
+        if rejected:
+            rejected = False
+            if not isinstance(r, Exception):
+                finish(AssertionError("{what} succeeded, although the store rejected its write"))
+                return
+        elif isinstance(r, Exception):
+            finish(r)
+            return
+        record(what)
+        b = build
+        if b is not None:
+            restart(what, b(store))
+
+    def restart(what: str, restarted: list[ttt.Layer]) -> None:
+        """Load restarted from the store and check that each layer has the
+        same config as in stack. Then recompute restarted, record its
+        writes and run the next step."""
+        def recomputed(r: value) -> None:
+            if isinstance(r, Exception):
+                finish(r)
+                return
+            record("Restart")
+            next_step()
+
+        def loaded(error: ?Exception) -> None:
+            if error is not None:
+                finish(error)
+                return
+            for i in range(len(stack)):
+                got = restarted[i].get()
+                expected = stack[i].get()
+                if got != expected:
+                    finish(AssertionError("After {what}, a restart gives layer {i} the config\n{got.prsrc()}\nnot\n{expected.prsrc()}"))
+                    return
+            restarted[0].newsession().recompute(None, recomputed)
+
+        restarted[0].load_from_db(loaded)
+
+    def stored(path: list[value], attr: str) -> ?gdata.Node:
+        """Return the record of attr at path that db holds."""
+        raw = db.db.get(swdb.to_attr_key(path, attr))
+        if raw is not None:
+            return swdb.decode_node_bytes(raw)
+        return None
+
+    def finish(error: ?Exception) -> None:
+        """Close db, remove its directory, and report the error or the
+        transcript."""
+        if finished:
+            return
+        finished = True
+        await async db.db.close()
+        await async fs.rmtree(db_path)
+        await async fs.rmdir(db_path)
+        if error is not None:
+            t.failure(error)
+        elif transcript:
+            t.success("\n\n".join(transcript) + "\n")
+        else:
+            t.success()
+
+
+proc def writes(t: testing.EnvT, tag: str) -> Writes:
+    """A Writes on an LMDB store in a new directory."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    db_path = fs.mktmpdir("test_ttt_persistence_writes_{tag}_")
+    return Writes(t, fs, db_path, swlmdb.LmdbStore(file.WriteFileCap(fc), db_path))
+
+
+#### Two upper transforms, both sources of one lower transform ####
+
+lower_total = ttt.Container({
+    q("total"): ttt.Transform(ttt.PassThrough)
+})
+
+
+def part(leaf: str, v: int) -> gdata.Node:
+    """The config of total with leaf set to v."""
+    return gdata.Container({q("total"): gdata.Container({q(leaf): gdata.Leaf(v)})})
+
+
+def y_config(note: str) -> gdata.Node:
+    """The config of total with right and a note."""
+    return gdata.Container({q("total"): gdata.Container({q("right"): gdata.Leaf(2), q("note"): gdata.Leaf(note)})})
+
+
+class DropNote(ttt.TransformFunction):
+    """Pass the config through without its note."""
+    def transform_wrapper(self, cfg, linked, memory, dynstate, prev_output):
+        total = cfg.get_cnt(q("total"))
+        return gdata.Container({q("total"): gdata.Container({q("right"): total.get_leaf(q("right"))})}), memory
+
+
+def sources_stack(store: swdb.Store) -> list[ttt.Layer]:
+    """Two layers: upper holds x and y transform, lower holds total."""
+    lower = ttt.Layer("lower", lower_total, None, store)
+    upper = ttt.Layer("upper", ttt.Container({
+        q("x"): ttt.Transform(ttt.PassThrough),
+        q("y"): ttt.Transform(DropNote)
+    }), lower, store)
+    return [upper, lower]
+
+
+def x_or_y(running: gdata.Node) -> str:
+    """Name a source of total x if its running config has left, else y."""
+    return "x" if running.get_opt_leaf(q("left")) is not None else "y"
+
+
+actor sources_of_one_transformActor(w: Writes):
+    """x and y transform both write to total. Editing x writes nothing of
+    y. Editing the note of y writes only y's running config, because y
+    transform drops the note. Erasing y deletes y's records and its running
+    config in total."""
+
+    def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 1), q("y"): y_config("a")}), None, done)
+
+    def edit_x(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 3)}), None, done)
+
+    def edit_note(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("y"): y_config("b")}), None, done)
+
+    def erase_y(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("y"): gdata.Absent()}), None, done)
+
+    def __startup__():
+        w.run(sources_stack, x_or_y, [
+            (what="Configure x and y", edit=configure),
+            (what="Edit x", edit=edit_x),
+            (what="Edit the note of y", edit=edit_note),
+            (what="Erase y", edit=erase_y),
+        ])
+
+
+actor rejected_writeActor(w: Writes):
+    """The store rejects the write of an edit of x, so the edit fails. TTT
+    and the store both keep the old x. Repeating the edit writes the new
+    one."""
+
+    def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 1), q("y"): y_config("a")}), None, done)
+
+    def rejected_edit(upper: ttt.Layer, done: action(value) -> None) -> None:
+        await async w.reject_next_write()
+        upper.edit_config(gdata.Container({q("x"): part("left", 3)}), None, done)
+
+    def edit_x(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 3)}), None, done)
+
+    def __startup__():
+        w.run(sources_stack, x_or_y, [
+            (what="Configure x and y", edit=configure),
+            (what="Edit x, which the store rejects", edit=rejected_edit),
+            (what="Edit x again", edit=edit_x),
+        ])
+
+
+#### Memory, dynstate and output ####
+
+class KeepFirst(ttt.TransformFunction):
+    """Output the first config and keep it in memory."""
+    def transform_wrapper(self, cfg, linked, memory, dynstate, prev_output):
+        first = memory if memory is not None else cfg
+        return first, first
+
+
+def state_stack(store: swdb.Store) -> list[ttt.Layer]:
+    """Two layers: upper holds a KeepFirst transform, lower holds total."""
+    lower = ttt.Layer("lower", lower_total, None, store)
+    return [ttt.Layer("upper", ttt.Transform(KeepFirst), lower, store), lower]
+
+
+def named_upper(_running: gdata.Node) -> str:
+    return "upper"
+
+
+actor transform_stateActor(w: Writes):
+    """upper transform outputs its first config and keeps it in memory. If
+    a restart lost the memory, the output would change. Editing the config
+    writes only the config. Saving a dynstate writes only the dynstate.
+    write_output writes the output but not the memory, and a restart then
+    computes the output from the memory again. Deleting the config deletes
+    all records of upper and its running config in total."""
+
+    def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(part("left", 1), None, done)
+
+    def edit(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(part("left", 3), None, done)
+
+    def save_dynstate(upper: ttt.Layer, done: action(value) -> None) -> None:
+        tr: ttt.Transaction = upper.root.newtrans()
+        await async tr.update_dynstate(gdata.Leaf("saved"))
+        upper.newsession().recompute(None, done)
+
+    def replace_output(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.newsession().write_output(part("left", 2), None, done)
+
+    def delete(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.diff(part("left", 3), gdata.Container())!, None, done)
+
+    def __startup__():
+        w.run(state_stack, named_upper, [
+            (what="Configure upper", edit=configure),
+            (what="Edit the config", edit=edit),
+            (what="Save a dynstate", edit=save_dynstate),
+            (what="Replace the output", edit=replace_output),
+            (what="Delete the config", edit=delete),
+        ])
+
+
+#### Transactions driven by hand ####
+
+def dynstate_mismatch(got: ?gdata.Node, expected: gdata.Node) -> ?Exception:
+    """Compare got, the dynstate that the store holds for probe, with
+    expected."""
+    if got is not None:
+        if got != expected:
+            return AssertionError("The store holds dynstate {got.to_json_str()}, not {expected.to_json_str()}")
+        return None
+    return AssertionError("The store holds no dynstate")
+
+
+actor Driver(tr: ttt.Transaction, w: Writes):
+    """Runs the transactions of tr by hand. A failed step finishes the
+    test."""
+
+    def lock(tid: str, cfg_by_src: dict[str, gdata.Node], differential: bool, buf: swdb.Buffer, locked: action() -> None) -> None:
+        """Configure tid with cfg_by_src. Call locked when tid holds the
+        lock."""
+        r = tr.configure(tid, cfg_by_src, None, buf, differential=differential)
+        if r.errors:
+            w.finish(r.errors[0])
+            return
+
+        def done(res: ttt.CfgResult) -> None:
+            if res.errors:
+                w.finish(res.errors[0])
+            else:
+                locked()
+
+        tr.lock(tid, None, done, buf)
+
+    def commit(tid: str, buf: swdb.Buffer, committed: action() -> None) -> None:
+        """Write buf to the store, commit tid and call committed."""
+        def flushed(error: ?Exception) -> None:
+            if error is not None:
+                w.finish(error)
+                return
+            await async tr.commit(tid, True)
+            committed()
+
+        buf.flush_to_db(w.store, flushed)
+
+    def run(tid: str, cfg_by_src: dict[str, gdata.Node], differential: bool, buf: swdb.Buffer, committed: action() -> None) -> None:
+        """Configure, lock and commit tid, then call committed."""
+        def locked() -> None:
+            commit(tid, buf, committed)
+
+        lock(tid, cfg_by_src, differential, buf, locked)
+
+
+proc def probe() -> ttt.Transaction:
+    node: ttt.Node = ttt.Transform(ttt.PassThrough)(ttt.PathRoot("probe"), None)
+    return node.newtrans()
+
+
+actor dynstate_update_during_a_locked_edit_reaches_the_storeActor(w: Writes, tr: ttt.Transaction):
+    """The dynstate changes while transaction C holds the transform's
+    lock. C commits without it, and recompute R after C writes it."""
+    d = Driver(tr, w)
+    saved = gdata.Leaf("saved")
+    bufc = swdb.Buffer()
+
+    def r_committed() -> None:
+        w.finish(dynstate_mismatch(w.stored(["probe"], swdb.ATTR_DYNSTATE), saved))
+
+    def c_committed() -> None:
+        pass
+
+    def c_locked() -> None:
+        await async tr.update_dynstate(saved)
+        d.run("R", {}, True, swdb.Buffer(), r_committed)
+        d.commit("C", bufc, c_committed)
+
+    def seeded() -> None:
+        d.lock("C", {"_": gdata.Container({q("v"): gdata.Leaf(2)})}, False, bufc, c_locked)
+
+    def __startup__():
+        d.run("S", {"_": gdata.Container({q("v"): gdata.Leaf(1)})}, False, swdb.Buffer(), seeded)
+
+
+actor aborted_dynstate_save_is_written_laterActor(w: Writes, tr: ttt.Transaction):
+    """Recompute A stages a new dynstate and aborts. Recompute R after it
+    writes the dynstate."""
+    d = Driver(tr, w)
+    saved = gdata.Leaf("saved")
+
+    def r_committed() -> None:
+        w.finish(dynstate_mismatch(w.stored(["probe"], swdb.ATTR_DYNSTATE), saved))
+
+    def a_locked() -> None:
+        await async tr.commit("A", False)
+        d.run("R", {}, True, swdb.Buffer(), r_committed)
+
+    def seeded() -> None:
+        await async tr.update_dynstate(saved)
+        d.lock("A", {}, True, swdb.Buffer(), a_locked)
+
+    def __startup__():
+        d.run("S", {"_": gdata.Container({q("v"): gdata.Leaf(1)})}, False, swdb.Buffer(), seeded)
+
+
+proc def _test_sources_of_one_transform(t: testing.EnvT):
+    sources_of_one_transformActor(writes(t, "sources"))
+
+
+proc def _test_rejected_write(t: testing.EnvT):
+    rejected_writeActor(writes(t, "rejected"))
+
+
+proc def _test_transform_state(t: testing.EnvT):
+    transform_stateActor(writes(t, "state"))
+
+
+proc def _test_dynstate_update_during_a_locked_edit_reaches_the_store(t: testing.EnvT):
+    dynstate_update_during_a_locked_edit_reaches_the_storeActor(writes(t, "dynstate_race"), probe())
+
+
+proc def _test_aborted_dynstate_save_is_written_later(t: testing.EnvT):
+    aborted_dynstate_save_is_written_laterActor(writes(t, "dynstate_abort"), probe())
