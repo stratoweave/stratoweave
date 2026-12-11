@@ -710,7 +710,7 @@ actor PersistTransformStateSnapshotActor(t: testing.EnvT, db, flow):
             if not isinstance(r, str):
                 raise AssertionError("Expected successful initial stateful completion, got {r}")
             tr1 = layer.root.newtrans()
-            tr1.restore(swdb.ATTR_DYNSTATE, None, gdata.Leaf(41).to_json_str().encode())
+            tr1.restore(swdb.ATTR_DYNSTATE, None, gdata.Leaf(41))
             ttt.Session("persist_stateful", tr1, None, db, swdb.Buffer()).recompute(after_recompute)
 
         layer.edit_config(stateful_cfg, None, after_initial_commit)
@@ -1029,7 +1029,7 @@ actor RestoreTransformDynstateRoundTripActor(t: testing.EnvT, fs, db_path, cap, 
             if not isinstance(r, str):
                 raise AssertionError("Expected successful initial dynstate completion, got {r}")
             tr1 = restored.root.newtrans()
-            tr1.restore(swdb.ATTR_DYNSTATE, None, gdata.Leaf(41).to_json_str().encode())
+            tr1.restore(swdb.ATTR_DYNSTATE, None, gdata.Leaf(41))
             ttt.Session("restore_stateful", tr1, None, db, swdb.Buffer()).recompute(after_seed_recompute)
 
         restored.edit_config(stateful_cfg, None, after_initial_commit)
@@ -1958,7 +1958,7 @@ actor restore_gives_transform_actor_its_dynstate(t: testing.EnvT):
                 t.failure(r)
                 return
             tr = layer.root.newtrans()
-            tr.restore(swdb.ATTR_DYNSTATE, None, KEPT_DYNSTATE.to_json_str().encode())
+            tr.restore(swdb.ATTR_DYNSTATE, None, KEPT_DYNSTATE)
             ttt.Session("seed", tr, None, store, swdb.Buffer()).recompute(restore)
 
         layer.edit_config(gdata.Leaf(1), committed)
@@ -2409,3 +2409,152 @@ proc def _test_dynstate_update_during_a_locked_edit_reaches_the_store(t: testing
 
 proc def _test_aborted_dynstate_save_is_written_later(t: testing.EnvT):
     aborted_dynstate_save_is_written_laterActor(writes(t, "dynstate_abort"), probe())
+
+
+def split_member(name: str, value: int) -> gdata.Node:
+    return gdata.Container({q("name"): gdata.Leaf(name), q("value"): gdata.Leaf(value)})
+
+
+def split_tree(n: int) -> gdata.Node:
+    """A list large enough to be stored as one record per element."""
+    return gdata.Container({q("items"): gdata.List([q("name")], [split_member("m" + str(10 + i), i) for i in range(n)])})
+
+
+def split_edit(elem: gdata.Node) -> gdata.Node:
+    return gdata.Container({q("items"): gdata.List([q("name")], [elem])})
+
+
+def split_ports(name: str, value: int, n: int) -> gdata.Node:
+    """An entry of split_tree with a list of n ports."""
+    return gdata.Container({
+        q("name"): gdata.Leaf(name),
+        q("value"): gdata.Leaf(value),
+        q("ports"): gdata.List([q("name")], [split_member("p" + str(10 + i), i) for i in range(n)])
+    })
+
+
+actor persist_split_records_snapshot(t: testing.EnvT):
+    """A config with a list of 16 entries. The 16 ports of m10 have records
+    of their own. The 2 ports of m11 stay in the record of m11."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+
+    def __startup__():
+        db_path = fs.mktmpdir("test_ttt_persist_split_")
+        db = swlmdb.LmdbStore(file.WriteFileCap(fc), db_path)
+        layer = ttt.Layer("split", ttt.Transform(ttt.NoOutput), None, db)
+        flow = TransformWriteFlow(t, fs, db_path, db, layer)
+        entries = [split_ports("m10", 0, 16), split_ports("m11", 1, 2)]
+        entries.extend([split_member("m" + str(10 + i), i) for i in range(2, 16)])
+        layer.edit_config(gdata.Container({q("items"): gdata.List([q("name")], entries)}), None, flow.after_commit_cb)
+
+
+actor split_records_write_only_changed_elements(t: testing.EnvT):
+    """A transform whose config and output have a list of 20 entries. An
+    edit of one entry writes the records of that entry only, also after a
+    restore."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    var db_path = ""
+    var db: ?swlmdb.LmdbStore = None
+    var written: list[bytes] = []
+
+    def write(writes: list[(key: bytes, value: ?bytes)], done: action(?Exception) -> None) -> None:
+        written.extend([w.key for w in writes if w.key != swdb.META_KEY])
+        db!.write(writes, done)
+
+    def take() -> list[bytes]:
+        """Return the keys written or deleted since the last take."""
+        out = written
+        written = []
+        return out
+
+    def count_rows(store: swlmdb.LmdbStore) -> int:
+        read_txn = store.db.begin_read()
+        n = len(persisted_rows(read_txn))
+        await async read_txn.commit()
+        return n
+
+    def element_keys(store: swlmdb.LmdbStore, name: str) -> list[bytes]:
+        read_txn = store.db.begin_read()
+        codec = swdb.decode_key_codec(read_txn.get(swdb.META_KEY))
+        await async read_txn.commit()
+        return [
+            swdb.to_attr_key(["split"], swdb.ATTR_RUNNING, "_", codec, [q("items"), name]),
+            swdb.to_attr_key(["split"], swdb.ATTR_OUTPUT, None, codec, [q("items"), name]),
+        ]
+
+    def check_written(step: str, expected: list[bytes]) -> None:
+        """Check that step wrote or deleted exactly these records."""
+        testing.assertEqual(sorted(take()), sorted(expected), step)
+
+    def restored_edit_done(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        store = db!
+        check_written("edit after restore", element_keys(store, "m17"))
+        await async store.db.close()
+        await async fs.rmtree(db_path)
+        await async fs.rmdir(db_path)
+        t.success()
+
+    def reopen() -> None:
+        await async db!.db.close()
+        store = swlmdb.LmdbStore(file.WriteFileCap(fc), db_path)
+        db = store
+        layer = ttt.Layer("split", ttt.Transform(ttt.PassThrough), None, LoggingStore(store, write))
+
+        def restored(error: ?Exception) -> None:
+            if error is not None:
+                t.failure(error)
+                return
+            expected = split_tree(20)
+            expected_items = expected.children[q("items")]
+            if isinstance(expected_items, gdata.List):
+                del expected_items.elements["m15"]
+                expected_items.elements["m13"] = split_member("m13", 99)
+            testing.assertEqual(layer.get(), expected)
+
+            def recomputed(r: value) -> None:
+                if isinstance(r, Exception):
+                    t.failure(r)
+                    return
+                check_written("recompute after restore", [])
+                layer.edit_config(split_edit(split_member("m17", 77)), None, restored_edit_done)
+
+            layer.newsession().recompute(recomputed)
+
+        layer.load_from_db(restored)
+
+    def __startup__():
+        db_path = fs.mktmpdir("test_ttt_split_records_")
+        store = swlmdb.LmdbStore(file.WriteFileCap(fc), db_path)
+        db = store
+        layer = ttt.Layer("split", ttt.Transform(ttt.PassThrough), None, LoggingStore(store, write))
+
+        def removed(r: value) -> None:
+            if isinstance(r, Exception):
+                t.failure(r)
+                return
+            check_written("remove one entry", element_keys(store, "m15"))
+            reopen()
+
+        def edited(r: value) -> None:
+            if isinstance(r, Exception):
+                t.failure(r)
+                return
+            check_written("edit one entry", element_keys(store, "m13"))
+            layer.edit_config(split_edit(gdata.Absent({q("name"): gdata.Leaf("m15")})), None, removed)
+
+        def created(r: value) -> None:
+            if isinstance(r, Exception):
+                t.failure(r)
+                return
+            # The records of running and output, one record per entry for
+            # each, and the metadata record
+            testing.assertEqual(len(take()), 2 + 2 * 20)
+            testing.assertEqual(count_rows(store), 1 + 2 + 2 * 20)
+            layer.edit_config(split_edit(split_member("m13", 99)), None, edited)
+
+        layer.edit_config(split_tree(20), None, created)
