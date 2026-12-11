@@ -614,3 +614,161 @@ actor _rfs_empty_output_completes_over_a_device_layerBody(t: testing.AsyncT, dev
         dmc = DeviceMetaConfig("k1", Credentials("admin", "admin"), mock=mock_with_module())
         dev_registry.get_or_create("k1").set_dmc(dmc)
         after 2: timeout()
+
+
+
+########################
+
+# A list element that is deleted and then created again with the same key.
+
+def elem_val(key: str, val: str) -> gdata.Node:
+    return gdata.List([q("id")], [
+        gdata.Container({
+            q("id"): gdata.Leaf(key),
+            q("val"): gdata.Leaf(val)
+        })
+    ])
+
+def elem_deleted(key: str) -> gdata.Node:
+    return gdata.List([q("id")], [
+        gdata.Absent({
+            q("id"): gdata.Leaf(key)
+        })
+    ])
+
+actor CallLog():
+    """Record the calls that each transform actor instance gets, in order.
+    Keep the instances in the order of their first call."""
+    var calls: dict[str, list[str]] = {}
+    var order: list[str] = []
+
+    def report(instance: str, call: str) -> None:
+        if instance not in calls:
+            calls[instance] = []
+            order.append(instance)
+        calls[instance].append(call)
+
+    def has(call: str) -> bool:
+        for instance_calls in calls.values():
+            if call in instance_calls:
+                return True
+        return False
+
+    def by_instance() -> list[list[str]]:
+        return [calls[instance] for instance in order]
+
+actor RecordingTransformActor(report: action(str, str) -> None):
+    """Report each call to the log, with the id of this instance."""
+    def on_conf(conf: gdata.Node, _linked: gdata.Node, _memory: ?gdata.Node):
+        val = conf.get_opt_str(q("val"))
+        report(actorid(), "on_conf {val}")
+
+    def shutdown(_memory: ?gdata.Node):
+        report(actorid(), "shutdown")
+
+def recording_ctor(log: CallLog) -> com(ttt.TransformActorParams) -> ttt.TransformActor:
+    com def ctor(_params: ttt.TransformActorParams) -> ttt.TransformActor:
+        recorder = RecordingTransformActor(log.report)
+        return ttt.TransformActor(recorder.on_conf, recorder.shutdown)
+    return ctor
+
+def rfs_base_path() -> ttt.Path:
+    rfs = ttt.PathElem(q("rfs"), ttt.PathRoot("rfs"))
+    return ttt.PathElem(q("base"), ttt.PathKey("k1", rfs, {q("name"): gdata.Leaf("k1")}))
+
+actor RecreateElement(t: testing.AsyncT, tlist: ttt.Node, log: CallLog, hold: bool):
+    """Create element A, delete it, and create it again. Each of the three
+    transactions commits before the next one starts. The delete shuts down
+    the transform actor of A, so the second create must get a new actor.
+
+    With hold, a fourth transaction configures element B before the delete
+    and stays open. ListState keeps the node of a deleted element while a
+    transaction holds the list."""
+    var done = False
+
+    def fail(error: Exception) -> None:
+        if not done:
+            done = True
+            t.failure(error)
+
+    def run(tid: str, cfg: gdata.Node, then: action() -> None) -> None:
+        tx = tlist.newtrans()
+
+        def locked(res: ttt.CfgResult) -> None:
+            if res.errors:
+                fail(res.errors[0])
+                return
+            await async tx.commit(tid, True)
+            then()
+
+        res = tx.configure(tid, {"_": cfg}, None, differential=True)
+        if res.errors:
+            fail(res.errors[0])
+            return
+        tx.lock(tid, None, locked)
+
+    def wait_for(call: str, then: action() -> None) -> None:
+        if done:
+            return
+        if log.has(call):
+            then()
+        else:
+            after now 0.01: wait_for(call, then)
+
+    def check() -> None:
+        if done:
+            return
+        try:
+            testing.assertEqual(log.by_instance(), [["on_conf one", "shutdown"], ["on_conf two"]])
+        except Exception as e:
+            fail(e)
+            return
+        done = True
+        t.success()
+
+    def recreate() -> None:
+        run("3", elem_val("A", "two"), lambda: wait_for("on_conf two", check))
+
+    def delete() -> None:
+        if hold:
+            holder = tlist.newtrans()
+            res = holder.configure("h", {"_": elem_val("B", "other")}, None, differential=True)
+            if res.errors:
+                fail(res.errors[0])
+                return
+        run("2", elem_deleted("A"), lambda: wait_for("shutdown", recreate))
+
+    def timeout() -> None:
+        fail(AssertionError("Timed out, calls per instance: {log.by_instance()}"))
+
+    def __startup__():
+        run("1", elem_val("A", "one"), lambda: wait_for("on_conf one", delete))
+        after now 2: timeout()
+
+
+proc def _test_recreated_transform_gets_a_new_actor(t: testing.AsyncT):
+    log = CallLog()
+    tlist = ttt.List(ttt.Transform(ttt.NoOutput, act=recording_ctor(log)), [q("id")]) (ttt.PathRoot("0:"), None)
+    RecreateElement(t, tlist, log, False)
+
+
+proc def _test_recreated_transform_gets_a_new_actor_while_list_held(t: testing.AsyncT):
+    t.skip("A list element created again while the list is held gets its old, shut down transform actor: https://github.com/stratoweave/stratoweave/issues/943")
+    log = CallLog()
+    tlist = ttt.List(ttt.Transform(ttt.NoOutput, act=recording_ctor(log)), [q("id")]) (ttt.PathRoot("0:"), None)
+    RecreateElement(t, tlist, log, True)
+
+
+proc def _test_recreated_rfs_transform_gets_a_new_actor(t: testing.AsyncT):
+    log = CallLog()
+    dev_registry = swdev.DeviceRegistry(log_handler=t.log_handler)
+    tlist = ttt.List(ttt.RFSTransform(Fun, dev_registry, act=recording_ctor(log)), [q("id")]) (rfs_base_path(), None)
+    RecreateElement(t, tlist, log, False)
+
+
+proc def _test_recreated_rfs_transform_gets_a_new_actor_while_list_held(t: testing.AsyncT):
+    t.skip("A list element created again while the list is held gets its old, shut down transform actor: https://github.com/stratoweave/stratoweave/issues/943")
+    log = CallLog()
+    dev_registry = swdev.DeviceRegistry(log_handler=t.log_handler)
+    tlist = ttt.List(ttt.RFSTransform(Fun, dev_registry, act=recording_ctor(log)), [q("id")]) (rfs_base_path(), None)
+    RecreateElement(t, tlist, log, True)
