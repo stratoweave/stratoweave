@@ -214,7 +214,7 @@ actor InterfaceTransform(path: ttt.Path,
     interfaces = ietf_oper.subs.interfaces.interface
     var closed = False
 
-    def on_status(keys, iface, err):
+    def status_received(keys, iface, err):
         if closed:
             return
         if err is not None or iface is None or iface.oper_status is None:
@@ -226,7 +226,7 @@ actor InterfaceTransform(path: ttt.Path,
 
     def on_conf(conf: InterfaceEntry, memory: ?InterfaceMemory):
         iface = interfaces.entry(conf.name)
-        subs.declare({interfaces.dst(on_status).deliver({
+        subs.declare({interfaces.dst(status_received).deliver({
             iface.subscribe(select=[iface.oper_status], period=5.0)
         })})
 

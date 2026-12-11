@@ -580,7 +580,7 @@ actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[s
             return ypatch.diff_to_patch(d, "mock-change").to_xml()
         return None
 
-    def on_rpc(s: netconf.Server, message_id: str, op: xml.Node):
+    def rpc_received(s: netconf.Server, message_id: str, op: xml.Node):
         _log.debug("NetconfMockServer received rpc", {"message_id": message_id, "op": op.tag, "rpc_xml": op.encode()})
         history = rpc_history
         if history is not None:
@@ -699,7 +699,7 @@ actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[s
             hub.detach(rid)
         event_sub_rids = {}
 
-    def on_connect(s: netconf.Server, err: ?Exception):
+    def connected(s: netconf.Server, err: ?Exception):
         # Dynamic subscriptions end with their session (RFC 8639), and so does
         # an RFC 5277 subscription. A client restart starts a new session on
         # the same pipe (err is None). The end of the transport sets err.
@@ -707,7 +707,7 @@ actor NetconfMockServer(pipe, log_handler: logging.Handler, capabilities: list[s
             yp_service.shutdown()
         _end_event_subscriptions()
 
-    var server: netconf.Server = netconf.Server(pipe=pipe, on_connect=on_connect, on_rpc=on_rpc, log_handler=log_handler, capabilities=all_capabilities)
+    var server: netconf.Server = netconf.Server(pipe=pipe, on_connect=connected, on_rpc=rpc_received, log_handler=log_handler, capabilities=all_capabilities)
 
     def __startup__():
         yp_service = nyp.NetconfSubscriptionService(server, self, log_handler)
@@ -984,7 +984,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             _fetch = None
             schema_registry.fetch_failed(f.key, NotConnectedError())
 
-    def _on_connect(c: netconf.Client, err):
+    def _connected(c: netconf.Client, err):
         if _is_stale(c):
             _log.debug("Device._on_connect: ignoring callback from stale client")
             return
@@ -1154,7 +1154,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             state = CONNECTED
             c.list_schemas(list_schemas)
 
-    def _on_notif(c, n):
+    def _notif_received(c, n):
         if _is_stale(c):
             _log.debug("Device._on_notif: ignoring callback from stale client")
             return
@@ -1275,8 +1275,8 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                                     0,
                                     username,
                                     password,
-                                    on_connect=_on_connect,
-                                    on_notif=_on_notif,
+                                    on_connect=_connected,
+                                    on_notif=_notif_received,
                                     skip_host_key_check=True,
                                     log_handler=_con_log_handler,
                                     pipe=pipes.client)
@@ -1305,8 +1305,8 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             c = netconf.Client(connect_cap, address, int(port), username, password,
                                key=key,
                                skip_host_key_check=True,
-                               on_connect=_on_connect,
-                               on_notif=_on_notif,
+                               on_connect=_connected,
+                               on_notif=_notif_received,
                                log_handler=_con_log_handler,
                                ssh_transport=transport)
             _abandon_fetch()
@@ -1406,7 +1406,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         """Get txid for JUNOS devices - try to extract junos:commit-seconds first"""
         _log.debug("Device.get_txid_junos: fetching minimal config for txid")
 
-        def on_junos_txid_data(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
+        def junos_txid_data_received(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
             """Process JUNOS config data to extract txid"""
             if _is_stale(c, error):
                 done(c, "", None, None)
@@ -1452,7 +1452,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                 ])
             ])
         if client is not None:
-            client.get_config(on_junos_txid_data, "running", filter)
+            client.get_config(junos_txid_data_received, "running", filter)
         else:
             raise NotConnectedError()
 
@@ -1460,7 +1460,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         """Get txid for generic devices - fetch full config and hash it"""
         _log.debug("Device.get_txid_generic: fetching full config for hash")
 
-        def on_generic_txid_data(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
+        def generic_txid_data_received(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
             if _is_stale(c, error):
                 done(c, "", None, None)
                 return
@@ -1507,7 +1507,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
 
         # Fetch full config for hashing
         if client is not None:
-            client.get_config(on_generic_txid_data, "running")
+            client.get_config(generic_txid_data_received, "running")
         else:
             raise NotConnectedError()
 
@@ -1559,7 +1559,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             _log.debug("Device.configure: client replaced or closed mid-transaction, aborting")
             done(NotConnectedError(), None)
 
-        def on_locked_running(c: netconf.Client, error: ?netconf.NetconfError):
+        def running_locked(c: netconf.Client, error: ?netconf.NetconfError):
             """Callback after locking running datastore"""
             if _is_stale(c, error):
                 _abort_stale_tx()
@@ -1571,12 +1571,12 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                 if target_datastore() == "candidate":
                     # Now lock candidate as well
                     _log.debug("Device.configure: locking candidate datastore")
-                    c.lock(on_locked_candidate, "candidate")
+                    c.lock(candidate_locked, "candidate")
                 else:
                     # Just running is enough; begin the configured sync policy.
                     start_config(c)
 
-        def on_locked_candidate(c: netconf.Client, error: ?netconf.NetconfError):
+        def candidate_locked(c: netconf.Client, error: ?netconf.NetconfError):
             """Callback after locking candidate datastore"""
             if _is_stale(c, error):
                 _abort_stale_tx()
@@ -1599,7 +1599,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             xml_diff = new_diff.to_xml()
             if len(xml_diff) > 0:
                 _log.debug("Device.configure: sending diff", {"diff": xml.encode_nodes(xml_diff)})
-                c.edit_config(xml_diff, on_edited, target_datastore())
+                c.edit_config(xml_diff, edited, target_datastore())
             else:
                 _log.debug("Device.configure: no changes needed")
                 complete(c)
@@ -1607,12 +1607,12 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         def start_config(c: netconf.Client):
             if sync_check:
                 _log.debug("Device.configure: checking device configuration before edit")
-                get_txid(on_txid_received)
+                get_txid(txid_received)
             else:
                 _log.debug("Device.configure: sync check disabled, applying edit without checking device configuration")
                 send_edit(c)
 
-        def on_txid_received(c: netconf.Client, current_txid: str, current_conf: ?ygdata.Node, error: ?Exception):
+        def txid_received(c: netconf.Client, current_txid: str, current_conf: ?ygdata.Node, error: ?Exception):
             """Called after txid has been retrieved from device"""
             if _is_stale(c):
                 _abort_stale_tx()
@@ -1640,7 +1640,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
 
                 send_edit(c)
 
-        def on_edited(c: netconf.Client, error: ?netconf.NetconfError):
+        def edited(c: netconf.Client, error: ?netconf.NetconfError):
             if _is_stale(c, error):
                 _abort_stale_tx()
                 return
@@ -1651,7 +1651,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             else:
                 if target_datastore() == "candidate":
                     _log.debug("Device.configure: committing to candidate")
-                    c.commit(on_committed)
+                    c.commit(committed)
                 else:
                     _log.debug("Device.configure: edit-config complete (writable-running)")
                     complete(c)
@@ -1659,7 +1659,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         def discard_locked(c: netconf.Client, error: ?netconf.NetconfError):
             abort(LockedError("Datastore is locked"))
 
-        def on_committed(c: netconf.Client, error: ?netconf.NetconfError):
+        def committed(c: netconf.Client, error: ?netconf.NetconfError):
             if _is_stale(c, error):
                 _abort_stale_tx()
                 return
@@ -1686,7 +1686,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
 
         def finish_with_config(c: netconf.Client, conf: ygdata.Node):
             """Unlock any transaction datastores and finish with conf."""
-            def on_candidate_unlocked(c2: netconf.Client, e: ?netconf.NetconfError):
+            def candidate_unlocked(c2: netconf.Client, e: ?netconf.NetconfError):
                 if _is_stale(c2, e):
                     _abort_stale_tx()
                     return
@@ -1699,7 +1699,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             if use_locks():
                 if target_datastore() == "candidate":
                     # Unlock candidate first
-                    c.unlock(on_candidate_unlocked, "candidate")
+                    c.unlock(candidate_unlocked, "candidate")
                 elif has_writable_running():
                     # Just unlock running (we were using writable-running)
                     c.unlock(lambda c3, e: finish(e, conf), "running")
@@ -1720,7 +1720,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
 
             _log.debug("Device.configure: transaction complete, fetching new txid")
 
-            def on_resulting_txid(c: netconf.Client, txid: str, final_conf: ?ygdata.Node, error: ?Exception):
+            def resulting_txid_received(c: netconf.Client, txid: str, final_conf: ?ygdata.Node, error: ?Exception):
                 """Called with the new txid after configuration is complete"""
                 if _is_stale(c):
                     _abort_stale_tx()
@@ -1753,7 +1753,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                     finish_with_config(c, new_conf_with_txid)
 
             # Get the new txid after configuration
-            get_txid(on_resulting_txid)
+            get_txid(resulting_txid_received)
 
         def abort(err: Exception):
             """Abort and cleanup the transaction"""
@@ -1762,7 +1762,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                 return
             _log.debug("Device.configure: aborting transaction", {"error": err})
 
-            def on_abort_candidate_unlocked(c: netconf.Client, e: ?netconf.NetconfError):
+            def candidate_unlocked(c: netconf.Client, e: ?netconf.NetconfError):
                 if _is_stale(c, e):
                     _abort_stale_tx()
                     return
@@ -1775,7 +1775,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             if client is not None:
                 if target_datastore() == "candidate":
                     # Unlock candidate first
-                    client.unlock(on_abort_candidate_unlocked, "candidate")
+                    client.unlock(candidate_unlocked, "candidate")
                 elif has_writable_running():
                     # Just unlock running (we were using writable-running)
                     client.unlock(lambda c, e: finish(err), "running")
@@ -1808,10 +1808,10 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             if use_locks():
                 if has_writable_running():
                     _log.debug("Device.configure: starting transaction, locking running datastore")
-                    client.lock(on_locked_running, "running")
+                    client.lock(running_locked, "running")
                 elif target_datastore() == "candidate":
                     _log.debug("Device.configure: starting transaction, locking candidate datastore only")
-                    client.lock(on_locked_candidate, "candidate")
+                    client.lock(candidate_locked, "candidate")
                 else:
                     # This shouldn't happen - we should have either writable-running or candidate
                     _log.error("Device.configure: No lockable datastore available")
@@ -1901,7 +1901,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         return "srl_nokia-aaa" in modset
 
     def fetch_config(done: action(?ygdata.Node, ?Exception) -> None) -> None:
-        def on_get_config(c, r, error):
+        def get_config_replied(c, r, error):
             if _is_stale(c, error):
                 done(None, NotConnectedError())
                 return
@@ -1954,7 +1954,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
 
         _log.debug("Device._fetch_config")
         if client is not None:
-            client.get_config(on_get_config)
+            client.get_config(get_config_replied)
         else:
             done(None, NotConnectedError())
 
@@ -1987,7 +1987,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         return None
 
     def get(cb: action(?ygdata.Node, ?Exception) -> None, filt: ?ygdata.FNode=None) -> None:
-        def on_get(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
+        def get_replied(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
             if _is_stale(c, error):
                 cb(None, NotConnectedError())
                 return
@@ -2017,7 +2017,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                 return
             filt_xml = _build_subtree_filter(filt)
         if client is not None:
-            client.get(on_get, filt_xml)
+            client.get(get_replied, filt_xml)
         else:
             cb(None, NotConnectedError())
 
@@ -2067,7 +2067,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         if rpc_def!.output is not None:
             out_path = ["{rpc_def!.module}:{rpc_def!.name}", "output"]
 
-        def on_reply(r: ?xml.Node, error: ?Exception):
+        def replied(r: ?xml.Node, error: ?Exception):
             if r is not None and error is None:
                 if netconf.is_ok_reply(r):
                     cb(ygdata.Container({}), None)
@@ -2088,7 +2088,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         # containers, but the RPC operation element must always be present.
         # So fix by moving this to an RPC-aware XML serializer.
         rpc_input = gdata_rpc.children[rpc_id]
-        rpc_xml(on_reply, xml.Node(
+        rpc_xml(replied, xml.Node(
             rpc_id.name,
             nsdefs=[(None, rpc_id.q)],
             children=rpc_input.to_xml(),
@@ -2302,7 +2302,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                     # operational data than the subscriber asked for.
                     filt_xml = filt.to_filter_xml(deterministic=True)
 
-            def on_est(cc: netconf.Client, sid: ?int, err: ?netconf.NetconfError):
+            def established(cc: netconf.Client, sid: ?int, err: ?netconf.NetconfError):
                 if _is_stale(cc, err):
                     return
                 if not st.active:
@@ -2321,14 +2321,14 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                 # sync-on-start makes the device send a full push-update baseline
                 # first, seeding retained state; later push-change-updates apply as deltas.
                 yp_pending.add(spec)
-                c.establish_subscription(on_est, on_change=True, sync_on_start=True,
+                c.establish_subscription(established, on_change=True, sync_on_start=True,
                     subtree_filter=filt_xml, xpath_filter=xpath_filter,
                     event_notifs=_yp_event_notifs, xpath_nsdefs=xpath_nsdefs)
             else:
                 period_cs = _period_centiseconds(st.spec.period)
                 if period_cs is not None:
                     yp_pending.add(spec)
-                    c.establish_subscription(on_est, period=period_cs, subtree_filter=filt_xml,
+                    c.establish_subscription(established, period=period_cs, subtree_filter=filt_xml,
                         xpath_filter=xpath_filter, event_notifs=_yp_event_notifs,
                         xpath_nsdefs=xpath_nsdefs)
                 else:
@@ -2353,7 +2353,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             _stream_failed(spec, err)
             return
 
-        def on_get(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
+        def get_replied(c: netconf.Client, r: ?xml.Node, error: ?netconf.NetconfError):
             if not st.active:
                 return
             if _is_stale(c, error):
@@ -2376,7 +2376,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         if filt is not None:
             filt_xml = _build_subtree_filter(filt)
         if client is not None:
-            client.get(on_get, filt_xml)
+            client.get(get_replied, filt_xml)
         else:
             _stream_schedule_next(st)
 
@@ -2599,7 +2599,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             else:
                 after now 5: _notif_5277_retry(stream, c)
             return
-        def on_sub(cc: netconf.Client, serr: ?netconf.NetconfError):
+        def subscribed(cc: netconf.Client, serr: ?netconf.NetconfError):
             if _notif_5277_stale(stream, cc):
                 return
             ch2 = notif_5277[stream]
@@ -2610,7 +2610,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
             else:
                 ch2.state = "active"
                 _notif_check_synced()
-        c.create_subscription(on_sub, stream=stream)
+        c.create_subscription(subscribed, stream=stream)
 
     def _notif_5277_retry(stream: str, c: netconf.Client):
         if _notif_5277_stale(stream, c):
@@ -2642,7 +2642,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
         c = client
         if c is not None:
             notif_estab_pending.add(key)
-            def on_est(cc: netconf.Client, sid: ?int, err: ?netconf.NetconfError):
+            def established(cc: netconf.Client, sid: ?int, err: ?netconf.NetconfError):
                 # Staleness first: a late reply from a replaced session must
                 # not clear the new session's pending marker (that enables a
                 # double establish and duplicate deliveries).
@@ -2667,7 +2667,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                     # advertises; take it from the device schema.
                     nd = _notif_dnotification(name.q, name.name)
                     pfx = nd.prefix if nd is not None else "ev"
-                    c.establish_subscription(on_est,
+                    c.establish_subscription(established,
                         stream=XE_STREAM_YANG_NOTIF_NATIVE,
                         xpath_filter="/{pfx}:{name.name}",
                         on_change=True,
@@ -2682,7 +2682,7 @@ actor NetconfAdapter(dev: swdev.DeviceMgr, bundled_schema: DeviceSchema, init_dm
                 filt: ?list[xml.Node] = None
                 if name is not None:
                     filt = [xml.Node(name.name, nsdefs=[(None, name.q)])]
-                c.establish_subscription(on_est, stream=yp.STREAM_NETCONF, subtree_filter=filt)
+                c.establish_subscription(established, stream=yp.STREAM_NETCONF, subtree_filter=filt)
 
     def _notif_estab_delete(key: str):
         if key in notif_estab_ids:
