@@ -1993,6 +1993,8 @@ actor Writes(t: testing.EnvT, fs: file.FS, db_path: str, db: swlmdb.LmdbStore):
     var writes: list[list[(key: bytes, value: ?bytes)]] = []
     var transcript: list[str] = []
     var finished = False
+    var rejecting = False                   # Reject the next write
+    var rejected = False                    # The current step's write was rejected
     # Set by run
     var build: ?com(swdb.Store) -> list[ttt.Layer] = None
     var source_name: ?(gdata.Node) -> str = None
@@ -2001,8 +2003,17 @@ actor Writes(t: testing.EnvT, fs: file.FS, db_path: str, db: swlmdb.LmdbStore):
     var steps: list[(what: str, edit: action(ttt.Layer, action(value) -> None) -> None)] = []
 
     def write(ws: list[(key: bytes, value: ?bytes)], done: action(?Exception) -> None) -> None:
+        if rejecting:
+            rejecting = False
+            rejected = True
+            done(ValueError("The store rejects the write"))
+            return
         writes.append(ws)
         db.write(ws, done)
+
+    def reject_next_write() -> None:
+        """Reject the next write. The step that makes it must fail."""
+        rejecting = True
 
     store = LoggingStore(db, write)
 
@@ -2059,7 +2070,12 @@ actor Writes(t: testing.EnvT, fs: file.FS, db_path: str, db: swlmdb.LmdbStore):
 
     def edited(r: value) -> None:
         what = steps.pop(0).what
-        if isinstance(r, Exception):
+        if rejected:
+            rejected = False
+            if not isinstance(r, Exception):
+                finish(AssertionError("{what} succeeded, although the store rejected its write"))
+                return
+        elif isinstance(r, Exception):
             finish(r)
             return
         record(what)
@@ -2187,6 +2203,29 @@ actor sources_of_one_transformActor(w: Writes):
             (what="Edit x", edit=edit_x),
             (what="Edit the note of y", edit=edit_note),
             (what="Erase y", edit=erase_y),
+        ])
+
+
+actor rejected_writeActor(w: Writes):
+    """The store rejects the write of an edit of x, so the edit fails. TTT
+    and the store both keep the old x. Repeating the edit writes the new
+    one."""
+
+    def configure(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 1), q("y"): y_config("a")}), None, done)
+
+    def rejected_edit(upper: ttt.Layer, done: action(value) -> None) -> None:
+        await async w.reject_next_write()
+        upper.edit_config(gdata.Container({q("x"): part("left", 3)}), None, done)
+
+    def edit_x(upper: ttt.Layer, done: action(value) -> None) -> None:
+        upper.edit_config(gdata.Container({q("x"): part("left", 3)}), None, done)
+
+    def __startup__():
+        w.run(sources_stack, x_or_y, [
+            (what="Configure x and y", edit=configure),
+            (what="Edit x, which the store rejects", edit=rejected_edit),
+            (what="Edit x again", edit=edit_x),
         ])
 
 
@@ -2348,6 +2387,10 @@ actor aborted_dynstate_save_is_written_laterActor(w: Writes, tr: ttt.Transaction
 
 proc def _test_sources_of_one_transform(t: testing.EnvT):
     sources_of_one_transformActor(writes(t, "sources"))
+
+
+proc def _test_rejected_write(t: testing.EnvT):
+    rejected_writeActor(writes(t, "rejected"))
 
 
 proc def _test_transform_state(t: testing.EnvT):
