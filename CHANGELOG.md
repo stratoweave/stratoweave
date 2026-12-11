@@ -380,6 +380,17 @@
   header, with each model's image in the tooltip, in place of a pill per
   model and release. Its device table filters by model, and the filter
   chips count within the model picked.
+- `nacm.xml` has three roles as NACM rules, for the top's startup files:
+  `admin` reads and changes everything, `operator` reads and changes the
+  campaigns and the schedules and reads the devices and the redundancy
+  groups, and `viewer` reads what `operator` reads. The web UI asks the top
+  what a user may do, `GET /access`, and shows a lock on the pages and
+  buttons that the user may not open or use.
+  NACM does not check the HTTP API next to RESTCONF or NETCONF
+  subscriptions yet, so there an operator or a viewer can still read the
+  image settings, upload image files and resync devices. `just demo`
+  starts with the roles and adds the users `operator` and `viewer`, each
+  with its name as the password.
 
 ### Dependencies
 
