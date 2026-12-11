@@ -22,11 +22,11 @@ import yang.gdata as gdata
 VERIFY_EVENT = gdata.Id("http://cisco.com/ns/yang/Cisco-IOS-XE-verify-events",
                         "verify-event")
 
-def on_event(ev: ?swadapt.NotifEvent, err: ?Exception) -> None:
+def event_received(ev: ?swadapt.NotifEvent, err: ?Exception) -> None:
     if ev is not None:
         ...  # ev.payload is the event decoded against the device schema
 
-dev.declare_notif_subscriptions("my-owner", on_event,
+dev.declare_notif_subscriptions("my-owner", event_received,
                                 {swadapt.NotifSpec(VERIFY_EVENT)})
 ```
 
@@ -53,11 +53,11 @@ an RPC only once the subscription is in place, or the event can come before
 the device subscription exists and is lost. Pass `synced` to be told:
 
 ```acton
-def on_synced(owner_id: str) -> None:
+def subscribed(owner_id: str) -> None:
     ...  # the subscription is in place: send the verify RPC now
 
-dev.declare_notif_subscriptions("my-owner", on_event,
-                                {swadapt.NotifSpec(VERIFY_EVENT)}, on_synced)
+dev.declare_notif_subscriptions("my-owner", event_received,
+                                {swadapt.NotifSpec(VERIFY_EVENT)}, subscribed)
 ```
 
 `synced` is called once per declaration, when the device subscriptions for
