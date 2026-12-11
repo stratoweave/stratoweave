@@ -36,12 +36,15 @@
 # no commit window: commit and cleanup have nothing to do, and rollback
 # cannot undo it.
 #
-# Install RPCs are asynchronous. An <ok/> reply means accepted, not complete.
-# The adapter polls operational state for completion. IOS XE runs one install
+# The install operations run over the IOS XE CLI adapter when the device has
+# it, unless software/install-protocol is netconf. An install command over the
+# CLI ends when the operation ends, and prints the result. Install RPCs over
+# NETCONF are asynchronous. An <ok/> reply means accepted, not complete. The
+# adapter polls operational state for completion. IOS XE runs one install
 # operation at a time. It replies <ok/> to an install RPC that arrives while
 # another one runs, and then drops it without a record. So the adapter sends
 # an install RPC only when the device runs no other install operation, and
-# sends it once more when no record of it appears.
+# sends it once.
 #
 # Each step plans from the adapters that are connected. Before staging,
 # after a reload, and before commit, rollback and cleanup, the adapter waits
@@ -419,24 +422,40 @@ BAD_IMAGE_CAUSES = ["install-verify-pkg-fail", "install-status-invalid-image-fil
 ## 17.15.06 cannot extract an image of 16.8.1.
 BOOT_IMAGE_CAUSES = ["install-pkg-extract-fail", "Install failed during package extraction"]
 FILES_NS = "http://cisco.com/ns/yang/Cisco-IOS-XE-platform-software-oper"
+## The value of software/install-protocol that runs the install operations
+## over NETCONF.
+INSTALL_PROTOCOL_NETCONF = "netconf"
 
 
-def upgrade_plan(modules: set[str], vrf: bool=False) -> (check: str, transfer: str, listing: str, verify: str, install: str, delete: str):
+def upgrade_plan(modules: set[str], vrf: bool=False,
+                 install_protocol: ?str=None) -> (check: str, transfer: str, listing: str, verify: str,
+                                                  install: str, delete: str):
     """Return how each step of an upgrade runs on a device with these modules:
-    "netconf", "cli", or "" when the adapter cannot run the step there. A step
-    runs over NETCONF when the device has the module for it, and over the CLI
-    only when it has not, as on IOS XE 16.8 without NETCONF. No NETCONF
-    module checks a file's content, so the check of an image runs over the
-    CLI. check reads the running release, install also reads the versions
-    that the device has. The transfer is "scp" when the device has the SCP
-    adapter: the adapter sends the image from the image folder. Else the
-    device fetches it, see fetch_transfer, with vrf through a VRF."""
+    "netconf", "cli", or "" when the adapter cannot run the step there. A
+    step that reads runs over NETCONF when the device has the module for it,
+    and over the CLI only when it has not, as on IOS XE 16.8 without
+    NETCONF. No NETCONF module checks a file's content, so the check of an
+    image runs over the CLI. check reads the running release, install also
+    reads the versions that the device has. The install operations, and
+    the delete of an image that the device refused to add, change the
+    device: they run over the CLI when the device has it, and over NETCONF
+    only when it has not. With install_protocol "netconf" they run over
+    NETCONF when the device has the module for them. The transfer is "scp"
+    when the device has the SCP adapter: the adapter sends the image from
+    the image folder. Else the device fetches it, see fetch_transfer, with
+    vrf through a VRF."""
     cli = "cli" if xecli_yang.MODULE in modules else ""
     check = "netconf" if HARDWARE_MODULE in modules else cli
     transfer = "scp" if scp_yang.MODULE in modules else fetch_transfer(modules, vrf)
     listing = "netconf" if FILES_MODULE in modules else cli
-    install = "netconf" if INSTALL_MODULE in modules else cli
-    delete = "netconf" if CISCO_RPC_MODULE in modules else cli
+    install_netconf = "netconf" if INSTALL_MODULE in modules else ""
+    delete_netconf = "netconf" if CISCO_RPC_MODULE in modules else ""
+    if install_protocol == INSTALL_PROTOCOL_NETCONF:
+        install = install_netconf if install_netconf != "" else cli
+        delete = delete_netconf if delete_netconf != "" else cli
+    else:
+        install = cli if cli != "" else install_netconf
+        delete = cli if cli != "" else delete_netconf
     return (check=check, transfer=transfer, listing=listing, verify=cli, install=install, delete=delete)
 
 
@@ -1196,14 +1215,19 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         reload into a release without NETCONF, the steps run over the CLI."""
         return set(dev.get_connected_modules().keys())
 
+    def _plan() -> (check: str, transfer: str, listing: str, verify: str, install: str, delete: str):
+        """How each step runs now: the upgrade_plan of the modules that are
+        connected, the transfer VRF and software/install-protocol."""
+        return upgrade_plan(_modules(), _vrf() is not None, dev.get_dmc().software.install_protocol)
+
     def _release_filter() -> ygdata.FNode:
         """Select the running release, over NETCONF or else over the CLI."""
-        return version_filter() if upgrade_plan(_modules()).check == "netconf" else cli_filter("version")
+        return version_filter() if _plan().check == "netconf" else cli_filter("version")
 
     def _versions_filter() -> ygdata.FNode:
-        """Select the versions that the device has, over NETCONF or else
-        over the CLI."""
-        return versions_filter() if upgrade_plan(_modules()).install == "netconf" else cli_filter("install-summary")
+        """Select the versions that the device has, over the protocol of the
+        install operations, which change them."""
+        return versions_filter() if _plan().install == "netconf" else cli_filter("install-summary")
 
     def _cli_install(done: action(?Exception) -> None,
                      inp: xecli_data.stratoweave_iosxe_cli__install__input) -> None:
@@ -1236,7 +1260,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     def _staging_check() -> ?(algorithm: str, digest: str):
         """The checksum that the device can check the staged image against,
         or None when there is none or the device cannot check."""
-        if upgrade_plan(_modules()).verify != "cli":
+        if _plan().verify != "cli":
             return None
         checksums: list[(algorithm: str, digest: str)] = []
         for c in dev.get_dmc().software.image_checksum:
@@ -1366,7 +1390,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         then the committed release, so that a new run commits the running
         one rather than calling the device up to date. Without a connected
         adapter that can read the release, the device is not connected."""
-        if upgrade_plan(_modules()).check == "":
+        if _plan().check == "":
             done(None, NotConnectedError("no adapter that reads the release is connected"))
             return
         def on_reply(root: ?ygdata.Node, err: ?Exception) -> None:
@@ -1485,7 +1509,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         no checksum compares the size of the file with the image size of
         the intent instead."""
         _check = _staging_check()
-        plan = upgrade_plan(_modules())
+        plan = _plan()
         if _check is None and plan.verify != "cli" and _size_check(plan.verify, plan.listing) is None:
             if _then_add:
                 # Install cannot check the file either: trust what prepare
@@ -1546,16 +1570,16 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 after now poll_period: _list_again(gen, reads + 1)
             else:
                 _transfer_with_room(root, True)
-        dev.get(listed, bootflash_filter(upgrade_plan(_modules()).listing))
+        dev.get(listed, bootflash_filter(_plan().listing))
 
     def _remove_inactive(after_remove: str) -> None:
         """Remove the software that the device does not run and the image
-        files that it does not use, with the NETCONF remove RPC or else over
-        the CLI. Then go on as after_remove says."""
+        files that it does not use, over the CLI or with the NETCONF remove
+        RPC, as the plan says. Then go on as after_remove says."""
         _enter("remove")
         _step("remove inactive")
         _after_remove = after_remove
-        how = upgrade_plan(_modules()).install
+        how = _plan().install
         if how == "cli":
             gen = _gen
             def removed(err: ?Exception) -> None:
@@ -1581,7 +1605,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
 
     def _verify(gen: int, before_transfer: bool) -> None:
         c = _check
-        plan = upgrade_plan(_modules())
+        plan = _plan()
         size = _size_check(plan.verify, plan.listing)
         if c is not None:
             checksum = c!
@@ -1693,7 +1717,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     def _transfer() -> None:
         _step("transferring the image")
         vrf = _vrf()
-        how = upgrade_plan(_modules(), vrf is not None).transfer
+        how = _plan().transfer
         if how == "scp":
             _transfer_scp()
             return
@@ -1859,7 +1883,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         """Report the size of the image file on bootflash while the SCP
         adapter sends it, from the listing over NETCONF or the CLI. IOS XE
         writes the file as it arrives."""
-        listing = upgrade_plan(_modules()).listing
+        listing = _plan().listing
         if listing != "":
             def listed(root: ?ygdata.Node, err: ?Exception) -> None:
                 if gen != _gen or not _sending or err is not None:
@@ -1893,7 +1917,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         """Fail when the copy RPC left no file or an empty one, as a copy
         over scp that cannot connect does, although it replies that it
         succeeded. Else go on as after a transfer."""
-        listing = upgrade_plan(_modules()).listing
+        listing = _plan().listing
         if listing == "":
             _end_phase()
             return
@@ -1941,7 +1965,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         it, from the listing over NETCONF, else over the CLI. The size does
         not say that the xcopy is done: IOS XE 17.18.2 lists the file at its
         full size before all of it is written."""
-        listing = upgrade_plan(_modules()).listing
+        listing = _plan().listing
         if listing == "":
             return
         def listed(root: ?ygdata.Node, err: ?Exception) -> None:
@@ -1992,7 +2016,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             why = unsaved_configuration(root)
             if why is not None:
                 _finish(ValueError("install refused, the configuration has changes that are not saved: " + why))
-            elif device_changed_configuration(root) and upgrade_plan(_modules()).install == "cli":
+            elif device_changed_configuration(root) and _plan().install == "cli":
                 _save_device_changes()
             else:
                 _choose_install()
@@ -2019,7 +2043,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         to install mode, over the CLI. Over NETCONF the boot mode in
         install-oper-data tells, over the CLI the image that show version
         says the device booted."""
-        if upgrade_plan(_modules()).install != "cli":
+        if _plan().install != "cli":
             gen = _gen
             def on_mode(root: ?ygdata.Node, err: ?Exception) -> None:
                 if gen != _gen:
@@ -2227,7 +2251,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         not run, once: that removes the staged image too, so stage it again,
         then add. Without an image size or a listing, just add."""
         need = package_room(dev.get_dmc().software.image_size)
-        listing = upgrade_plan(_modules()).listing
+        listing = _plan().listing
         if need is None or listing == "":
             _add_or_convert(image)
             return
@@ -2266,7 +2290,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _step("abort of " + _leaving)
         _log.info("software: aborting another release pending commit, device will reload",
                   {"version": version})
-        if upgrade_plan(_modules()).install == "cli":
+        if _plan().install == "cli":
             gen = _gen
             def aborted(err: ?Exception) -> None:
                 if gen != _gen:
@@ -2282,7 +2306,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     def _add() -> None:
         _enter("add")
         _step("add")
-        if upgrade_plan(_modules()).install == "cli":
+        if _plan().install == "cli":
             gen = _gen
             _log.info("software: adding image over the CLI", {"file": _filename})
             def added(err: ?Exception) -> None:
@@ -2326,7 +2350,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _want = _release
         secs, nanos = time.get_monotonic()
         _activated_at = secs
-        if upgrade_plan(_modules()).install == "cli":
+        if _plan().install == "cli":
             gen = _gen
             _log.info("software: activating over the CLI, device will reload", {"version": version})
             def activated(err: ?Exception) -> None:
@@ -2364,7 +2388,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _when_connected(_gen, False, "commit")
 
     def _commit() -> None:
-        if upgrade_plan(_modules()).install == "cli":
+        if _plan().install == "cli":
             gen = _gen
             _log.info("software: committing over the CLI", {"release": _release})
             def committed(err: ?Exception) -> None:
@@ -2421,7 +2445,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
 
     def _abort() -> None:
         previous = _want
-        if upgrade_plan(_modules()).install == "cli":
+        if _plan().install == "cli":
             gen = _gen
             _log.info("software: aborting over the CLI, device will reload", {"previous": str(previous)})
             def aborted(err: ?Exception) -> None:
@@ -2560,7 +2584,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _gen += 1
         gen = _gen
         size = dev.get_dmc().software.image_size
-        listing = upgrade_plan(_modules()).listing
+        listing = _plan().listing
         if size is None or listing == "":
             _fail(cause)
             return
@@ -2576,10 +2600,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _gen += 1
         gen = _gen
         path = "bootflash:" + _filename
-        if CISCO_RPC_MODULE not in _modules():
+        how = _plan().delete
+        if how == "":
             _fail(cause)
             return
-        def deleted(out: ?ixrpc.Cisco_IOS_XE_rpc__delete__output, err: ?Exception) -> None:
+        def ended(err: ?Exception) -> None:
             if gen != _gen:
                 return
             if err is not None:
@@ -2589,6 +2614,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 _log.warning("software: deleted the image that the device refused",
                              {"file": path, "cause": cause})
                 _fail("{cause}; deleted {path}")
+        if how == "cli":
+            _cli.delete(ended, xecli_data.stratoweave_iosxe_cli__delete__input("bootflash:", _filename))
+            return
+        def deleted(out: ?ixrpc.Cisco_IOS_XE_rpc__delete__output, err: ?Exception) -> None:
+            ended(err)
         _rpcs.delete(deleted, ixrpc.Cisco_IOS_XE_rpc__delete__input(path))
 
     def _end_phase() -> None:

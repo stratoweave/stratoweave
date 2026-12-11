@@ -42,6 +42,7 @@ Set under `stratoweave-rfs:device=<name>/software`:
 | `attempt` | A number, 0 by default. A new value is a new attempt: the manager reads the device again, and runs a failed upgrade again. A run of another attempt that is under way finishes first. |
 | `prepare-attempt` | A number, 0 by default. A new value prepares the target again under a veto with `allow-staging`, also after a prepare that is done or failed. |
 | `allow-staging` | While a veto holds the install, prepare the target once for each `attempt` and `prepare-attempt`: copy its image to the device ahead of the window. |
+| `install-protocol` | `cli` or `netconf`: how the install operations (add, activate, commit, abort, remove) run on a device that has both a CLI adapter and a NETCONF module for them. Absent: over the CLI. |
 
 The manager acts when `target-release`, `upgrade-campaign`, `attempt`,
 `prepare-attempt`, `allow-staging` or a veto changes, when the device gets
@@ -258,9 +259,9 @@ device on the target. When the one command of a device in bundle mode fails
 for another reason, the adapter sets the boot statements back to the image
 that the device booted, and saves them.
 
-The first row runs over NETCONF, or over the CLI when the device lacks the
-NETCONF modules. The other rows run over the IOS XE CLI adapter, and fail
-without it.
+The first row runs over the IOS XE CLI adapter or over NETCONF, as
+[Steps](#steps) says. The other rows run over the IOS XE CLI adapter, and
+fail without it.
 
 So a C1111 that goes from 17.15 down to 16.8.1 ends up in bundle mode. Its
 next install, as back to 17.15, puts it in install mode again. IOS XE 16
@@ -271,9 +272,15 @@ refuses that downgrade.
 ### Steps
 
 `IosXeSoftwareAdapter` in `src/adapters/software_iosxe.act` runs each step
-over NETCONF when the device has the module for it, and over the IOS XE CLI
-adapter when the device has that as an extra adapter and lacks the module,
-as IOS XE 16.8 on a C1111 lacks NETCONF. It plans from the adapters that are
+that reads over NETCONF when the device has the module for it, and over the
+IOS XE CLI adapter when the device has that as an extra adapter and lacks
+the module, as IOS XE 16.8 on a C1111 lacks NETCONF. The install operations
+change the device. They run over the IOS XE CLI adapter when the device has
+it, and over NETCONF when it has not. With `install-protocol` `netconf`,
+they run over NETCONF when the device has `Cisco-IOS-XE-install-rpc`. The
+versions, which the install operations change, are read the same way, and
+the image that the device refused to add is deleted the same way, over
+NETCONF with `Cisco-IOS-XE-rpc`. It plans from the adapters that are
 connected. Before it stages, after a reload, and before a commit, a rollback
 or a cleanup, it waits for the adapters that are not connected. It waits up
 to 10 minutes from the loss of the connection for an adapter that the device
@@ -292,20 +299,20 @@ IOS XE CLI and SCP adapters are extra adapters of the device.
 | Step | Adapter | NETCONF | CLI |
 | --- | --- | --- | --- |
 | read the release | NETCONF with `Cisco-IOS-XE-device-hardware-oper`, else IOS XE CLI | `get` of `software-version` in `Cisco-IOS-XE-device-hardware-oper` | `show version` |
-| read the versions | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `get` of `install-location-information` in `Cisco-IOS-XE-install-oper`: the state of each version, the abort timer and the boot mode | `show install summary` |
+| read the versions | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `get` of `install-location-information` in `Cisco-IOS-XE-install-oper`: the state of each version, the abort timer and the boot mode | `show install summary` |
 | read the records | NETCONF, for its install RPCs | `get` of `install-oper` and `install-oper-hist` in `install-oper-data` | none: a command returns when it ends |
 | list bootflash | NETCONF with `Cisco-IOS-XE-platform-software-oper`, else IOS XE CLI | `get` of `partitions` `bootflash:` in `Cisco-IOS-XE-platform-software-oper` | `dir bootflash:` |
 | check the image | IOS XE CLI | none | `dir bootflash:`, then `verify /sha512 bootflash:<file> <digest>`, `verify /md5 bootflash:<file> <digest>`, or `verify bootflash:<file>` for the signature |
 | read unsaved changes | IOS XE CLI | none | `show running-config` and `show startup-config`, each with `include` of the line that says when the configuration changed last |
 | save the configuration | IOS XE CLI | none | `write memory` |
 | transfer the image | SCP adapter, with `put` of `image-path` to `bootflash:<file>`, when the device has it; else NETCONF or IOS XE CLI, see [Image transfer](#image-transfer) | `xcopy` from `url-base` + `image-path`, or `copy` of `Cisco-IOS-XE-rpc` | `copy <url-base><image-path> bootflash:<file>`, answered Enter to its questions |
-| add | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `install` with `one-shot` false and `path` `bootflash:<file>` | `install add file bootflash:<file>` |
-| activate | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `activate` with the `version` that the add gave and `auto-abort-timer-val` 30 | `install activate auto-abort-timer 30 prompt-level none` |
+| add | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `install` with `one-shot` false and `path` `bootflash:<file>` | `install add file bootflash:<file>` |
+| activate | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `activate` with the `version` that the add gave and `auto-abort-timer-val` 30 | `install activate auto-abort-timer 30 prompt-level none` |
 | one command | IOS XE CLI | none | `install add file bootflash:<file> activate commit prompt-level none` |
-| commit | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `install-commit` | `install commit` |
-| roll back | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `abort` | `install abort`, answered `y` |
-| remove inactive | NETCONF with `Cisco-IOS-XE-install-rpc`, else IOS XE CLI | `remove` with `inactive` true | `install remove inactive`, answered `y` |
-| delete the image | NETCONF with `Cisco-IOS-XE-rpc` | `delete` of `bootflash:<file>` | none |
+| commit | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `install-commit` | `install commit` |
+| roll back | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `abort` | `install abort`, answered `y` |
+| remove inactive | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `remove` with `inactive` true | `install remove inactive`, answered `y` |
+| delete the image | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-rpc`; see `install-protocol` | `delete` of `bootflash:<file>` | `delete bootflash:<file>`, answered Enter to its questions |
 | set the boot statements | IOS XE CLI | none | `configure terminal`, `no boot system`, `boot system flash <file>` for each file in order, `end` |
 | reload | IOS XE CLI | none | `reload`, answered `no` to saving the configuration and Enter to confirm |
 
@@ -485,7 +492,10 @@ questions as the table says. The command ends when the prompt follows, after
 up to an hour, or when the session ends as the device reloads. While it
 runs, the adapter reads its last step line every 10 seconds. When another
 install operation runs, the command fails at once with `FAILED: cannot start
-new install operation, some operation is already running`.
+new install operation, some operation is already running`. When the SSH
+session ends while an add runs, the step fails, and the device goes on with
+the add. The next attempt reads the versions, finds the target added, and
+activates it.
 
 ### Image transfer
 

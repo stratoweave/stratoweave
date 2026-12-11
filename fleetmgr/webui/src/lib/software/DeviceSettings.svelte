@@ -61,6 +61,8 @@
   const TIP = {
     type: 'The platform type the flotilla knows the device by, e.g. iosxe.',
     vrf: 'The VRF through which the device fetches its images. Empty: the global routing table. An IOS XE device in a VRF fetches with copy, not xcopy.',
+    installProtocol:
+      'How the device runs add, activate, commit, abort and remove when it has both the IOS XE CLI adapter and NETCONF. Default: over the CLI.',
     schedule: "The maintenance windows campaigns upgrade the device in. Default: each campaign's default schedule.",
     checks:
       "Whether the BGP, interface and OSPF checks gate the device's upgrade. Unless they are off, the pre-check fails on a device whose adapters cannot read them.",
@@ -82,6 +84,11 @@
   const LOG_OPTIONS = [
     { value: '', label: 'Default', title: '' },
     ...LOG_LEVELS.map((level) => ({ value: level, label: level[0].toUpperCase() + level.slice(1), title: '' }))
+  ];
+  const INSTALL_OPTIONS = [
+    { value: '', label: 'Default (CLI)', title: '' },
+    { value: 'cli', label: 'CLI', title: '' },
+    { value: 'netconf', label: 'NETCONF', title: '' }
   ];
   const NO_ERRORS: Errors = {};
 
@@ -343,6 +350,17 @@
   />
 {/snippet}
 
+{#snippet software()}
+  {@render select(
+    'install-protocol',
+    'Install over',
+    TIP.installProtocol,
+    draft.software.installProtocol,
+    INSTALL_OPTIONS,
+    (installProtocol) => set('software', { installProtocol })
+  )}
+{/snippet}
+
 {#snippet schedule()}
   <select
     class="select compact"
@@ -502,6 +520,7 @@
       {@render section('General', '', general)}
       <DeviceConnectionFields {...fieldsOf('connection')} {section} />
       {@render section('File transfer', '/fleet/device/file-transfer', transfer)}
+      {@render section('Software', '/fleet/device/software', software)}
       {@render section('Schedule', '/fleet/device/schedule', schedule, true)}
       {@render section('Redundancy', '/fleet/device/redundancy-group', redundancy)}
       {@render section('Upgrade checks', '/fleet/device/upgrade-checks', checks)}
