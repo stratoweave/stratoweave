@@ -81,9 +81,6 @@
   <LoadError message={list.loadError} />
 {:else}
   <section class="card">
-    <div class="grids-head">
-      <h2 class="panel-title">Next seven days</h2>
-    </div>
     {#if list === null}
       <div class="empty-state" aria-busy="true">Loading schedules…</div>
     {:else if schedules.length === 0}
@@ -168,19 +165,6 @@
 {/if}
 
 <style>
-  .grids-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 12px;
-  }
-
-  .panel-title {
-    margin: 0;
-    font-size: var(--sw-text-md);
-  }
-
   .schedule-name,
   .campaign-name {
     color: var(--sw-accent-bright);

@@ -355,6 +355,14 @@
 - The web UI shows a running campaign that is over its failure budget as
   over budget, in red, on the campaign page and the campaigns list, and
   no longer counts it among the running campaigns.
+- A maintenance window can repeat monthly: on days of the month
+  (`month-day`), or on weekdays of a `week` of the month, e.g. the second
+  Tuesday. `first-date` and `last-date` limit the days a window opens on.
+  The web UI has Monthly and From/until for each window. Its calendars
+  step through the weeks up to 730 days ahead and jump to the next window.
+- The members promised a window that a freeze takes away move to the first
+  window after the freeze. Before, they moved to the nearest window, which
+  could be before the freeze.
 
 ### Dependencies
 

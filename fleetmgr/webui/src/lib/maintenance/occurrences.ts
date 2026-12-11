@@ -1,11 +1,14 @@
 // Window occurrences of a maintenance schedule on the absolute clock, the
 // way fleetmgr's planner generates them (fleetmgr/src/fleetmgr/cfs.act,
-// occurrences): each rule opens at its local time of day on its date, or
-// else on its listed weekdays, every day when none are listed, up to
-// PLANNER_DAYS days ahead, and a window open for any part of a frozen day
-// is left out. The calendar cuts them into the viewer's local days.
+// occurrences). Each rule opens at its local time of day on its date.
+// Without a date it opens on its days of the month. Without those it opens
+// on its listed weekdays, every day when none are listed, and only in its
+// week of the month when it has one. It opens only from its first date to
+// its last, up to PLANNER_DAYS days ahead. A window open for any part of a
+// frozen day is left out. The calendar cuts the windows into the viewer's
+// local days.
 
-import type { Freeze, MaintenanceWindow, Schedule } from '#lib/software/model.ts';
+import type { Freeze, MaintenanceWindow, Schedule, Week } from '#lib/software/model.ts';
 
 /** How far ahead the planner generates occurrences, in days (SUPPLY_DAYS
  * in src/fleet_ctl.act). */
@@ -39,11 +42,12 @@ function weekdayOf(local: number): number {
 export function dateDay(text: string): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (!m) return null;
-  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  const d = new Date(t);
-  // Date.UTC rolls 2026-02-30 over into March.
+  // Not Date.UTC: it takes the years 0 to 99 as 1900 to 1999.
+  const d = new Date(0);
+  d.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  // 2026-02-30 rolls over into March.
   if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1) return null;
-  return Math.round(t / 1000 / DAY);
+  return Math.round(d.getTime() / 1000 / DAY);
 }
 
 /** Days since 1970-01-01 -> YYYY-MM-DD. */
@@ -51,9 +55,47 @@ export function dayDate(day: number): string {
   return new Date(day * DAY * 1000).toISOString().slice(0, 10);
 }
 
+/** A date YYYY-MM-DD `n` days later; the text itself when it is not a
+ * date. */
+function shiftDate(text: string, n: number): string {
+  const day = dateDay(text);
+  return day === null || n === 0 ? text : dayDate(day + n);
+}
+
 /** The weekday of a date, monday zero. */
 export function dateWeekday(day: number): number {
   return weekdayOf(day * DAY);
+}
+
+/** Whether a rule repeats monthly. */
+export function isMonthly(rule: MaintenanceWindow): boolean {
+  return !rule.date && (rule.monthDays.length > 0 || rule.week !== '');
+}
+
+/** Whether a date is in the week of its month: first is days 1 to 7,
+ * second 8 to 14, third 15 to 21, fourth 22 to 28 and last the last seven
+ * days. */
+function inWeek(day: number, week: Week): boolean {
+  const d = new Date(day * DAY * 1000);
+  const date = d.getUTCDate();
+  if (week === 'last') {
+    const monthDays = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    return date > monthDays - 7;
+  }
+  return Math.floor((date - 1) / 7) === ['first', 'second', 'third', 'fourth'].indexOf(week);
+}
+
+/** Whether a rule opens on a local day, frozen days aside. */
+export function opensOn(rule: MaintenanceWindow, day: number): boolean {
+  const first = rule.firstDate ? dateDay(rule.firstDate) : null;
+  const last = rule.lastDate ? dateDay(rule.lastDate) : null;
+  if ((rule.firstDate && first === null) || (rule.lastDate && last === null)) return false;
+  if ((first !== null && day < first) || (last !== null && day > last)) return false;
+  if (rule.date) return dateDay(rule.date) === day;
+  if (rule.monthDays.length > 0) return rule.monthDays.includes(new Date(day * DAY * 1000).getUTCDate());
+  const days = dayIndexes(rule.days);
+  if (days.length > 0 && !days.includes(dateWeekday(day))) return false;
+  return rule.week === '' || inWeek(day, rule.week);
 }
 
 /** A frozen stretch on the absolute clock. */
@@ -97,7 +139,7 @@ function dayIndexes(days: string[]): number[] {
  * schedule's local day of `from`, and those that opened on an earlier day
  * and may still be open then, in start order: as the planner does, each
  * rule reaches back as many days as its window lasts, and one more, but
- * not more than `days` days. With
+ * not more than PLANNER_DAYS days, whatever `days` is. With
  * `closedBefore`, occurrences already closed at that time are left out,
  * as the planner leaves out the ones closed now. An occurrence open for
  * any part of a frozen day is left out. Rules that open at the same time
@@ -115,17 +157,13 @@ export function occurrences(
   const day0 = localFrom - mod(localFrom, DAY);
   const out: Occurrence[] = [];
   for (const rule of schedule.windows) {
-    const weekdays = dayIndexes(rule.days);
-    const once = rule.date ? dateDay(rule.date) : null;
-    if (rule.date && once === null) continue;
-    const back = Math.min(Math.floor(rule.duration / DAY) + 1, days);
+    const back = Math.min(Math.floor(rule.duration / DAY) + 1, PLANNER_DAYS);
     for (let k = -back; k < days; k++) {
       const localDay = day0 + k * DAY;
-      if (once !== null) {
-        if (Math.floor(localDay / DAY) !== once) continue;
-      } else if (weekdays.length > 0 && !weekdays.includes(weekdayOf(localDay))) continue;
+      if (!opensOn(rule, Math.floor(localDay / DAY))) continue;
       const start = localDay + rule.at - off;
       const end = start + rule.duration;
+      if (k < 0 && end <= from) continue;
       if (frozen.some((f) => start < f.end && end > f.start)) continue;
       if (closedBefore !== undefined && end <= closedBefore) continue;
       out.push({ schedule: schedule.name, rule, start, end });
@@ -147,20 +185,70 @@ export interface DayColumn {
 }
 
 /** `count` calendar days of the viewer's clock, starting at the local
- * midnight before `t`. Built from Date so a daylight-saving switch keeps
- * the days on midnight. */
-export function localDays(t: number, count: number): DayColumn[] {
-  const first = new Date(t * 1000);
-  first.setHours(0, 0, 0, 0);
+ * midnight `from` days after the one before `t`. Each day is built from
+ * its own date, so a daylight-saving switch keeps the days on midnight.
+ * Where a switch skips midnight, that day starts at the first time it
+ * has. */
+export function localDays(t: number, count: number, from = 0): DayColumn[] {
+  const at = new Date(t * 1000);
+  const midnight = (i: number) =>
+    Math.floor(new Date(at.getFullYear(), at.getMonth(), at.getDate() + from + i).getTime() / 1000);
   const out: DayColumn[] = [];
-  for (let i = 0; i < count; i++) {
-    const s = new Date(first);
-    s.setDate(first.getDate() + i);
-    const e = new Date(first);
-    e.setDate(first.getDate() + i + 1);
-    out.push({ start: Math.floor(s.getTime() / 1000), end: Math.floor(e.getTime() / 1000) });
-  }
+  for (let i = 0; i < count; i++) out.push({ start: midnight(i), end: midnight(i + 1) });
   return out;
+}
+
+/** How many of the viewer's local days `t` is after `now`'s. */
+export function dayOffset(now: number, t: number): number {
+  const a = new Date(now * 1000);
+  const b = new Date(t * 1000);
+  const days = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  return Math.round(days / 1000 / DAY);
+}
+
+/** The calendar's first day, in days after today, of the `days`-day page
+ * that shows time `t`. The pages start on today's weekday, as the first
+ * one does; none starts before today. */
+export function pageStart(now: number, t: number, days = 7): number {
+  return Math.max(0, Math.floor(dayOffset(now, t) / days) * days);
+}
+
+/** The first time at or after `from` that a window of the schedules
+ * opens, of those the planner has at `now`; null when none does. */
+export function nextOpening(schedules: Schedule[], from: number, now: number): number | null {
+  let first: number | null = null;
+  for (const s of schedules) {
+    const o = occurrences(s, now, PLANNER_DAYS).find((x) => x.start >= from);
+    if (o && (first === null || o.start < first)) first = o.start;
+  }
+  return first;
+}
+
+/** The first time at or after `from` that a freeze of the schedules
+ * starts, theirs or one of all schedules; null when none does. */
+export function nextFreezeStart(schedules: Schedule[], from: number): number | null {
+  let first: number | null = null;
+  for (const span of schedules.flatMap((s) => frozenSpans(s) ?? [])) {
+    if (span.start >= from && (first === null || span.start < first)) first = span.start;
+  }
+  return first;
+}
+
+/** Where time `t` sits in a day column, in hours from its midnight on the
+ * viewer's wall clock: on a daylight-saving day the hour lines keep their
+ * times. The end of the day is 24. */
+export function hourOf(t: number, day: DayColumn): number {
+  if (t >= day.end) return 24;
+  const d = new Date(Math.max(t, day.start) * 1000);
+  return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+}
+
+/** The time at `hours` on a day column's wall clock, within the day. */
+export function timeOfHour(day: DayColumn, hours: number): number {
+  if (hours <= hourOf(day.start, day)) return day.start;
+  const d = new Date(day.start * 1000);
+  const t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, Math.round(hours * 3600)).getTime() / 1000;
+  return Math.min(Math.max(t, day.start), day.end);
 }
 
 export interface Block {
@@ -277,9 +365,12 @@ function daysFromIndexes(indexes: Iterable<number>): Weekday[] {
 /** The rule after its occurrence opening at `occStart` moved by `shift`
  * seconds and `dayMove` days. A one-time rule moves its date. Every
  * weekday of a rule shares the opening time, so a shift past midnight
- * moves them all; the day move applies to the dragged weekday only, and
- * only onto a weekday the rule does not have yet. A daily rule stays
- * daily. */
+ * moves them all, and its first and last date with them. The day move
+ * applies to the dragged weekday only, and only onto a weekday the rule
+ * does not have yet. A rule on that weekday alone moves its first and
+ * last date along; a rule on more days stretches them to keep the
+ * dragged window. A daily rule stays daily. A monthly rule keeps its
+ * days: its time moves within the day. */
 export function moveRule(
   rule: MaintenanceWindow,
   utcOffset: number,
@@ -290,16 +381,31 @@ export function moveRule(
   const raw = rule.at + shift;
   const carry = Math.floor(raw / DAY);
   const at = mod(raw, DAY);
+  const shifted = (n: number) => ({ firstDate: shiftDate(rule.firstDate, n), lastDate: shiftDate(rule.lastDate, n) });
   const once = rule.date ? dateDay(rule.date) : null;
-  if (once !== null) return { ...rule, at, date: dayDate(once + carry + dayMove) };
-  if (rule.days.length === 0) return { ...rule, at, days: [] };
+  if (once !== null) return { ...rule, ...shifted(carry + dayMove), at, date: dayDate(once + carry + dayMove) };
+  if (isMonthly(rule)) return { ...rule, at: Math.min(Math.max(raw, 0), DAY - SNAP_S) };
+  if (rule.days.length === 0) return { ...rule, ...shifted(carry), at, days: [] };
   const dragged = weekdayOf(occStart + utcOffset * 60);
   const others = dayIndexes(rule.days)
     .filter((i) => i !== dragged)
     .map((i) => mod(i + carry, 7));
-  let moved = mod(dragged + carry + dayMove, 7);
-  if (others.includes(moved)) moved = mod(dragged + carry, 7);
-  return { ...rule, at, days: daysFromIndexes([...others, moved]) };
+  if (others.length === 0) {
+    return { ...rule, ...shifted(carry + dayMove), at, days: daysFromIndexes([mod(dragged + carry + dayMove, 7)]) };
+  }
+  const turn = others.includes(mod(dragged + carry + dayMove, 7)) ? 0 : dayMove;
+  // The dragged window's new day stays within the dates.
+  const day = Math.floor((occStart + utcOffset * 60) / DAY) + carry + turn;
+  const { firstDate, lastDate } = shifted(carry);
+  const first = dateDay(firstDate);
+  const last = dateDay(lastDate);
+  return {
+    ...rule,
+    firstDate: first !== null && day < first ? dayDate(day) : firstDate,
+    lastDate: last !== null && day > last ? dayDate(day) : lastDate,
+    at,
+    days: daysFromIndexes([...others, mod(dragged + carry + turn, 7)])
+  };
 }
 
 /** The rule after one edge of its occurrence opening at `occStart` moved
@@ -316,8 +422,11 @@ export function resizeRule(
   if (edge === 'end') {
     return { ...rule, duration: Math.max(SNAP_S, to - occStart), days: [...rule.days] };
   }
-  const start = Math.min(to, occEnd - SNAP_S);
-  return { ...moveRule(rule, utcOffset, occStart, start - occStart, 0), duration: occEnd - start };
+  const moved = moveRule(rule, utcOffset, occStart, Math.min(to, occEnd - SNAP_S) - occStart, 0);
+  // A monthly rule's opening stays within its day, so it may not have gone
+  // all the way.
+  const start = occStart + (isMonthly(rule) ? moved.at - rule.at : Math.min(to, occEnd - SNAP_S) - occStart);
+  return { ...moved, duration: Math.max(SNAP_S, occEnd - start) };
 }
 
 /** A rule on one weekday for a span dragged out on the calendar. Its id
@@ -330,6 +439,10 @@ export function ruleForSpan(start: number, end: number, utcOffset: number): Main
     at: mod(local, DAY),
     date: '',
     duration: end - start,
-    days: [WEEKDAYS[weekdayOf(local)]]
+    days: [WEEKDAYS[weekdayOf(local)]],
+    monthDays: [],
+    week: '',
+    firstDate: '',
+    lastDate: ''
   };
 }

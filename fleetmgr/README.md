@@ -332,7 +332,9 @@ that has not closed and whose opening is nearest, the later one of two as
 near. So a window moved by less than half a day, or made longer or
 shorter, that closes after the edit keeps its members on their day, in the
 order of their promises; a larger move can put them on the day before or
-after. A member that keeps a promise but that the plan can start in no
+after. A freeze that takes away a promised window moves its promises to the
+first window of the schedule after it, not to the day before the freeze.
+A member that keeps a promise but that the plan can start in no
 window stays in its promised window in the plan, and the plan's alarm says
 that it will miss it.
 
@@ -571,7 +573,8 @@ files and adds their entries, adds entries by hand, and edits and deletes
 them. The schedules
 page shows a week of every schedule's windows on a calendar and edits the
 schedules themselves: the local time zone, and rules of an opening time, a
-duration and weekdays, typed or dragged on the calendar. The devices page
+duration and a date, weekdays or days of the month, typed or dragged on
+the calendar. The devices page
 binds devices to a schedule, one at a time or a whole filtered selection. A
 campaign page draws the plan as a timeline: each window is a band as wide
 as its duration, with one cell per device at its start on the wall

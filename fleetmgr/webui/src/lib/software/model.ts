@@ -142,6 +142,10 @@ interface WindowJson {
   date?: string;
   duration: number;
   day?: string[];
+  'month-day'?: number[];
+  week?: string;
+  'first-date'?: string;
+  'last-date'?: string;
 }
 
 /** Local days on which no window of the schedule, or of any schedule,
@@ -579,9 +583,21 @@ export interface MaintenanceWindow {
   /** Local date YYYY-MM-DD of a one-time window; '' when it repeats. */
   date: string;
   duration: number;
-  /** Weekday names; empty means every day. The date wins over them. */
+  /** Weekday names; empty means every day. The date and the month days
+   * win over them. */
   days: string[];
+  /** Days of the month, 1..31; the date wins over them. */
+  monthDays: number[];
+  /** Week of the month the weekdays open in; '' for every week. */
+  week: Week | '';
+  /** First and last local day the rule opens on, YYYY-MM-DD; '' for no
+   * bound. */
+  firstDate: string;
+  lastDate: string;
 }
+
+export const WEEKS = ['first', 'second', 'third', 'fourth', 'last'] as const;
+export type Week = (typeof WEEKS)[number];
 
 /** Local days, first and last included, on which no window runs: a
  * window open for any part of one is left out. */
@@ -1072,7 +1088,11 @@ export function parseSchedules(json: unknown): Schedule[] {
       at: num(w.at),
       date: w.date ?? '',
       duration: num(w.duration),
-      days: w.day ?? []
+      days: w.day ?? [],
+      monthDays: (w['month-day'] ?? []).map(num),
+      week: WEEKS.includes(w.week as Week) ? (w.week as Week) : ('' as const),
+      firstDate: w['first-date'] ?? '',
+      lastDate: w['last-date'] ?? ''
     }));
     windows.sort((a, b) => a.at - b.at || a.id - b.id);
     const freezes = parseFreezes(s.freeze);

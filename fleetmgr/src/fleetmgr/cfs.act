@@ -399,6 +399,8 @@ def campaign_debounce_s(devices: int) -> int:
 
 _DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 
+_WEEKS = {"first": 0, "second": 1, "third": 2, "fourth": 3}
+
 
 def _month_days(y: int, m: int) -> int:
     if m == 2:
@@ -429,6 +431,90 @@ def date_day(text: str) -> ?int:
     return era * 146097 + yoe * 365 + yoe // 4 - yoe // 100 + doy - 719468
 
 
+def civil(day: int) -> (int, int, int):
+    """The date (year, month, day of the month) of a day since 1970-01-01,
+    the reverse of date_day()."""
+    z = day + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    return (yoe + era * 400 + (1 if m <= 2 else 0), m, d)
+
+
+def _in_week(day: int, week: str) -> bool:
+    """Whether a day since 1970-01-01 is in the week of its month: first is
+    days 1 to 7, second 8 to 14, third 15 to 21, fourth 22 to 28 and last
+    the last seven days."""
+    c = civil(day)
+    if week == "last":
+        return c.2 > _month_days(c.0, c.1) - 7
+    if week in _WEEKS:
+        return (c.2 - 1) // 7 == _WEEKS[week]
+    return False
+
+
+def _weekdays(names: list[str]) -> list[int]:
+    """A rule's weekdays as numbers, monday zero; unknown names are
+    dropped."""
+    out: list[int] = []
+    for d in names:
+        if d in _DAYS:
+            out.append(_DAYS[d])
+    return out
+
+
+def _opens_on(day: int, weekdays: list[int], month_days: list[int], week: ?str) -> bool:
+    """Whether a repeating rule opens on a day since 1970-01-01, its first
+    and last date aside: on its days of the month, else on its weekdays,
+    every day without any, and only in its week of the month."""
+    if len(month_days) > 0:
+        return civil(day).2 in month_days
+    # 1970-01-01 was a Thursday; monday is day zero here.
+    if len(weekdays) > 0 and (day + 3) % 7 not in weekdays:
+        return False
+    if week is not None:
+        return _in_week(day, week)
+    return True
+
+
+def _last_day_open(first: int, last: int, weekdays: list[int], month_days: list[int],
+                   week: ?str) -> ?int:
+    """The last day from first to last that a repeating rule opens on, or
+    None. A rule opens at least once a year, so it looks back no more."""
+    day = last
+    while day >= fctl.imax(first, last - 366):
+        if _opens_on(day, weekdays, month_days, week):
+            return day
+        day -= 1
+    return None
+
+
+def _day_bounds(first: ?str, last: ?str) -> (int, int):
+    """The days since 1970-01-01 of a rule's first-date and last-date, as
+    (first, last), wide open without them. A rule whose first is after its
+    last opens never, as does one with a bound that is not a date, which
+    gives such a pair."""
+    lo = -OPEN_END
+    hi = OPEN_END
+    if first is not None:
+        fd = date_day(first)
+        if fd is not None:
+            lo = fd
+        else:
+            return (OPEN_END, -OPEN_END)
+    if last is not None:
+        ld = date_day(last)
+        if ld is not None:
+            hi = ld
+        else:
+            return (OPEN_END, -OPEN_END)
+    return (lo, hi)
+
+
 def frozen_spans(freezes: list[(str, str)]) -> ?list[(int, int)]:
     """The local time spans of freezes given as (first day, last day), each
     from the first day's midnight to the midnight after the last day, or
@@ -457,60 +543,80 @@ def occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
                 cut: int=0, shared: list[(str, str)]=[], days: int=fctl.SUPPLY_DAYS,
                 until: int=0) -> list[(int, int)]:
     """The schedule's absolute window occurrences, as seconds since the
-    Unix epoch: each rule opens at its local time of day on its date, or
-    else on its listed weekdays, every day when none are listed. A rule
-    whose date is not a date opens never. The occurrences open on the
-    local days from the later of now and cut, up to days days after it,
-    and before until when until is above 0. A window open for any part of
-    a frozen local day is left out, frozen by the schedule or by shared,
-    the freezes of all schedules as (first day, last day); a freeze with a
-    day that does not exist freezes every day. A window already open now
-    is included, also one that opened up to days days before; a closed
-    one is not, and neither is one that opens before cut. Rules that open
-    at the same time on a day give one window, the longest."""
+    Unix epoch.
+
+    Each rule opens at its local time of day on its date. Without a date
+    it opens on its days of the month. Without those it opens on its
+    listed weekdays, every day when none are listed, and only in its week
+    of the month when it has one. It opens only on the local days from its
+    first-date to its last-date. A rule with a date, first-date or
+    last-date that is not a date never opens.
+
+    The occurrences open on the local days from the later of now and cut,
+    up to days days after it, and before until when until is above 0. A
+    window open for any part of a frozen local day is left out. The
+    schedule freezes days, and so does shared: the freezes of all
+    schedules as (first day, last day). A freeze with a day that does not
+    exist freezes every day.
+
+    A window already open now is included, also one that opened up to
+    days days before. A closed one is not, and neither is one that opens
+    before cut. Rules that open at the same time on a day give one window,
+    the longest."""
+    return window_occurrences(sched, now, cut, shared, days, until).0
+
+
+def window_occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
+                       cut: int=0, shared: list[(str, str)]=[], days: int=fctl.SUPPLY_DAYS,
+                       until: int=0) -> (list[(int, int)], list[int]):
+    """occurrences(), and the starts of the windows a freeze left out that
+    would be in it otherwise."""
     out: list[(int, int)] = []
+    lost: list[int] = []
     frozen: list[(int, int)] = []
     spans = frozen_spans([(f.start, f.end) for f in sched.freeze] + shared)
     if spans is not None:
         frozen = spans
     else:
-        return []
+        return ([], [])
     off = int(sched.utc_offset) * 60
     local_now = fctl.imax(now, cut) + off
     day0 = local_now - local_now % 86400
+    today = day0 // 86400
     for w in sched.window:
         at = int(w.at)
         dur = int(w.duration)
-        weekdays: list[int] = []
-        for d in w.day:
-            if d in _DAYS:
-                weekdays.append(_DAYS[d])
+        weekdays = _weekdays(w.day)
+        month_days = [int(m) for m in w.month_day]
+        week = w.week
+        bounds = _day_bounds(w.first_date, w.last_date)
+        if bounds.0 > bounds.1:
+            continue
         # A window that opened days ago can still be open.
-        first = fctl.imax(-(dur // 86400) - 1, -days)
+        lo = fctl.imax(fctl.imax(-(dur // 86400) - 1, -days), bounds.0 - today)
+        hi = fctl.imin(days, bounds.1 - today + 1)
         ks: list[int] = []
         date = w.date
         if date is not None:
             # A date that is not a date opens never.
             once = date_day(date)
             if once is not None:
-                k = once - day0 // 86400
-                if k >= first and k < days:
+                k = once - today
+                if k >= lo and k < hi:
                     ks = [k]
         else:
-            ks = list(range(first, days))
+            ks = list(range(lo, hi))
         for k in ks:
             local_day = day0 + k * 86400
-            if date is None and len(weekdays) > 0:
-                # 1970-01-01 was a Thursday; monday is day zero here.
-                wd = (local_day // 86400 + 3) % 7
-                if wd not in weekdays:
-                    continue
+            if date is None and not _opens_on(today + k, weekdays, month_days, week):
+                continue
             start = local_day + at - off
             if until > 0 and start >= until:
                 break
-            if _frozen(local_day + at, local_day + at + dur, frozen):
-                continue
             if start + dur <= now or start < cut:
+                continue
+            if _frozen(local_day + at, local_day + at + dur, frozen):
+                lost.append(start)
                 continue
             out.append((start, start + dur))
     # The plan keys a window by its schedule and start.
@@ -521,7 +627,8 @@ def occurrences(sched: y_0.maintenance__schedules__schedule_entry, now: int,
             merged[n - 1] = o
         else:
             merged.append(o)
-    return merged
+    starts = set([o.0 for o in merged])
+    return (merged, sorted([x for x in set(lost) if x not in starts]))
 
 
 def supply(sched: y_0.maintenance__schedules__schedule_entry, now: int, cut: int=0,
@@ -529,9 +636,11 @@ def supply(sched: y_0.maintenance__schedules__schedule_entry, now: int, cut: int
     """What the controller takes of the schedule besides its windows, as
     occurrences() gives them with the same now, cut, shared, days and the
     deadline as until: the longest window that a rule makes after now,
-    from cut, in seconds, and why the windows end. A rule with weekdays
-    makes windows without end: a freeze leaves out whole windows. A rule
-    with a date makes one, unless a freeze or cut leaves it out. The
+    from cut, in seconds, and why the windows end. A repeating rule makes
+    windows without end, or up to the last day it opens on by its
+    last-date, as if it opened then: a freeze leaves out whole windows. A rule with a date makes one,
+    unless a freeze, cut, its first-date or its last-date leaves it out.
+    A rule with a date or bound that is not a date makes none. The
     windows end at the deadline ("deadline") or at days ("supply") when
     the schedule makes a window from there, the earlier of the two first;
     else at the schedule's last window (""). A freeze with a day that does
@@ -556,14 +665,27 @@ def supply(sched: y_0.maintenance__schedules__schedule_entry, now: int, cut: int
     for w in sched.window:
         at = int(w.at)
         dur = int(w.duration)
+        bounds = _day_bounds(w.first_date, w.last_date)
+        if bounds.0 > bounds.1:
+            continue
         date = w.date
         if date is not None:
             once = date_day(date)
             if once is not None:
                 local_start = once * 86400 + at
                 start = local_start - off
-                if start > now and start >= cut \
+                if once >= bounds.0 and once <= bounds.1 \
+                   and start > now and start >= cut \
                    and not _frozen(local_start, local_start + dur, frozen):
+                    longest = fctl.imax(longest, dur)
+                    if start >= end:
+                        later = True
+        elif w.last_date is not None:
+            last = _last_day_open(bounds.0, bounds.1, _weekdays(w.day),
+                                  [int(m) for m in w.month_day], w.week)
+            if last is not None:
+                start = last * 86400 + at - off
+                if start > now and start >= cut:
                     longest = fctl.imax(longest, dur)
                     if start >= end:
                         later = True
@@ -751,10 +873,11 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     A member device goes in the windows of its schedule that open at the
     notice_cut() or later, up to fctl.SUPPLY_DAYS days after the later of
     now and the cut, less those on the days that the schedule or the
-    freezes of all schedules freeze (occurrences()). With them goes what
-    supply() says of each schedule. A member without an estimate goes in
-    no window. A campaign with no default and no bound members gets one
-    synthetic window that opens at the cut, at launch without a
+    freezes of all schedules freeze (occurrences()). With them go what
+    supply() says of each schedule, and the windows a freeze left out, so
+    that their promises move past the freeze. A member without an estimate
+    goes in no window. A campaign with no default and no bound members
+    gets one synthetic window that opens at the cut, at launch without a
     notification period, and never closes; no freeze cuts it. The
     deadline cuts off the windows - the synthetic one included - and
     every device must start before it, when the windows of each schedule
@@ -773,6 +896,7 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     cut = notice_cut(int(i.notification_period), run_since, now)
 
     windows: list[(str, int, int)] = []
+    frozen: list[(str, int)] = []
     supplies: dict[str, (int, str)] = {}
     shared = [(f.start, f.end) for f in inventory.schedules.freeze]
     if len(m.referenced) == 0:
@@ -783,7 +907,10 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
     for sname in m.referenced:
         sched = inventory.schedules.schedule.get(sname)
         if sched is not None:
-            for we in occurrences(sched, now, cut, shared, fctl.SUPPLY_DAYS, deadline):
+            occs = window_occurrences(sched, now, cut, shared, fctl.SUPPLY_DAYS, deadline)
+            for start in occs.1:
+                frozen.append((sname, start))
+            for we in occs.0:
                 # The deadline cuts off the window supply.
                 windows.append((sname, we.0, fctl.imin(we.1, deadline) if deadline > 0 else we.1))
             supplies[sname] = supply(sched, now, cut, shared, deadline)
@@ -802,7 +929,7 @@ def configure_campaign(ctl: fctl.Controller, i: y_0.software__software__upgrade_
                   i.allow_staging, m.prepare_est,
                   failure_budget_devices(i.failure_budget, n), m.hold_failed,
                   m.prepare_size, i.prepare_before_first_window, i.prepare_between_windows,
-                  i.prepare_during_windows, prepare_cap(i, inventory), supplies)
+                  i.prepare_during_windows, prepare_cap(i, inventory), supplies, frozen)
 
 
 def prepare_cap(i: y_0.software__software__upgrade_campaign_entry, inventory: y_0.root) -> int:
