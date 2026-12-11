@@ -263,16 +263,23 @@ class KeyCodec(object):
         return gdata.Id(self.namespaces[index], _decode_text(raw[1:]))
 
 class BufferOp(object):
+    """One record to write, or to delete when value is None.
+
+    entry is None for the record of the attribute. For the record of a
+    list element it is the path of the element in the attribute's value.
+    """
     path: list[value]
     attr: str
     qualifier: ?str
     value: ?bytes
+    entry: ?list[value]
 
-    def __init__(self, path: list[value], attr: str, qualifier: ?str, value: ?bytes):
+    def __init__(self, path: list[value], attr: str, qualifier: ?str, value: ?bytes, entry: ?list[value]=None):
         self.path = path
         self.attr = attr
         self.qualifier = qualifier
         self.value = value
+        self.entry = entry
 
 def slot_key(path: list[value], kind: str) -> str:
     def encode_segment(segment: value) -> value:
@@ -346,7 +353,7 @@ actor Buffer():
                 codec = _key_codec_from_raw(metadata)
                 writes = []
                 for op in ops:
-                    key = to_attr_key(op.path, op.attr, op.qualifier, codec)
+                    key = to_attr_key(op.path, op.attr, op.qualifier, codec, op.entry)
                     writes.append((key=key, value=op.value))
                 writes.append((key=META_KEY, value=_encode_metadata(codec)))
                 store.write(writes, done)
@@ -402,10 +409,14 @@ def to_key(path: list[value], codec: ?KeyCodec=None) -> bytes:
         for segment in path
     ])
 
-def to_attr_key(path: list[value], attr: str, qualifier: ?str=None, codec: ?KeyCodec=None) -> bytes:
+def to_attr_key(path: list[value], attr: str, qualifier: ?str=None, codec: ?KeyCodec=None, entry: ?list[value]=None) -> bytes:
     key = to_key(path, codec) + ATTRIBUTE_SEPARATOR + _encode_text(attr)
     if qualifier is not None:
         key += QUALIFIER_SEPARATOR + _encode_text(qualifier)
+    if entry is not None:
+        # The record of a list element follows with the path of the element,
+        # so that it sorts after the record of its attribute.
+        key += b"".join([PATH_SEPARATOR + _encode_segment(segment, codec) for segment in entry])
     return key
 
 
@@ -485,6 +496,14 @@ def decode_key_codec(raw: ?bytes) -> KeyCodec:
     """Decode key codec metadata, using an empty namespace table when absent."""
     return _key_codec_from_raw(raw)
 
+def _split_entry(attr_bytes: bytes) -> (bytes, list[bytes]):
+    """Split the attribute and qualifier part of a key from the path of the
+    list element after it."""
+    pos = attr_bytes.find(PATH_SEPARATOR)
+    if pos == -1:
+        return attr_bytes, []
+    return attr_bytes[:pos], attr_bytes[pos + 1:].split(PATH_SEPARATOR)
+
 def _parse_attr_key_bytes(key: bytes) -> (list[bytes], bytes, ?bytes):
     prefix = META_KEY + PATH_SEPARATOR
     if not key.startswith(prefix):
@@ -501,10 +520,11 @@ def _parse_attr_key_bytes(key: bytes) -> (list[bytes], bytes, ?bytes):
     if len(path) == 0:
         raise ValueError("Missing persistence path in key: {key}")
 
-    qual_pos = attr_bytes.find(QUALIFIER_SEPARATOR)
+    attr_part, _ = _split_entry(attr_bytes)
+    qual_pos = attr_part.find(QUALIFIER_SEPARATOR)
     if qual_pos == -1:
-        return path, attr_bytes, None
-    return path, attr_bytes[:qual_pos], attr_bytes[qual_pos + len(QUALIFIER_SEPARATOR):]
+        return path, attr_part, None
+    return path, attr_part[:qual_pos], attr_part[qual_pos + len(QUALIFIER_SEPARATOR):]
 
 def _decode_segment_bytes(raw: bytes, codec: KeyCodec) -> str:
     decoded_id = codec.decode_id(raw)
@@ -540,6 +560,27 @@ def parse_attr_key(key: bytes, codec: ?KeyCodec=None) -> (path: list[str], attr:
         return (path=path, attr=_decode_text(attr_bytes), qualifier=None)
     return (path=path, attr=_decode_text(attr_bytes), qualifier=_decode_text(qualifier_bytes!))
 
+def parse_entry(key: bytes, codec: KeyCodec) -> list[value]:
+    """Return the path of the list element whose record has key, or [] for
+    the record of an attribute. The path has an Id for each container and
+    list, and a str for the key of each list element."""
+    prefix = META_KEY + PATH_SEPARATOR
+    rest = key[len(prefix):]
+    attr_pos = rest.find(ATTRIBUTE_SEPARATOR)
+    if attr_pos == -1:
+        raise ValueError("Missing persistence attribute separator in key: {key}")
+    _, entry = _split_entry(rest[attr_pos + len(ATTRIBUTE_SEPARATOR):])
+    segments: list[value] = []
+    for raw in entry:
+        decoded_id = codec.decode_id(raw)
+        if decoded_id is not None:
+            segments.append(decoded_id)
+        elif len(raw) > 0 and raw[0] == PLAIN_SEGMENT_ID[0]:
+            segments.append(_decode_text(raw[1:]))
+        else:
+            raise ValueError("Missing plain-string segment namespace id byte in TTT persistence key")
+    return segments
+
 def format_key_debug(key: bytes, codec: ?KeyCodec=None) -> str:
     if key == META_KEY:
         return "ttt"
@@ -547,5 +588,283 @@ def format_key_debug(key: bytes, codec: ?KeyCodec=None) -> str:
     rendered = "ttt/" + "/".join([_format_text_debug(segment) for segment in parsed.path]) + "@" + _format_text_debug(parsed.attr)
     qualifier = parsed.qualifier
     if qualifier is not None:
-        return rendered + "[" + _format_text_debug(qualifier) + "]"
+        rendered += "[" + _format_text_debug(qualifier) + "]"
+    entry = parse_entry(key, codec if codec is not None else KeyCodec([]))
+    for segment in entry:
+        if isinstance(segment, gdata.Id):
+            rendered += "/" + _format_text_debug(qualified_name(segment))
+        elif isinstance(segment, str):
+            rendered += "/" + _format_text_debug(segment)
     return rendered
+
+
+# A large value, such as the output of a transform with a list of 100k
+# entries, is stored as several records. Each element of a split list is a
+# record of its own, at the key of the attribute followed by the path of
+# the element. The record of the attribute holds the rest of the value,
+# with each split list empty. A split list is a keyed list in system order
+# with SPLIT_SIZE elements or more, at any depth, also in an element of
+# another split list. A user-ordered list stays in the record that holds
+# it, because records are in key order.
+#
+# A commit compares the committed value with the new one by pointers and
+# writes only the records that changed. Unchanged data keeps its
+# instances: gdata.patch keeps the children it does not touch, and
+# to_gdata(prev) reuses the entries of prev. A restore puts the elements
+# back into their lists.
+SPLIT_SIZE = 16
+
+
+def same_node(a: value, b: value) -> bool:
+    """Compare object pointers without inspecting either value."""
+    NotImplemented
+
+
+def splits(node: gdata.Node) -> bool:
+    """Whether node is a split list, whose elements have records of their
+    own."""
+    if isinstance(node, gdata.List):
+        return not isinstance(node, gdata.OList) and len(node.elements) >= SPLIT_SIZE
+    return False
+
+
+def holds_split(node: gdata.Node) -> bool:
+    """Whether node is or holds a split list outside the elements of other
+    split lists."""
+    if isinstance(node, gdata.List):
+        if splits(node):
+            return True
+        for elem in node.elements.values():
+            if holds_split(elem):
+                return True
+    elif isinstance(node, gdata.Container):
+        for child in node.children.values():
+            if holds_split(child):
+                return True
+    return False
+
+
+def own_record(node: gdata.Node) -> gdata.Node:
+    """Return the part of node that its own record holds: node with each
+    split list empty. Return node itself when it holds no split list."""
+    if not holds_split(node):
+        return node
+    if isinstance(node, gdata.List):
+        if splits(node):
+            return gdata.List(node.keys, [], ns=node.ns, module=node.module, txid=node.txid)
+        elements = {k: own_record(elem) for k, elem in node.elements.items()}
+        if isinstance(node, gdata.OList):
+            return gdata.OList(node.keys, ns=node.ns, module=node.module, txid=node.txid, by_key_order=(elements, node.order))
+        return gdata.List(node.keys, ns=node.ns, module=node.module, txid=node.txid, by_key=elements)
+    if isinstance(node, gdata.Container):
+        children = {name: own_record(child) for name, child in node.children.items()}
+        return gdata.Container(children, presence=node.presence, ns=node.ns, module=node.module, txid=node.txid)
+    return node
+
+
+def _same_meta(a: gdata.Node, b: gdata.Node) -> bool:
+    return a.ns == b.ns and a.module == b.module and a.txid == b.txid
+
+
+def same_record(old: gdata.Node, new: gdata.Node) -> bool:
+    """Whether the own record of new is that of old, by pointers. The
+    elements of split lists do not count, because they have records of
+    their own."""
+    if same_node(old, new):
+        return True
+    if isinstance(old, gdata.List) and isinstance(new, gdata.List):
+        if not _same_meta(old, new) or old.keys != new.keys:
+            return False
+        if splits(old) or splits(new):
+            return splits(old) and splits(new)
+        if isinstance(old, gdata.OList) and isinstance(new, gdata.OList):
+            if old.order != new.order:
+                return False
+        elif isinstance(old, gdata.OList) or isinstance(new, gdata.OList):
+            return False
+        if len(old.elements) != len(new.elements):
+            return False
+        for k, elem in new.elements.items():
+            o = old.elements.get(k)
+            if o is not None:
+                if not same_record(o, elem):
+                    return False
+            else:
+                return False
+        return True
+    if isinstance(old, gdata.Container) and isinstance(new, gdata.Container):
+        if not _same_meta(old, new) or old.presence != new.presence or len(old.children) != len(new.children):
+            return False
+        for name, child in new.children.items():
+            o = old.children.get(name)
+            if o is not None:
+                if not same_record(o, child):
+                    return False
+            else:
+                return False
+        return True
+    return False
+
+
+class _Changes(object):
+    """The puts and deletes for the records of one attribute."""
+    path: list[value]
+    attr: str
+    qualifier: ?str
+    ops: list[BufferOp]
+
+    def __init__(self, path: list[value], attr: str, qualifier: ?str):
+        self.path = path
+        self.attr = attr
+        self.qualifier = qualifier
+        self.ops = []
+
+    mut def put(self, entry: ?list[value], node: gdata.Node) -> None:
+        """Write the own record of node."""
+        self.ops.append(BufferOp(self.path, self.attr, self.qualifier, own_record(node).to_json_str().encode(), entry))
+
+    mut def delete(self, entry: ?list[value]) -> None:
+        self.ops.append(BufferOp(self.path, self.attr, self.qualifier, None, entry))
+
+    mut def put_below(self, node: gdata.Node, entry: list[value]) -> None:
+        """Write each record below node, which is at entry."""
+        if isinstance(node, gdata.List):
+            split = splits(node)
+            for k, elem in node.elements.items():
+                at = entry + [k]
+                if split:
+                    self.put(at, elem)
+                self.put_below(elem, at)
+        elif isinstance(node, gdata.Container):
+            for name, child in node.children.items():
+                self.put_below(child, entry + [name])
+
+    mut def delete_below(self, node: gdata.Node, entry: list[value]) -> None:
+        """Delete each record below node, which is at entry."""
+        if isinstance(node, gdata.List):
+            split = splits(node)
+            for k, elem in node.elements.items():
+                at = entry + [k]
+                if split:
+                    self.delete(at)
+                self.delete_below(elem, at)
+        elif isinstance(node, gdata.Container):
+            for name, child in node.children.items():
+                self.delete_below(child, entry + [name])
+
+    mut def diff_below(self, old: gdata.Node, new: gdata.Node, entry: list[value]) -> None:
+        """Turn the records below old into the records below new, where
+        both are at entry. Skip each subtree that is the same instance in
+        old and new."""
+        if same_node(old, new):
+            return
+        if isinstance(old, gdata.List) and isinstance(new, gdata.List):
+            old_split = splits(old)
+            new_split = splits(new)
+            kept = 0
+            for k, elem in new.elements.items():
+                o = old.elements.get(k)
+                if o is not None:
+                    kept += 1
+                    if same_node(o, elem) and old_split == new_split:
+                        continue
+                    at = entry + [k]
+                    if new_split:
+                        if not old_split or not same_record(o, elem):
+                            self.put(at, elem)
+                    elif old_split:
+                        # The record that holds the list now holds the element
+                        self.delete(at)
+                    self.diff_below(o, elem, at)
+                else:
+                    at = entry + [k]
+                    if new_split:
+                        self.put(at, elem)
+                    self.put_below(elem, at)
+            if kept < len(old.elements):
+                for k, o in old.elements.items():
+                    if k not in new.elements:
+                        at = entry + [k]
+                        if old_split:
+                            self.delete(at)
+                        self.delete_below(o, at)
+        elif isinstance(old, gdata.Container) and isinstance(new, gdata.Container):
+            kept = 0
+            for name, child in new.children.items():
+                o = old.children.get(name)
+                if o is not None:
+                    kept += 1
+                    if not same_node(o, child):
+                        self.diff_below(o, child, entry + [name])
+                else:
+                    self.put_below(child, entry + [name])
+            if kept < len(old.children):
+                for name, o in old.children.items():
+                    if name not in new.children:
+                        self.delete_below(o, entry + [name])
+        else:
+            self.delete_below(old, entry)
+            self.put_below(new, entry)
+
+
+def change_ops(path: list[value], attr: str, old: ?gdata.Node, new: ?gdata.Node, qualifier: ?str=None, old_whole: bool=False) -> list[BufferOp]:
+    """Return the puts and deletes that turn the records of old, the value
+    that the store has for the attribute, into the records of new.
+
+    The values are compared by pointers only, so an unchanged value writes
+    nothing. old_whole tells that the store has old as one record with all
+    its list elements, as written before values were split. Then a changed
+    value writes all its records.
+    """
+    if old is not None and new is not None and same_node(old, new):
+        return []
+    changes = _Changes(path, attr, qualifier)
+    if new is not None:
+        if old is not None and not old_whole:
+            if not same_record(old, new):
+                changes.put(None, new)
+            changes.diff_below(old, new, [])
+        else:
+            changes.put(None, new)
+            changes.put_below(new, [])
+    elif old is not None:
+        changes.delete(None)
+        if not old_whole:
+            changes.delete_below(old, [])
+    return changes.ops
+
+
+def fill(node: gdata.Node, entries: list[(list[value], gdata.Node)]) -> gdata.Node:
+    """Put the elements of entries back into their lists in node and return
+    node. node is the decoded record of an attribute, and each entry is the
+    path of an element and its decoded record. node is changed in place."""
+    depth = 0
+    for entry in entries:
+        if len(entry.0) > depth:
+            depth = len(entry.0)
+    # An element goes in before the elements of its own split lists
+    for d in range(1, depth + 1):
+        for entry in entries:
+            if len(entry.0) == d:
+                _place(node, entry.0, entry.1, entry.0)
+    return node
+
+
+def _place(node: gdata.Node, path: list[value], elem: gdata.Node, full: list[value]) -> None:
+    """Put elem at path below node."""
+    segment = path[0]
+    if len(path) == 1:
+        if isinstance(segment, str) and isinstance(node, gdata.List) and not isinstance(node, gdata.OList):
+            node.elements[segment] = elem
+            return
+    elif isinstance(segment, gdata.Id) and isinstance(node, gdata.Container):
+        child = node.children.get(segment)
+        if child is not None:
+            _place(child, path[1:], elem, full)
+            return
+    elif isinstance(segment, str) and isinstance(node, gdata.List):
+        child = node.elements.get(segment)
+        if child is not None:
+            _place(child, path[1:], elem, full)
+            return
+    raise ValueError("No place for the list element {full} in the record of its attribute")
