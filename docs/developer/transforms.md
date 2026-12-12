@@ -197,8 +197,8 @@ See [Generated layer modules](../reference/yang-to-acton.md#transform-layer-modu
 
 Append `Transform` to the class name in your YANG declaration and define the
 actor in the same module. Here that means putting `InterfaceTransform` beside
-`Interface` in `example.rfs`. In `on_conf`, subscribe to the interface named by the
-committed configuration. Here `ietf_oper` refers to the generated device
+`Interface` in `example.rfs`. In `configured`, subscribe to the interface named by
+the committed configuration. Here `ietf_oper` refers to the generated device
 module that exposes `ietf-interfaces` operational data.
 
 ```acton
@@ -224,7 +224,7 @@ actor InterfaceTransform(path: ttt.Path,
         state.healthy = iface.oper_status == "up"
         update_dynstate(state)
 
-    def on_conf(conf: InterfaceEntry, memory: ?InterfaceMemory):
+    def configured(conf: InterfaceEntry, memory: ?InterfaceMemory):
         iface = interfaces.entry(conf.name)
         subs.declare({interfaces.dst(status_received).deliver({
             iface.subscribe(select=[iface.oper_status], period=5.0)
@@ -237,8 +237,8 @@ actor InterfaceTransform(path: ttt.Path,
 
 Send the whole observation with `update_dynstate`, or pass `None` when the
 status is unknown. A changed value reruns your transform. Keep the
-subscription manager in the actor so repeated `on_conf` calls update the
-existing subscription. Close it in `shutdown` when the interface configuration
+subscription manager in the actor so repeated `configured` calls update
+the existing subscription. Close it in `shutdown` when the interface configuration
 is deleted. See [Declaring subscriptions](../reference/subscriptions.md#declaring-subscriptions).
 
 ### Use the observation to build configuration
