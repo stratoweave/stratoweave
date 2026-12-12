@@ -79,7 +79,7 @@ want = {iface.subscribe(
     period=1.0,
 )}
 subs = gdata.SubscriptionManager(dev.tree_provider(), "interface-monitor")
-subs.declare({snmp_oper.dst(on_state).deliver(want)})
+subs.declare({snmp_oper.dst(state_received).deliver(want)})
 ```
 
 The callback receives the typed tree rooted at the device data root. See

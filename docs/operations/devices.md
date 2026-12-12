@@ -242,9 +242,9 @@ adapter than for one that has never connected; the IOS XE adapter waits 10
 minutes instead of 2.
 
 An adapter runs as an extra adapter when it reports its device type with its
-modules, `dev.on_connect(modules, schema_key, dmc.type)`, and a lost
-connection with `dev.on_disconnect(dmc.type)`. A report without the device type
-is the one of the adapter of the device type.
+modules, `dev.adapter_connected(modules, schema_key, dmc.type)`, and a
+lost connection with `dev.adapter_disconnected(dmc.type)`. A report without
+the device type is the one of the adapter of the device type.
 
 ### SCP adapter
 

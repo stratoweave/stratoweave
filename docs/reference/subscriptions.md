@@ -62,7 +62,7 @@ subs = gdata.SubscriptionManager(
     dev.tree_provider(),
     "base-config",
 )
-dst = ietf_oper.dst(on_state)
+dst = ietf_oper.dst(state_received)
 
 want = set([
     ietf_oper.subs.system_state.clock.subscribe(depth=1, period=0.05)
@@ -204,7 +204,7 @@ no annotations.
 ```acton
 import mini.layers.y_1_oper as y1_oper
 
-def on_device(keys, device, err):
+def device_received(keys, device, err):
     if err is not None:
         ...
     elif keys is not None:
@@ -213,15 +213,15 @@ def on_device(keys, device, err):
         else:
             record(keys.device_name, device)
 
-def on_synced():
+def devices_synced():
     ...                             # every device held at declaration has been delivered
 
 dev = y1_oper.subs.device
 subs.declare({
-    dev.dst(on_device).deliver({
+    dev.dst(device_received).deliver({
         dev.subscribe(period=1.0),
     }),
-}, synced=on_synced)
+}, synced=devices_synced)
 ```
 
 Rooted below another list, the keys tuple carries that list's keys too:

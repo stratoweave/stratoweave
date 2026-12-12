@@ -592,7 +592,7 @@ actor Client(
         """
         _log.info("NETCONF establish-subscription", {"message-id": message_id, "datastore": datastore, "stream": stream, "period": period, "on_change": on_change, "event_notifs": event_notifs})
         op = yp.build_establish_subscription(datastore, subtree_filter, xpath_filter, period, on_change, dampening_period, sync_on_start, event_notifs, xpath_nsdefs, stream, stream_nsdefs)
-        def _on_reply(c: Client, reply: ?xml.Node, err: ?NetconfError) -> None:
+        def _reply_received(c: Client, reply: ?xml.Node, err: ?NetconfError) -> None:
             if err is not None:
                 cb(c, None, err)
             elif reply is not None:
@@ -609,13 +609,13 @@ actor Client(
                         cb(c, None, NetconfError("establish-subscription reply carried no subscription-id"))
             else:
                 cb(c, None, NetconfError("Empty establish-subscription reply"))
-        rpc(op, _on_reply)
+        rpc(op, _reply_received)
 
     def delete_subscription(cb: action(Client, ?NetconfError) -> None, id: int,
                             event_notifs: bool=False) -> None:
         """Delete a YANG-push subscription previously established on this session."""
         _log.info("NETCONF delete-subscription", {"message-id": message_id, "id": id, "event_notifs": event_notifs})
-        def _on_reply(c: Client, reply: ?xml.Node, err: ?NetconfError) -> None:
+        def _reply_received(c: Client, reply: ?xml.Node, err: ?NetconfError) -> None:
             if err is not None:
                 cb(c, err)
             elif reply is not None:
@@ -626,7 +626,7 @@ actor Client(
                     cb(c, None)
             else:
                 cb(c, None)
-        rpc(yp.build_delete_subscription(id, event_notifs), _on_reply)
+        rpc(yp.build_delete_subscription(id, event_notifs), _reply_received)
 
     def create_subscription(cb: action(Client, ?NetconfError) -> None,
                             stream: ?str=None,
@@ -990,13 +990,13 @@ actor Client(
                 # protocol's message and must not reach on_notif.
                 notif_ns = yp.element_namespace(root)
                 if notif_ns is None or notif_ns == yp.NS_NOTIF:
-                    _on_msg_notification(root)
+                    _notification_received(root)
                 else:
                     _log.warning("Ignoring <notification> in unexpected namespace", {"namespace": notif_ns})
             elif root.tag == "rpc-reply": # TODO: check namespace as well?
-                _on_msg_rpc_reply(root, len(msg))
+                _rpc_reply_received(root, len(msg))
             elif root.tag == "hello": # TODO: check namespace as well?
-                _on_msg_hello(root)
+                _hello_received(root)
             else:
                 _log.warning("Unhandled message type:", {"root.tag": root.tag})
         except Exception as exc:
@@ -1008,14 +1008,14 @@ actor Client(
                 _log.error("Failed to parse XML", {"msg": msg, "exc": exc})
                 # TODO: I think we need to disconnect and start over, no?
 
-    def _on_msg_hello(root: xml.Node) -> None:
+    def _hello_received(root: xml.Node) -> None:
         for n in root.children:
             if n.tag == "capabilities": # TODO: check namespace as well?
                 capabilities.clear()
                 for cap in n.children:
                     if cap.tag == "capability": # TODO: check namespace as well?
                         cap_body = cap.text # cap_body = cap.text.strip()
-                        _on_capability(cap)
+                        _capability_received(cap)
                     else:
                         pass # TODO: Warn?
             elif n.tag == "session-id": # TODO: check namespace as well?
@@ -1028,7 +1028,7 @@ actor Client(
             _send_rpc(r.message_id, r.content)
         on_connect(self, None)
 
-    def _on_capability(cap: xml.Node) -> None:
+    def _capability_received(cap: xml.Node) -> None:
         cap_text = cap.text # cap_text = cap.text.strip()
         if cap_text is not None:
             capabilities.append(cap_text)
@@ -1036,7 +1036,7 @@ actor Client(
                 _log.debug("NETCONF 1.1 supported, switching to chunked framing")
                 framing = CHUNKED_FRAMING
 
-    def _on_msg_rpc_reply(root: xml.Node, size: int) -> None:
+    def _rpc_reply_received(root: xml.Node, size: int) -> None:
         msg_id: ?str = None
         for attr_name, attr_val in root.attributes:
             # Handle both "message-id" and "nc:message-id" attributes
@@ -1096,12 +1096,12 @@ actor Client(
             data["error"] = error.error_message
         _log.debug("Received rpc-reply", data)
 
-    def _on_msg_notification(root: xml.Node) -> None:
+    def _notification_received(root: xml.Node) -> None:
         _on_notif = on_notif
         if _on_notif is not None:
             _on_notif(self, root)
 
-    def _on_legacy_msg_data() -> bool:
+    def _read_legacy_msg() -> bool:
         i = recv_buf.find_bytes(LEGACY_SEPARATOR)
         if isinstance(i, int):
             _msg_data = recv_buf.read_bytes(i)
@@ -1113,7 +1113,7 @@ actor Client(
         recv_buf.rewind()
         return False
 
-    def _on_chunked_msg_data() -> bool:
+    def _read_chunked_msg() -> bool:
         m = recv_buf.match_bytes(CHUNK_TAG_PREFIX)
         if m is not None:
             if not m:
@@ -1147,7 +1147,7 @@ actor Client(
         recv_buf.rewind()
         return False
 
-    def _on_receive(data: bytes):
+    def _received(data: bytes):
         #_log.trace("DATA:", {"data": data})
         recv_buf.write_bytes(data)
         try_read: bool = True
@@ -1156,26 +1156,26 @@ actor Client(
             if not try_read:
                 break
             if framing == SEPARATOR_FRAMING:
-                try_read = _on_legacy_msg_data()
+                try_read = _read_legacy_msg()
             elif framing == CHUNKED_FRAMING:
-                try_read = _on_chunked_msg_data()
+                try_read = _read_chunked_msg()
             else:
                 try_read = False
                 on_connect(self, NetconfError("Unknown framing type: {framing}"))
 
-    def _on_pipe_event(err: ?Exception, data: ?bytes):
+    def _pipe_received(err: ?Exception, data: ?bytes):
         if data is not None:
             if not connect_pending and not framing_failed:
-                _on_receive(data)
+                _received(data)
             return
         if err is None and not connect_pending:
             # The peer started a new session. The requests of the session
             # before get no reply.
             _fail_pending_rpcs()
         connect_pending = False
-        _on_connect(err)
+        _connected(err)
 
-    def _on_connect(err: ?Exception):
+    def _connected(err: ?Exception):
         if err is not None:
             # The first failure of a kind is an error. Its repeats, every
             # second while a device reloads, are not news.
@@ -1215,14 +1215,14 @@ actor Client(
                     host_key_check=sshpipe.HOST_KEY_CHECK_NONE if skip_host_key_check else sshpipe.HOST_KEY_CHECK_ACCEPT_NEW,
                     log_handler=log_handler)
                 connect_pending = True
-                sp.read_cb(_on_pipe_event)
+                sp.read_cb(_pipe_received)
                 p = sp
             else:
                 on_connect(self, ValueError("a TCP connect capability is required to establish an SSH connection"))
         else:
             if p is not None:
                 connect_pending = True
-                p.read_cb(_on_pipe_event)
+                p.read_cb(_pipe_received)
 
     def __startup__():
         _log.info("Connecting to " + address + ":" + str(port) + " as " + username)
@@ -1355,7 +1355,7 @@ actor Server(
                 break
         return message_id
 
-    def _on_msg_hello(root: xml.Node):
+    def _hello_received(root: xml.Node):
         client_supports_1_1 = False
         for n in root.children:
             if n.tag == "capabilities":
@@ -1376,7 +1376,7 @@ actor Server(
         else:
             on_rpc(self, message_id, op!)
 
-    def _on_msg_rpc(root: xml.Node):
+    def _rpc_received(root: xml.Node):
         message_id = _read_message_id(root, "0")
         op: ?xml.Node = None
         if len(root.children) > 0:
@@ -1395,15 +1395,15 @@ actor Server(
         try:
             root = xml.decode(msg)
             if root.tag == "hello":
-                _on_msg_hello(root)
+                _hello_received(root)
             elif root.tag == "rpc":
-                _on_msg_rpc(root)
+                _rpc_received(root)
             else:
                 _log.warning("Unhandled NETCONF message", {"tag": root.tag})
         except Exception as e:
             _log.error("Failed to decode NETCONF message", {"exception": e, "msg": msg})
 
-    def _on_legacy_msg_data() -> bool:
+    def _read_legacy_msg() -> bool:
         i = recv_buf.find_bytes(LEGACY_SEPARATOR)
         if isinstance(i, int):
             msg_data = recv_buf.read_bytes(i)
@@ -1415,7 +1415,7 @@ actor Server(
         recv_buf.rewind()
         return False
 
-    def _on_chunked_msg_data() -> bool:
+    def _read_chunked_msg() -> bool:
         m = recv_buf.match_bytes(CHUNK_TAG_PREFIX)
         if m is not None:
             if not m:
@@ -1444,23 +1444,23 @@ actor Server(
         recv_buf.rewind()
         return False
 
-    def _on_receive(data: bytes):
+    def _received(data: bytes):
         recv_buf.write_bytes(data)
         try_read: bool = True
         while recv_buf.has_unread_bytes():
             if not try_read:
                 break
             if framing == SEPARATOR_FRAMING:
-                try_read = _on_legacy_msg_data()
+                try_read = _read_legacy_msg()
             elif framing == CHUNKED_FRAMING:
-                try_read = _on_chunked_msg_data()
+                try_read = _read_chunked_msg()
             else:
                 try_read = False
                 _log.error("Unknown framing type", {"framing": framing})
 
-    def _on_pipe_event(err: ?Exception, data: ?bytes):
+    def _pipe_received(err: ?Exception, data: ?bytes):
         if data is not None:
-            _on_receive(data)
+            _received(data)
             return
 
         if err is None:
@@ -1489,7 +1489,7 @@ actor Server(
                 _on_connect(self, err)
 
     def __startup__():
-        pipe.read_cb(_on_pipe_event)
+        pipe.read_cb(_pipe_received)
 
 
 
@@ -1547,16 +1547,16 @@ actor SchemaGetter(client):
             format = schema.format
             if format is not None:
                 client.get_schema(
-                    lambda c, r, e: _on_get_schema(current_download_index, c, r, e),
+                    lambda c, r, e: _schema_received(current_download_index, c, r, e),
                     schema.identifier, schema.version, format
                 )
             else:
                 client.get_schema(
-                    lambda c, r, e: _on_get_schema(current_download_index, c, r, e),
+                    lambda c, r, e: _schema_received(current_download_index, c, r, e),
                     schema.identifier, schema.version, "yang"
                 )
 
-        def _on_get_schema(current_download_index, c: Client, result: ?xml.Node, error: ?NetconfError):
+        def _schema_received(current_download_index, c: Client, result: ?xml.Node, error: ?NetconfError):
             """Handle individual schema response"""
             if isinstance(error, SessionClosedError):
                 # The session has ended
