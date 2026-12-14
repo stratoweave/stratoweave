@@ -43,6 +43,7 @@ Set under `stratoweave-rfs:device=<name>/software`:
 | `prepare-attempt` | A number, 0 by default. A new value prepares the target again under a veto with `allow-staging`, also after a prepare that is done or failed. |
 | `allow-staging` | While a veto holds the install, prepare the target once for each `attempt` and `prepare-attempt`: copy its image to the device ahead of the window. |
 | `install-protocol` | `cli` or `netconf`: how the install operations (add, activate, commit, abort, remove) run on a device that has both a CLI adapter and a NETCONF module for them. Absent: over the CLI. |
+| `uncommitted-release` | `commit` or `leave`: what prepare and install do with another release that the device runs activated and not committed, with no auto-abort timer. Absent: commit it. With `leave`, the upgrade fails and the device stays as it is. |
 
 The manager acts when `target-release`, `upgrade-campaign`, `attempt`,
 `prepare-attempt`, `allow-staging` or a veto changes, when the device gets
@@ -362,6 +363,19 @@ job waits for the adapters that are not connected, as above.
 #### prepare
 
 1. Read the versions.
+    - Another release runs activated and not committed, as when a person
+      or an earlier run stopped in a commit window:
+        - Its auto-abort timer runs: an upgrade of the device is under way.
+          Prepare fails with a transient error, `the device runs <release>
+          activated and not committed, and goes back to the committed
+          release in <n> min`, and changes nothing. The manager tries
+          again.
+        - No timer runs, as after an abort that failed: commit it, and go
+          on at 1. With `uncommitted-release` `leave`, prepare fails and
+          changes nothing.
+
+      The adapter never aborts another release: the abort can have no
+      release to go back to, as an abort to IOS XE 16 has not.
     - The target is added: prepare is done. Activate needs no image file.
       On a device that runs IOS XE 16, remove inactive once and go on at 2:
       the one command adds the target again from the image file.
@@ -406,9 +420,8 @@ the listing of bootflash must be `image-size`.
 4. Read the versions.
     - The device runs the target activated and not committed: install is
       done, and the commit follows.
-    - It runs another release activated and not committed: roll that
-      release back, wait for the reload as in 9, and start again at 1. The
-      device adds nothing while one is.
+    - It runs another release activated and not committed: as in step 1
+      of prepare. The device adds nothing while one is.
     - The target is added: go on at 6.
     - Else list bootflash. With less than 1.2 times `image-size` free, for
       the packages, remove inactive once and start again at 1: the remove
@@ -448,8 +461,14 @@ device has gone back on its own.
 #### rollback
 
 After the one command or a boot of the image, rollback fails: nothing takes
-the device back. Else roll back. Then read the release every 20 seconds, for
-up to 35 minutes, until the device runs the release that it ran before.
+the device back. Else roll back. Over NETCONF, read the records until the
+abort fails or ends, or until a read fails as the device reloads. Then read
+the release every 20 seconds, for up to 35 minutes, until the device runs
+the release that it ran before. An abort can have no release to go back to,
+as an abort to IOS XE 16 has not. Then rollback fails at once: when the
+abort fails, with its error, and when the device goes down and comes back
+on the same release, with `the device has no release to go back to: it
+reloaded and runs <release> still`.
 
 #### cleanup
 
@@ -477,7 +496,7 @@ over NETCONF goes:
    sends an error in place of the transactions of a record in
    `install-oper-hist`. A failed operation fails the step with the
    `txn-sub-state` of the transaction that failed. Activate goes on as in
-   install step 6, and roll back reads only the release.
+   install step 6, and roll back as in rollback.
 4. When 6 reads find no record with the uuid, the job says `no record of
    <op> on the device yet`. The RPC is not sent again: IOS XE 17.9.3a
    writes no record of an activate while it runs, and runs a second

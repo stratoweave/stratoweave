@@ -3633,6 +3633,9 @@ ONE_SHOT_FAILED = "\r\ninstall_add_activate_commit: START Thu Dec 03 23:49:40 UT
     + "FAILED: install_add_activate_commit  exit(1) Thu Dec 03 23:49:41 UTC 2026\r\n"
 OLD16_RELEASE = "16.08.01"
 OLD16_VERSION = "16.8.1.0.82"
+# Another release that the device runs activated and not committed.
+PENDING_RELEASE = "17.15.04c"
+PENDING_VERSION = "17.15.04c.0.107"
 
 
 def _test_cli_version_reads():
@@ -3657,7 +3660,8 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
                   short: bool=False, unsaved: bool=False, other_added: bool=False,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
-                  add_drops: bool=False, first_failure: ?action(str) -> None=None):
+                  add_drops: bool=False, first_failure: ?action(str) -> None=None,
+                  pending: str="", leave: bool=False):
     """Drive a mock device whose NETCONF never connects, over the CLI only,
     from a software intent with a sha512 checksum to a settled status. The
     image is not on bootflash. The device runs OLD_RELEASE, in bundle mode
@@ -3678,7 +3682,12 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
     reason. When add_drops, the SSH session drops while the add runs, and
     the device goes on with the add. A run that fails then runs once more,
     with the next attempt, and first_failure gets the reason of the run
-    that failed."""
+    that failed. When pending is not empty, the device runs PENDING_RELEASE
+    activated and not committed, and show install summary lists only that
+    release, as in a commit window. With timer, its auto-abort timer runs,
+    and the run settles once the prepare job waits to try again. With
+    no-timer, no timer runs, and install commit commits PENDING_RELEASE.
+    With leave, the intent has software/uncommitted-release leave."""
     schema = yang.compile(swxe_yang.models)
     cli_schema = yang.compile(xecli_yang.models)
     _CliOnlyRunActor(
@@ -3697,6 +3706,8 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
         one_shot_fails=one_shot_fails,
         add_drops=add_drops,
         first_failure=first_failure,
+        pending=pending,
+        leave=leave,
         schema=schema,
         cli_schema=cli_schema
     )
@@ -3708,6 +3719,7 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
                   add_drops: bool=False, first_failure: ?action(str) -> None=None,
+                  pending: str="", leave: bool=False,
                   schema: yschema.DRoot,
                   cli_schema: yschema.DRoot):
     var dev_ref: ?swdev.DeviceMgr = None
@@ -3725,6 +3737,8 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         software.image_checksum.create("sha512", HASH)
         if short or staged_short:
             software.image_size = u64(600000000)
+        if leave:
+            software.uncommitted_release = swxe.UNCOMMITTED_LEAVE
         dmc = DeviceMetaConfig(name, Credentials("admin", "admin"), type="iosxe", software=software)
         dmc.mock.enabled = True
         dmc.extra_adapter.create("iosxe-cli")
@@ -3736,6 +3750,10 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         if finished or c is None or d is None:
             return
         st = d!.get_swmgr().get_status()
+        if pending == "timer" and d!.get_swmgr().get_job_state("prepare") == "retrying":
+            finished = True
+            settled(c!, d!, st)
+            return
         if st == "unknown" or st == "in-progress":
             after 0.02: poll()
             return
@@ -3776,7 +3794,14 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
             packages = ["IMG   I    17.15.04c.0.107"] + packages
         if added16:
             packages = ["IMG   I    " + NEW_VERSION] + packages
-        c.set_reply("show install summary", _summary(packages))
+        summary = _summary(packages)
+        if pending != "":
+            c.set_reply("show version", _show_version(PENDING_RELEASE, "bootflash:packages.conf"))
+            summary = _summary(["IMG   U    " + PENDING_VERSION])
+            if pending == "timer":
+                summary = summary.replace("Auto abort timer: inactive", "Auto abort timer: active , " +
+                                          "time before rollback - 05:11:30")
+        c.set_reply("show install summary", summary)
         listing = DIR_EMPTY
         if short:
             listing = _dir(["packages.conf"], 100000000)
@@ -3830,6 +3855,9 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
             c.set_delay(command, 0.1)
         if add_drops:
             c.set_drop(ADD_COMMAND)
+        if pending == "no-timer":
+            c.set_reply_on("install commit", "show install summary",
+                           _summary(["IMG   C    " + PENDING_VERSION]), ADD_COMMAND)
         d.set_dmc(_dmc())
         # The intent builds the silent NETCONF adapter again, which drops
         # the platform read that waits to try again. Read it over the CLI,
@@ -4091,6 +4119,69 @@ actor _test_iosxe_cli_only_removes_another_added_release(t: testing.EnvT):
 
 
 
+def _install_steps(c: xecli.CliMock) -> list[str]:
+    """The copy and install commands that the device got, in order."""
+    return [cmd for cmd in c.get_commands() if cmd.startswith("copy ") or cmd.startswith("install ")]
+
+
+actor _test_iosxe_cli_only_uncommitted_release_with_a_timer_waits(t: testing.EnvT):
+    """The device runs 17.15.04c activated and not committed, and its
+    auto-abort timer runs: someone upgrades the device now. Prepare fails
+    for a transient reason, and the run waits to try again. The device gets
+    no install command."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("the device runs 17.15.04c activated and not committed, and goes back to the " +
+                                "committed release in 312 min", d.get_swmgr().get_job_message("prepare"))
+            testing.assertEqual([], _install_steps(c))
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-pending-timer", False, settled, pending="timer")
+
+
+
+actor _test_iosxe_cli_only_uncommitted_release_is_committed_first(t: testing.EnvT):
+    """The device runs 17.15.04c activated and not committed, with no
+    auto-abort timer, as after an abort that failed, and bootflash has no
+    room for the image. Prepare commits 17.15.04c first. Then the remove of
+    the inactive software makes room, and the install goes on."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual(["install commit", "install remove inactive", COPY_COMMAND, ADD_COMMAND,
+                                 ACTIVATE_COMMAND, "install commit", "install remove inactive"], _install_steps(c))
+            testing.assertFalse("install abort" in c.get_commands(), "no abort")
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-pending-commit", False, settled, short=True, pending="no-timer")
+
+
+
+actor _test_iosxe_cli_only_uncommitted_release_left(t: testing.EnvT):
+    """The device runs 17.15.04c activated and not committed, with no
+    auto-abort timer, and software/uncommitted-release is leave. The run
+    fails, and the device gets no install command."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("failed", st)
+            testing.assertEqual("the device runs 17.15.04c activated and not committed, with no abort timer, " +
+                                "and software/uncommitted-release is leave", d.get_swmgr().get_reason())
+            testing.assertEqual([], _install_steps(c))
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-pending-leave", False, settled, pending="no-timer", leave=True)
+
+
+
 ## show install summary on a C1111 activated to 17.15.04c and not committed.
 SUMMARY_UNCOMMITTED = "\r\n[ R0 ] Installed Package(s) Information:\r\nState (St): I - Inactive, U - Activated & Uncommitted,\r\n            C - Activated & Committed, D - Deactivated & Uncommitted\r\n--------------------------------------------------------------------------------\r\nType  St   Filename/Version\r\n--------------------------------------------------------------------------------\r\nIMG   U    17.15.04c.0.107\r\n\r\n--------------------------------------------------------------------------------\r\nAuto abort timer: active , time before rollback - 00:25:36\r\n--------------------------------------------------------------------------------\r\n"
 
@@ -4111,16 +4202,14 @@ def _test_abort_timer_left():
     testing.assertEqual(swxe.abort_timer_left(r.to_gdata(), 1794354091 - 1536), 1536, "NETCONF")
 
 
-actor _test_iosxe_pending_release_is_aborted_first(t: testing.EnvT):
-    """The device runs 17.18.04 activated and not committed, as after a run
-    that stopped before its commit. An install of another release aborts it
-    first; the device reloads to the committed release. The aborted release
-    stays added, so staging removes it, which removes the staged image too,
-    and transfers again."""
+actor _test_iosxe_uncommitted_release_is_committed_first(t: testing.EnvT):
+    """Over NETCONF: the device runs 17.18.04 activated and not committed,
+    with no auto-abort timer. Prepare commits 17.18.04 first, then stages,
+    and the install goes on."""
     def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
-            testing.assertEqual(["xcopy", "abort", "remove", "xcopy", "install", "activate", "install-commit", "remove"],
+            testing.assertEqual(["install-commit", "xcopy", "install", "activate", "install-commit", "remove"],
                                 m.get_rpcs())
             testing.assertEqual(NEW_REPORTED, m.get_running())
             t.success()
@@ -4130,6 +4219,25 @@ actor _test_iosxe_pending_release_is_aborted_first(t: testing.EnvT):
     def __startup__():
         _StagingRun(t, "d-pending", DIR_EMPTY, VERIFY_EQUAL, settled, preadded="17.18.04",
                     running="17.18.04", committed=OLD_RELEASE)
+
+
+
+actor _test_iosxe_failed_rollback_abort_fails_at_once(t: testing.EnvT):
+    """Over NETCONF: a post-check refuses, and the abort of the rollback
+    fails on the device. The run fails with the device's error at once, not
+    when the polls run out."""
+    def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
+        try:
+            testing.assertEqual("failed", status)
+            testing.assertEqual(["xcopy", "install", "activate", "abort"], m.get_rpcs())
+            testing.assertEqual(NEW_REPORTED, m.get_running())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _StagingRun(t, "d-abort-fails", DIR_EMPTY, VERIFY_EQUAL, settled, postcheck_refuses=True,
+                    failure=swxemock.FAILURE_ABORT)
 
 
 
