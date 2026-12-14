@@ -199,42 +199,72 @@ def dschema_to_tttsrc(sn: schema.DNode, spath: list[schema.DNode], root: schema.
 
         # Emit the *TransformCtor when the transform has reason to own an actor:
         # sw:dynstate or config false oper state in the transform model.
-        # The (user-provider) transform actor only accepts the update callbacks
-        # it needs: update_dynstate (iff sw:dynstate) / update_oper (iff config false).
+        # The generated actor owns the typed update conversions and their
+        # previous-tree caches; the factory supplies its transaction reference.
         if dynstate_class is not None or has_oper_state:
             state_classes.append(input_class)
             transform_actor_fq = transform.fqname + "Transform"
             transform_actor_ctor = transform.name + "TransformCtor"
             transform_actor_handle = "params.dev!" if ext.name == "rfs-transform" else "params.lower_tree_provider"
             memory_conv = "{memory_class}.from_gdata(m) if m is not None else None" if memory_class is not None else ""
-            and_memory_conv = ", memory(m)" if memory_conv else ""
-            converters = "    pure def input(c: ygdata.Node):\n        return {input_class}.from_gdata(c){bang}\n"
-            if memory_conv:
-                converters += "    pure def memory(m: ?ygdata.Node):\n        return {memory_conv}\n"
+            and_memory_conv = ", " + memory_conv if memory_conv else ""
+            converters = ""
             if dynstate_class is not None:
                 converters += "    pure def dynstate(d: ?ygdata.Node):\n        return {dynstate_class}.from_gdata(d) if d is not None else None\n"
-            shutdown_memory = "memory(m)" if memory_conv else ""
+            shutdown_memory = memory_conv
 
-            wrappers = ""
-            actor_args = ["params.path"]
-            if direct_output:
-                actor_args.append("params.write_output")
+            actor_args = ["params.path", "params.transaction"]
             if dynstate_class is not None:
-                wrappers += "    update_dynstate_wrapper = yadata.ToGdataPrevWrapper(params.update_dynstate)\n"
-                actor_args.append("update_dynstate_wrapper.update")
                 actor_args.append("dynstate(params.dynstate)")
-            if emit_update_oper:
-                wrappers += "    update_oper_wrapper = yadata.ToGdataPrevWrapper(params.update_oper)\n"
-                actor_args.append("update_oper_wrapper.update")
-            elif has_oper_state:
-                actor_args.append("params.update_oper")
             actor_args.append(transform_actor_handle)
             actor_args_s = ", ".join(actor_args)
+            updates = ""
+            if dynstate_class is not None:
+                updates += """
+    var _dynstate_prev: ?ygdata.Container = None
+
+    def update_dynstate(data: ?{dynstate_class}):
+        tree = data?.to_gdata(_dynstate_prev)
+        _dynstate_prev = tree if isinstance(tree, ygdata.Container) else None
+        transaction.update_dynstate(tree)
+"""
+            if emit_update_oper:
+                updates += """
+    var _oper_prev: ?ygdata.Container = None
+
+    def update_oper(data: ?{input_class}__oper, done: ?action() -> None=None):
+        try:
+            tree = data?.to_gdata(_oper_prev)
+            _oper_prev = tree if isinstance(tree, ygdata.Container) else None
+            if done is not None:
+                await async transaction.update_oper(tree)
+            else:
+                transaction.update_oper(tree)
+        finally:
+            if done is not None:
+                done()
+"""
+            elif has_oper_state:
+                updates += """
+    com def update_oper(data: ?ygdata.Node):
+        transaction.update_oper(data)
+"""
             l_param = ", l" if len(linked_fields) > 0 else ""
+            linked_type = ", ygdata.Node" if len(linked_fields) > 0 else ""
+            memory_type = ", ?{memory_class}" if memory_class is not None else ""
+            shutdown_type = "?{memory_class}" if memory_class is not None else ""
+            base_defs.append("""actor {transform.name}Transform(transaction: ttt.TransformTransactionBase) < ttt.TransformActor(transaction):
+    configured: action({input_class}{linked_type}{memory_type}) -> None
+    shutdown: action({shutdown_type}) -> None
+
+    def on_conf(c: ygdata.Node, l: ygdata.Node, m: ?ygdata.Node):
+        configured({input_class}.from_gdata(c){bang}{l_param}{and_memory_conv})
+
+    def on_shutdown(m: ?ygdata.Node):
+        shutdown({shutdown_memory})
+{updates}""")
             act_defs.append("""def {transform_actor_ctor}(params: ttt.TransformActorParams) -> ttt.TransformActor:
-{converters}{wrappers}    act = {transform_actor_fq}({actor_args_s})
-    return ttt.TransformActor(action lambda c, l, m: act.configured(input(c){l_param}{and_memory_conv}),
-                              lambda m: act.shutdown({shutdown_memory}))
+{converters}    return {transform_actor_fq}({actor_args_s})
 """)
         else:
             transform_actor_ctor = "None"
