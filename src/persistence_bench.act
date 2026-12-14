@@ -2,10 +2,11 @@
 
 Roundtrip commits a list of N elements through a store, closes the
 store, opens it again, restores, checks the tree came back, and reports
-how long the commit and the restore took. test_ttt_persistence_bench
-runs it two ways: as a performance test of a fixed size for
-`acton test perf`, and as a benchmark whose size and store come from
-the environment.
+how long the commit and the restore took. OneNode does the same with one
+transform node whose config and output are a list of N elements, and
+also times edits of one element. test_ttt_persistence_bench runs them
+two ways: as a performance test of a fixed size for `acton test perf`,
+and as a benchmark whose size and store come from the environment.
 """
 
 import time
@@ -106,3 +107,110 @@ actor Roundtrip(
             store.close(after_reopen_close)
 
         layer.edit_config(expected, after_commit)
+
+
+
+def one_node_root() -> com(ttt.Path, ?ttt.Layer) -> ttt.Node:
+    return ttt.Transform(ttt.PassThrough)
+
+
+pure def one_node_edit(i: int, value: int) -> gdata.Node:
+    """A diff that sets the value of element i."""
+    suffix = str(i)
+    while len(suffix) < 6:
+        suffix = "0" + suffix
+    return gdata.Container({q("items"): gdata.List([q("name")], [gdata.Container({
+        q("name"): gdata.Leaf("item-" + suffix),
+        q("value"): gdata.Leaf(value)
+    })])})
+
+
+def report_one_node(store: str, elements: int, commit_secs: float, edit_secs: float, restore_secs: float) -> str:
+    """One line with the times of a OneNode run."""
+    return "bench store={store} one-node elements={elements} commit={commit_secs:.3f}s edit={edit_secs * 1000.0:.1f}ms restore={restore_secs:.3f}s"
+
+
+actor OneNode(
+    open_store: action() -> swdb.Store,
+    elements: int,
+    edits: int,
+    done: action(?Exception, float, float, float) -> None
+):
+    """Commit one transform node with `elements` list elements, edit one
+    element `edits` times, reopen the store and restore the node.
+
+    `open_store` is called twice, once per phase, and must return a store
+    over the same data both times. `done` gets an error or the commit
+    time, the mean time of one edit and the restore time, in seconds.
+    """
+    var store: ?swdb.Store = None
+    var layer: ?ttt.Layer = None
+    var expected: gdata.Node = gdata.Container({q("items"): list_tree(elements)})
+    var watch = time.Stopwatch()
+    var commit_secs = 0.0
+    var edit_secs = 0.0
+
+    def fail(error: Exception) -> None:
+        done(error, 0.0, 0.0, 0.0)
+
+    def ok(result: value) -> bool:
+        if isinstance(result, str) and result == "Ok":
+            return True
+        fail(ValueError("commit failed: {result}"))
+        return False
+
+    def restored(error: ?Exception) -> None:
+        if error is not None:
+            fail(error)
+            return
+        restore_secs = watch.elapsed().to_float()
+        if layer!.get() != expected:
+            fail(ValueError("restore mismatch"))
+            return
+
+        def closed(err: ?Exception) -> None:
+            if err is not None:
+                fail(err)
+            else:
+                done(None, commit_secs, edit_secs, restore_secs)
+
+        store!.close(closed)
+
+    def reopen(error: ?Exception) -> None:
+        if error is not None:
+            fail(error)
+            return
+        s = open_store()
+        l = ttt.Layer("bench", one_node_root(), None, s)
+        store = s
+        layer = l
+        watch = time.Stopwatch()
+        l.load_from_db(restored)
+
+    def edit(i: int) -> None:
+        if i >= edits:
+            edit_secs = watch.elapsed().to_float() / float(edits) if edits > 0 else 0.0
+            store!.close(reopen)
+            return
+        diff = one_node_edit(i % elements, elements + i)
+        expected = gdata.patch(expected, diff)!
+
+        def edited(result: value) -> None:
+            if ok(result):
+                edit(i + 1)
+
+        layer!.edit_config(diff, edited)
+
+    def committed(result: value) -> None:
+        if ok(result):
+            commit_secs = watch.elapsed().to_float()
+            watch = time.Stopwatch()
+            edit(0)
+
+    def __startup__():
+        s = open_store()
+        l = ttt.Layer("bench", one_node_root(), None, s)
+        store = s
+        layer = l
+        watch = time.Stopwatch()
+        l.edit_config(expected, committed)
