@@ -52,17 +52,20 @@
     '/schedules/freezes': 'Freeze dates',
     '/groups': 'Redundancy groups',
     '/groups/new': 'New group',
+    '/users': 'Users',
+    '/users/new': 'Add user',
     '/config': 'Config',
     '/apply': 'Apply config'
   };
   // Detail pages sit under their list: /campaigns/<name>, /devices/<name>,
-  // /images/<name>, /schedules/<name>, /groups/<name>.
+  // /images/<name>, /schedules/<name>, /groups/<name>, /users/<name>.
   const PARENTS: Record<string, string> = {
     '/campaigns/': 'Campaigns',
     '/images/': 'Images',
     '/devices/': 'Devices',
     '/schedules/': 'Schedules',
-    '/groups/': 'Redundancy groups'
+    '/groups/': 'Redundancy groups',
+    '/users/': 'Users'
   };
   // A device as a campaign shows it sits under that campaign, and so does
   // the page that adds devices to it.
@@ -221,6 +224,10 @@
       </div>
       <div class="nav-section">
         <div class="nav-section-label">Configuration</div>
+        <AccessLink class={['nav-item', { active: activePathname.startsWith('/users') }]} href="/users">
+          <span class="nav-icon"><NavIcon name="users" /></span>
+          Users
+        </AccessLink>
         <AccessLink class={['nav-item', { active: activePathname === '/config' }]} href="/config">
           <span class="nav-icon"><NavIcon name="config" /></span>
           Config

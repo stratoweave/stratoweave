@@ -619,8 +619,9 @@ file, as the `just` recipes give it:
 - `viewer` reads what `operator` reads, and changes nothing.
 
 A user has a role when the user's name is in the NACM group of that name. A
-user in no group has no access. The bootstrap user has full access. The web
-UI asks the top what the user may do, `GET /access`. It shows each user
+user in no group has no access. The bootstrap user has full access. An admin
+adds and deletes users, and sets their role and password, on the Users page
+of the web UI. The web UI asks the top what the user may do, `GET /access`. It shows each user
 every page and button, with a lock on those that the user may not open or
 use, and tells a user in no group that the user has no role.
 

@@ -14,6 +14,8 @@ export const GROUPS = 'fleetmgr:redundancy-groups';
 export const IMAGES = 'stratoweave-images:images';
 export const SCHEDULES = 'maintenance:schedules';
 export const SOFTWARE = 'software:software';
+export const USERS = 'stratoweave-users:users';
+export const NACM = 'ietf-netconf-acm:nacm';
 
 /** The NACM operations, as GET /access names them. */
 export type Operation = 'read' | 'create' | 'update' | 'delete';
@@ -86,6 +88,7 @@ export function may(node: string, operation: Operation): boolean {
 
 // Picking a campaign's devices needs the fleet and the images.
 const mayPickDevices = () => may(SOFTWARE, 'create') && may(FLEET, 'read') && may(IMAGES, 'read');
+const mayReadUsers = () => may(USERS, 'read') && may(NACM, 'read');
 
 // What each page needs. Keyed on the route ids, so svelte-check fails for a
 // page without a rule.
@@ -109,7 +112,10 @@ const PAGES: Record<PageRouteId, () => boolean> = {
   '/schedules': () => may(SCHEDULES, 'read'),
   '/schedules/[name]': () => may(SCHEDULES, 'read'),
   '/schedules/freezes': () => may(SCHEDULES, 'read'),
-  '/schedules/new': () => may(SCHEDULES, 'create')
+  '/schedules/new': () => may(SCHEDULES, 'create'),
+  '/users': mayReadUsers,
+  '/users/[name]': mayReadUsers,
+  '/users/new': () => may(USERS, 'create') && may(NACM, 'update')
 };
 
 /** Whether the user may open the page of route, a route id or the path of

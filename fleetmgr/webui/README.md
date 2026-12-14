@@ -400,6 +400,14 @@ and the logo in the CSS.
   as typed, so it merges. An XML body without a `<data>` root gets one:
   the top answers 204 to a bare top-level element and drops it. So the
   page takes what the Config page shows, in JSON or XML.
+- The Users page lists the names in `/users` (`fields=user(name)`) and
+  each user's role: the NACM groups that list the user. Add user PATCHes
+  `/restconf/data` with the user and its group. A change of role PUTs each
+  group that the user leaves or joins. Delete takes the user out of its
+  groups first, so a later user of that name gets no old role. The browser
+  hashes a password with `bcryptjs` (bcrypt, cost 10), as `/users` takes no
+  clear text. The logged-in user cannot delete itself or change its own
+  role.
 
 ## Campaigns
 
