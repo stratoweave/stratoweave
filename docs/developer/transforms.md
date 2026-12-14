@@ -211,9 +211,9 @@ import stratoweave.ttt as ttt
 import yang.gdata as gdata
 
 actor InterfaceTransform(path: ttt.Path,
-                         update_dynstate: action(?InterfaceDynstate) -> None,
+                         transaction: ttt.TransformTransactionBase,
                          dynstate: ?InterfaceDynstate,
-                         dev: swdev.DeviceMgr) < base.InterfaceTransform:
+                         dev: swdev.DeviceMgr) < base.InterfaceTransform(transaction):
     subs = gdata.SubscriptionManager(swdev.DeviceTreeProvider(dev), str(path))
     interfaces = ietf_oper.subs.interfaces.interface
     var closed = False
@@ -222,11 +222,11 @@ actor InterfaceTransform(path: ttt.Path,
         if closed:
             return
         if err is not None or iface is None or iface.oper_status is None:
-            update_dynstate(None)
+            async update_dynstate(None)
             return
         state = InterfaceDynstate()
         state.healthy = iface.oper_status == "up"
-        update_dynstate(state)
+        async update_dynstate(state)
 
     def configured(conf: InterfaceEntry, memory: ?InterfaceMemory):
         iface = interfaces.entry(conf.name)
@@ -239,18 +239,32 @@ actor InterfaceTransform(path: ttt.Path,
         subs.close()
 ```
 
-Send the whole observation with `update_dynstate`, or pass `None` when the
-status is unknown. A changed value reruns your transform. Keep the
-subscription manager in the actor so repeated `configured` calls update
+Send the whole observation with `async update_dynstate(...)`, or pass `None`
+when the status is unknown. The generated base actor converts the modeled
+value to gdata and keeps the previous tree for reuse on the next update.
+A changed value reruns your transform. Keep the subscription manager in the
+actor so repeated `configured` calls update
 the existing subscription. Close it in `shutdown` when the interface configuration
 is deleted. See [Declaring subscriptions](../reference/subscriptions.md#declaring-subscriptions).
 
 For a hand-written transform using generic `gdata.Node` values, inherit
-`ttt.TransformActor` directly and implement `on_conf(conf, linked, memory)` and
-`on_shutdown(memory)`. Return that actor from the factory passed to
-`ttt.Transform` or `ttt.RFSTransform`. TTT creates it lazily, after restored
+`ttt.TransformActor(transaction)` directly and implement
+`on_conf(conf, linked, memory)` and `on_shutdown(memory)`. Obtain the transaction
+from `TransformActorParams.transaction`; send raw updates with
+`transaction.update_dynstate(...)` and `transaction.update_oper(...)`, and use
+the inherited `write_output(...)` to replace output. Return that actor from
+the factory passed to `ttt.Transform` or `ttt.RFSTransform`. TTT creates it lazily, after restored
 state is available; its initial dynstate is supplied through
 `TransformActorParams.dynstate`.
+
+Modeled actors inherit `update_dynstate(data)` when the model declares
+`sw:dynstate`, and `update_oper(data, done=None)` when it declares operational
+state. Send these as `async` calls so conversion and publication run as separate
+messages on the transform actor. Passing `None` clears the state and conversion
+cache. An operational update's optional `done` action runs after the transaction
+has processed the update, or after conversion or forwarding fails, so an actor
+can coalesce further changes while a publication is in flight. Configuration and shutdown
+messages remain free to run while that update awaits its transaction.
 
 ### Use the observation to build configuration
 
