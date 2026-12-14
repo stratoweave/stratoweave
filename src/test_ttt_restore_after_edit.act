@@ -51,11 +51,11 @@ campaign_root = ttt.Container({
 
 
 def campaign_tree(members: list[str]) -> gdata.Node:
-    """Targets a and b, and a campaign with the given members."""
+    """Targets a, b and c, and a campaign with the given members."""
     return gdata.Container({
         q("targets"): gdata.Container({
             q("target"): gdata.List([q("name")], [
-                gdata.Container({q("name"): gdata.Leaf(name)}) for name in ["a", "b"]
+                gdata.Container({q("name"): gdata.Leaf(name)}) for name in ["a", "b", "c"]
             ])
         }),
         q("campaign"): gdata.Container({
@@ -119,6 +119,67 @@ actor LinkRemovalSurvivesRestart(t: testing.EnvT, fs, db_path: str, cap: file.Wr
 
     def __startup__():
         layer.edit_config(both, created)
+
+
+proc def _test_concurrent_link_removals_survive_restart(t: testing.EnvT):
+    """Two edits made together each remove one campaign member, so each
+    removes only a link. A restart right after both restores the campaign
+    without either member."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    db_path = fs.mktmpdir("test_ttt_concurrent_link_removals_")
+    cap = file.WriteFileCap(fc)
+    db = swlmdb.LmdbStore(cap, db_path)
+    layer = ttt.Layer("top", campaign_root, None, db)
+
+    ConcurrentLinkRemovalsSurviveRestart(t, fs, db_path, cap, db, layer)
+
+
+actor ConcurrentLinkRemovalsSurviveRestart(t: testing.EnvT, fs, db_path: str, cap: file.WriteFileCap, initial_db: swlmdb.LmdbStore, initial_layer: ttt.Layer):
+    var db = initial_db
+    var layer = initial_layer
+    var removals = 0
+    three = campaign_tree(["a", "b", "c"])
+    only_c = campaign_tree(["c"])
+
+    def restored(error: ?Exception) -> None:
+        await async db.db.close()
+        await async fs.rmtree(db_path)
+        await async fs.rmdir(db_path)
+        try:
+            if error is not None:
+                raise error
+            testing.assertEqual(layer.get().prsrc(True), only_c.prsrc(True), "after the restart")
+        except Exception as e:
+            t.failure(e)
+            return
+        t.success()
+
+    def removed(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        removals += 1
+        if removals == 2:
+            try:
+                testing.assertEqual(layer.get().prsrc(True), only_c.prsrc(True), "before the restart")
+            except Exception as e:
+                t.failure(e)
+                return
+            await async db.db.close()
+            db = swlmdb.LmdbStore(cap, db_path)
+            layer = ttt.Layer("top", campaign_root, None, db)
+            layer.load_from_db(restored)
+
+    def created(r: value) -> None:
+        if isinstance(r, Exception):
+            t.failure(r)
+            return
+        layer.edit_config(gdata.diff(three, campaign_tree(["a", "c"]))!, removed)
+        layer.edit_config(gdata.diff(three, campaign_tree(["b", "c"]))!, removed)
+
+    def __startup__():
+        layer.edit_config(three, created)
 
 
 
