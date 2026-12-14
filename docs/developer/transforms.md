@@ -197,7 +197,11 @@ See [Generated layer modules](../reference/yang-to-acton.md#transform-layer-modu
 
 Append `Transform` to the class name in your YANG declaration and define the
 actor in the same module. Here that means putting `InterfaceTransform` beside
-`Interface` in `example.rfs`. In `configured`, subscribe to the interface named by
+`Interface` in `example.rfs`. Inherit the corresponding generated actor,
+`base.InterfaceTransform`. It inherits the abstract `ttt.TransformActor` and
+converts TTT's generic configuration and memory into your modeled types before
+calling `configured` or `shutdown`. The generated factory returns your actor
+directly. In `configured`, subscribe to the interface named by
 the committed configuration. Here `ietf_oper` refers to the generated device
 module that exposes `ietf-interfaces` operational data.
 
@@ -209,7 +213,7 @@ import yang.gdata as gdata
 actor InterfaceTransform(path: ttt.Path,
                          update_dynstate: action(?InterfaceDynstate) -> None,
                          dynstate: ?InterfaceDynstate,
-                         dev: swdev.DeviceMgr):
+                         dev: swdev.DeviceMgr) < base.InterfaceTransform:
     subs = gdata.SubscriptionManager(swdev.DeviceTreeProvider(dev), str(path))
     interfaces = ietf_oper.subs.interfaces.interface
     var closed = False
@@ -240,6 +244,13 @@ status is unknown. A changed value reruns your transform. Keep the
 subscription manager in the actor so repeated `configured` calls update
 the existing subscription. Close it in `shutdown` when the interface configuration
 is deleted. See [Declaring subscriptions](../reference/subscriptions.md#declaring-subscriptions).
+
+For a hand-written transform using generic `gdata.Node` values, inherit
+`ttt.TransformActor` directly and implement `on_conf(conf, linked, memory)` and
+`on_shutdown(memory)`. Return that actor from the factory passed to
+`ttt.Transform` or `ttt.RFSTransform`. TTT creates it lazily, after restored
+state is available; its initial dynstate is supplied through
+`TransformActorParams.dynstate`.
 
 ### Use the observation to build configuration
 
