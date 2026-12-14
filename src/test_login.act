@@ -9,6 +9,7 @@ import testing
 import yang
 import yang.xml as yxml
 
+import audit
 import auth as swauth
 import device as swdev
 import http_server as swhttp
@@ -21,11 +22,12 @@ import ttt
 def _test_renewed():
     """A session ends the idle timeout after its last request, and at the
     latest the maximum lifetime after the login."""
-    s = swlogin.new_session("alice", 100, 3600, 43200, False)
+    client = audit.Client("http", "alice", "127.0.0.1", 40000)
+    s = swlogin.new_session(client, 100, 3600, 43200, False)
     testing.assertEqual(s.expires, 3700)
     testing.assertEqual(swlogin.renewed(s, 1000, 3600, 43200).expires, 4600)
     testing.assertEqual(swlogin.renewed(s, 42000, 3600, 43200).expires, 43300)
-    testing.assertEqual(swlogin.new_session("alice", 100, 3600, 1800, False).expires, 1900)
+    testing.assertEqual(swlogin.new_session(client, 100, 3600, 1800, False).expires, 1900)
 
 
 def _test_cookie():
@@ -75,34 +77,17 @@ def _test_page():
     testing.assertEqual(swlogin.page(html, True), b"<form method=\"post\"><p class=\"login-error\" role=\"alert\">Wrong user name or password.</p></form>")
 
 
+# send_cookie sends the kept cookie; keep_cookie keeps the cookie from the response
+type _Step = (name: str, method: str, path: str, headers: dict[str, str], body: bytes, send_cookie: bool, keep_cookie: bool)
+
 proc def _test_session_login(t: testing.EnvT):
     """Log in with the form, use the session, log out, and the answers
     without a login. A session ends when its user is gone."""
     schema = yang.compile([swyang.stratoweave, swyang.users, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
     listen_cap = net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap)))
-    _SessionLoginActor(t, schema, test_auth.users_layer(), listen_cap)
-
-
-actor _SessionLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.TCPListenCap):
-    checker = swauth.LocalAuth(layer, t.log_handler)
-    var user_removed = False
-
-    def user_check(user: str, respond: action(bool) -> None):
-        if user_removed:
-            respond(False)
-        else:
-            checker.has_user(user, respond)
-
-    server = swhttp.HttpServer(listen_cap, t.log_handler, schema, schema, layer,
-                               swdev.DeviceRegistry(log_handler=t.log_handler),
-                               checker.check, user_check,
-                               lambda i: schema, lambda i: schema, t.env.random,
-                               static_assets={"/login.html": b"<!DOCTYPE html><form method=\"post\"><!-- login-refused --></form>"},
-                               address="127.0.0.1", port=0)
     same_origin = {"origin": "http://h", "host": "h"}
     html = {"accept": "text/html"}
-    # send_cookie sends the kept cookie; keep_cookie keeps the cookie from the response
-    steps: list[(name: str, method: str, path: str, headers: dict[str, str], body: bytes, send_cookie: bool, keep_cookie: bool)] = [
+    steps: list[_Step] = [
         (name="login page", method="GET", path="/login?next=/device", headers=html, body=b"", send_cookie=False, keep_cookie=False),
         (name="wrong password", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abd", send_cookie=False, keep_cookie=False),
         (name="login", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abc&method=password", send_cookie=False, keep_cookie=True),
@@ -120,6 +105,42 @@ actor _SessionLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: 
         (name="API, user removed", method="GET", path="/device", headers={}, body=b"", send_cookie=True, keep_cookie=False),
         (name="API, user back", method="GET", path="/device", headers={}, body=b"", send_cookie=True, keep_cookie=False),
     ]
+    _SessionLoginActor(t, schema, test_auth.users_layer(), listen_cap, 3600, steps)
+
+
+proc def _test_session_expiry(t: testing.EnvT):
+    """With an idle timeout of 0, a session has expired by its next request"""
+    schema = yang.compile([swyang.stratoweave, swyang.users, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
+    listen_cap = net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap)))
+    same_origin = {"origin": "http://h", "host": "h"}
+    steps: list[_Step] = [
+        (name="login", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abc", send_cookie=False, keep_cookie=True),
+        (name="login again", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abc", send_cookie=False, keep_cookie=True),
+        (name="API, session expired", method="GET", path="/device", headers={}, body=b"", send_cookie=True, keep_cookie=False),
+        (name="login a third time", method="POST", path="/login?next=/device", headers=same_origin, body=b"user=alice&password=abc", send_cookie=False, keep_cookie=True),
+        (name="logout, session expired", method="POST", path="/logout", headers=same_origin, body=b"", send_cookie=True, keep_cookie=False),
+    ]
+    _SessionLoginActor(t, schema, test_auth.users_layer(), listen_cap, 0, steps)
+
+
+actor _SessionLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.TCPListenCap, idle_timeout: int, steps: list[_Step]):
+    audit_log = test_auth.AuditLog()
+    checker = swauth.LocalAuth(layer, audit_log, "http")
+    var user_removed = False
+
+    def user_check(user: str, respond: action(bool) -> None):
+        if user_removed:
+            respond(False)
+        else:
+            checker.has_user(user, respond)
+
+    server = swhttp.HttpServer(listen_cap, t.log_handler, audit_log, schema, schema, layer,
+                               swdev.DeviceRegistry(log_handler=t.log_handler),
+                               checker.check, user_check,
+                               lambda i: schema, lambda i: schema, t.env.random,
+                               session_idle_timeout=idle_timeout,
+                               static_assets={"/login.html": b"<!DOCTYPE html><form method=\"post\"><!-- login-refused --></form>"},
+                               address="127.0.0.1", port=0)
     var token = ""
     var transcript: list[str] = []
     var step = 0
@@ -154,6 +175,8 @@ actor _SessionLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: 
                                 token = set_token
                     lines.append("  " + name + ": " + value)
             lines.append("  body: " + body_text(rh, body))
+            for line in audit_log.take():
+                lines.append("  audit: " + line)
             transcript.append("\n".join(lines))
             step += 1
             send_next()

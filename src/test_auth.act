@@ -2,6 +2,7 @@
 logins."""
 
 import std.http
+import logging
 import net
 import std.xml as xml
 import testing
@@ -48,6 +49,21 @@ def users_layer() -> ttt.Layer:
     return ttt.Layer("top", ttt.Container({swauth.USERS: ttt.Transform(user_list.UserList)}), None)
 
 
+actor AuditLog(skip: list[str]=[]) < logging.Handler("audit"):
+    """Keep log records as lines for a snapshot. skip lists the data keys that
+    change from run to run, such as the port of an SSH client."""
+    var _lines: list[str] = []
+
+    def handle(m: logging.Message):
+        data = {k: v for k, v in m.data!.items() if k not in skip}
+        _lines.append("{logging.lvl_names[m.level]} {m.msg} {logging.format_data(data)}")
+
+    def take() -> list[str]:
+        lines = _lines
+        _lines = []
+        return lines
+
+
 def _test_users_schema():
     """The users schema takes the hash kinds and key lines that logins
     accept, and refuses the others."""
@@ -92,7 +108,7 @@ proc def _test_local_auth(t: testing.AsyncT):
     t.timeout(15.0)
     schema = yang.compile([swyang.stratoweave, swyang.users, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
     layer = users_layer()
-    _LocalAuthActor(t=t, schema=schema, layer=layer, checker=swauth.LocalAuth(layer, t.log_handler), key=KEY.encode(), other_key=OTHER_KEY.encode())
+    _LocalAuthActor(t=t, schema=schema, layer=layer, checker=swauth.LocalAuth(layer, t.log_handler, "netconf"), key=KEY.encode(), other_key=OTHER_KEY.encode())
 
 
 actor _LocalAuthActor(t: testing.AsyncT, schema, layer: ttt.Layer, checker: swauth.LocalAuth, key: bytes, other_key: bytes):
@@ -100,7 +116,7 @@ actor _LocalAuthActor(t: testing.AsyncT, schema, layer: ttt.Layer, checker: swau
 
     def expect(step: str, cases: list[(user: str, password: ?str, pubkey: ?bytes, accepted: bool)]):
         for c in cases:
-            accepted = checker.accepts(c.user, c.password, c.pubkey, "127.0.0.1", 40000)
+            accepted = checker.accepts(c.user, c.password, c.pubkey)
             if accepted != c.accepted and not failed:
                 failed = True
                 t.failure(ValueError("{step}: {c.user} with password {c.password} and key {c.pubkey}: accepted {accepted}, expected {c.accepted}"))
@@ -272,7 +288,7 @@ proc def _test_http_login(t: testing.EnvT):
 
 
 actor _HttpLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.TCPListenCap):
-    checker = swauth.LocalAuth(layer, t.log_handler)
+    checker = swauth.LocalAuth(layer, t.log_handler, "http")
     # body is the expected body, or None to not check it. For an unknown
     # device the device routes answer "Not found", and the router answers ""
     # for a request that no route takes.
@@ -304,7 +320,7 @@ actor _HttpLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net
             fail(ValueError("checker got {remote_address} port {remote_port}"))
         checker.check(user, password, pubkey, remote_address, remote_port, respond)
 
-    server = swhttp.HttpServer(listen_cap, t.log_handler, schema, schema, layer,
+    server = swhttp.HttpServer(listen_cap, t.log_handler, t.log_handler, schema, schema, layer,
                                swdev.DeviceRegistry(log_handler=t.log_handler), check,
                                checker.has_user, _raising_schema, lambda i: schema,
                                t.env.random, address="127.0.0.1", port=0)
@@ -354,12 +370,14 @@ proc def _test_ssh_login(t: testing.EnvT):
 
 
 actor _SshLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.TCPListenCap, connect_cap: net.TCPConnectCap):
-    checker = swauth.LocalAuth(layer, t.log_handler)
+    audit_log = AuditLog(["port"])
+    checker = swauth.LocalAuth(layer, audit_log, "netconf")
     cases: list[(name: str, user: str, password: ?str, key: ?str, connects: bool)] = [
         (name="password", user="alice", password="abc", key=None, connects=True),
         (name="wrong password", user="alice", password="abd", key=None, connects=False),
         (name="key", user="alice", password=None, key=devtest.TEST_PRIVATE_KEY, connects=True),
         (name="admin, not a user", user="admin", password="admin", key=None, connects=False),
+        (name="key, not a user", user="admin", password=None, key=devtest.TEST_PRIVATE_KEY, connects=False),
     ]
     var server: ?swnetconf.NetconfServer = None
     var answers = 0
@@ -375,7 +393,7 @@ actor _SshLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.
         if e is not None:
             t.failure(e)
         else:
-            t.success()
+            t.success("\n".join(sorted(audit_log.take())))
 
     def connect(port: int, c: (name: str, user: str, password: ?str, key: ?str, connects: bool)):
         def connected(client: netconf.Client, e: ?Exception):
@@ -403,7 +421,7 @@ actor _SshLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.
         if isinstance(r, Exception):
             finish(r)
             return
-        server = swnetconf.NetconfServer(listen_cap, log_handler=t.log_handler, top_schema=schema, top_oper_schema=schema, cfs=layer, yang_sources=[], auth_check=checker.check, address="127.0.0.1", port=0, on_listen=listening)
+        server = swnetconf.NetconfServer(listen_cap, log_handler=t.log_handler, audit_handler=t.log_handler, top_schema=schema, top_oper_schema=schema, cfs=layer, yang_sources=[], auth_check=checker.check, address="127.0.0.1", port=0, on_listen=listening)
 
     def timed_out():
         finish(ValueError("timed out after {answers} of {len(cases)} logins"))

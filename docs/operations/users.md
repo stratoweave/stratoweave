@@ -152,20 +152,5 @@ A proxy that serves StratoWeave over plain HTTP must pass the `Host` header
 through unchanged, or writes from browsers get `403`.
 
 ## Logs
-Each server logs its logins in its own file, `netconf.log` or `http.log`:
-
-| Message | Level | When |
-|---|---|---|
-| `Login accepted` | `info` | A password or a key logs in |
-| `Login refused` | `warning` | A password is refused |
-| `Login refused` | `debug` | A key is refused; clients try their keys before a password |
-| `Logout` | `info` | A session of the web UI logs out (`http.log`) |
-
-Each line has the `user`, the `method`, `password` or `publickey`, and the
-`address` and `port` of the client. The
-default level is `warning`, so accepted logins are written only when the
-level of the server's part is `info` or more detailed; see
-[Logging](run.md#logging). At `info`, `http.log` has a `Login accepted` line
-for each login on the login page and for each request with HTTP Basic. A
-request without credentials gets no login line; its `401`, like a `403`, shows
-in the `HTTP response` line.
+`audit.log` contains records of logins and of NETCONF and web UI sessions,
+see [Audit log](audit.md).

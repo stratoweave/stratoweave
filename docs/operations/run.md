@@ -28,16 +28,19 @@ StratoWeave writes one log file for each part of the system, in the directory
 | File | Content |
 |---|---|
 | `core.log` | Startup and exit, TTT layers and transforms |
-| `netconf.log` | Northbound NETCONF server: logins, sessions, subscriptions |
-| `http.log` | HTTP server: logins, RESTCONF, TMF API and web UI, one line per request and one per login at `info` |
+| `netconf.log` | Northbound NETCONF server: subscriptions |
+| `http.log` | HTTP server: RESTCONF, TMF API and web UI, one line per request at `info` |
+| `audit.log` | Logins, sessions and NACM checks on the NETCONF and HTTP servers; see [Audit log](audit.md) |
 | `devices/<name>.log` | One file per device: connection, configuration, software upgrades |
 
-The default level is `warning`, so a healthy system writes little. Startup
-messages are always written, at `info`, to `core.log` and to `stdout`: the
-log directory, the NETCONF listener and the startup configuration. So is the
-exit code when StratoWeave ends by itself, for example after `--exit-on-done`
-or a startup error. `stdout` also shows every message at the console level,
-which is `log.level` unless set.
+At the default levels a healthy system writes little, except to
+`audit.log`, which has a line for each login, session, read and write.
+Startup messages are always written, at `info`, to `core.log` and to
+`stdout`: the log directory, the NETCONF listener and the startup
+configuration. So is the exit code when StratoWeave ends by itself, for
+example after `--exit-on-done` or a startup error. `stdout` also shows the
+messages that are at least as severe as both their part's level and the
+console level.
 
 ```aon title="system.aon"
 log:
@@ -52,8 +55,9 @@ log:
 | Setting | Default | Meaning |
 |---|---|---|
 | `log.dir` | `logs` | Directory for log files; empty to write no files |
-| `log.level` | `warning` | Level of every part without its own level |
+| `log.level` | `warning` | Level of each part without its own level, except `audit.log` |
 | `log.core.level`, `log.netconf.level`, `log.http.level`, `log.device.level` | `log.level` | Level of one part |
+| `log.audit.level` | `info` | Level of `audit.log` |
 | `log.console.level` | `log.level` | Level of `stdout` |
 | `log.format` | `text` | `text` or `json` |
 | `log.rotate.size` | `10485760` | Rotate a file when it reaches this many bytes; `0` to never rotate |

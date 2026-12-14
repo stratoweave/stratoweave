@@ -40,6 +40,23 @@ class AccessDenied(Exception):
     pass
 
 
+class Denial(object):
+    """Why a user may not read or change a top-level node. default is set only
+    when no rule matched."""
+    name: str
+    operation: str
+    rule_list: ?str
+    rule: ?str
+    default: ?str
+
+    def __init__(self, name: str, operation: str, rule_list: ?str=None, rule: ?str=None, default: ?str=None):
+        self.name = name
+        self.operation = operation
+        self.rule_list = rule_list
+        self.rule = rule
+        self.default = default
+
+
 def _any_in(a: list[str], b: list[str]) -> bool:
     for x in a:
         if x in b:
@@ -116,12 +133,14 @@ def _children_access(children: dict[ygdata.Id, ygdata.Node]) -> (write: bool, de
 
 class _Node(object):
     """A top-level node of the schema, with the facts that NACM uses"""
+    name: str
     module: str
     prefix: str
     deny_all: bool
     deny_write: bool
 
     pure def __init__(self, node: yschema.DNode):
+        self.name = "{node.module}:{node.gname.name}"
         self.module = node.module
         self.prefix = node.prefix
         self.deny_all = False
@@ -135,6 +154,7 @@ class _Node(object):
 
 class _Rule(object):
     """A rule of a rule list"""
+    name: str
     module: str
     # The first node of the path, as prefix:name or name. None matches every
     # top-level node.
@@ -147,6 +167,7 @@ class _Rule(object):
     permit: bool
 
     def __init__(self, rule: ygdata.Node):
+        self.name = rule.get_str(_NAME)
         self.module = "*"
         module = rule.get_opt_str(_MODULE_NAME)
         if module is not None:
@@ -187,18 +208,15 @@ class _Rule(object):
         if action is not None:
             self.permit = action == "permit"
 
-    def matches(self, node: ygdata.Id, info: ?_Node, operation: str) -> bool:
+    def matches(self, node: ygdata.Id, info: _Node, operation: str) -> bool:
         """Return True if the rule matches operation on the top-level node,
         after RFC 8341 3.4.5 step 6."""
         if self.other or (self.narrow and self.permit):
             return False
         if "*" not in self.operations and operation not in self.operations:
             return False
-        module = ""
-        prefix = ""
-        if info is not None:
-            module = info.module
-            prefix = info.prefix
+        module = info.module
+        prefix = info.prefix
         if self.module != "*" and self.module != module:
             return False
         target = self.target
@@ -213,16 +231,26 @@ class _Rule(object):
 
 
 class _RuleList(object):
+    name: str
     groups: list[str]
     rules: list[_Rule]
 
     def __init__(self, rule_list: ygdata.Node):
+        self.name = rule_list.get_str(_NAME)
         self.groups = rule_list.get_opt_strs(_GROUP)
         self.rules = []
         rules = rule_list.get_opt_list(_RULE)
         if rules is not None:
             for r in rules.entries():
                 self.rules.append(_Rule(r))
+
+
+def _enabled(nacm: ?ygdata.Node) -> bool:
+    if nacm is not None:
+        enabled = nacm.get_opt_bool(_ENABLE)
+        if enabled is not None:
+            return enabled
+    return True
 
 
 class _Config(object):
@@ -234,15 +262,12 @@ class _Config(object):
     rule_lists: list[_RuleList]
 
     def __init__(self, nacm: ?ygdata.Node):
-        self.enabled = True
+        self.enabled = _enabled(nacm)
         self.read_default = True
         self.write_default = False
         self.groups = {}
         self.rule_lists = []
         if nacm is not None:
-            enabled = nacm.get_opt_bool(_ENABLE)
-            if enabled is not None:
-                self.enabled = enabled
             read_default = nacm.get_opt_str(_READ_DEFAULT)
             if read_default is not None:
                 self.read_default = read_default == "permit"
@@ -258,33 +283,39 @@ class _Config(object):
                 for rl in rule_lists.entries():
                     self.rule_lists.append(_RuleList(rl))
 
-    def permits(self, user: str, node: ygdata.Id, info: ?_Node, operation: str) -> bool:
-        """Return True if NACM lets user do operation on the top-level node,
-        after RFC 8341 3.4.5. operation is read, create, update or delete."""
+    def denial(self, user: str, node: ygdata.Id, info: _Node, operation: str) -> ?Denial:
+        """Return a Denial if user may not do operation on the top-level node,
+        following RFC 8341 section 3.4.5, or None if it is permitted.
+        operation is read, create, update or delete."""
         if not self.enabled:
-            return True
+            return None
         groups = [name for name, users in self.groups.items() if user in users]
         if len(groups) > 0:
             for rl in self.rule_lists:
                 if "*" in rl.groups or _any_in(rl.groups, groups):
                     for rule in rl.rules:
                         if rule.matches(node, info, operation):
-                            return rule.permit
-        if info is not None:
-            if info.deny_all:
-                return False
-            if operation != "read" and info.deny_write:
-                return False
+                            if rule.permit:
+                                return None
+                            return Denial(info.name, operation, rule_list=rl.name, rule=rule.name)
+        if info.deny_all:
+            return Denial(info.name, operation, default="default-deny-all")
+        if operation != "read" and info.deny_write:
+            return Denial(info.name, operation, default="default-deny-write")
         if operation == "read":
-            return self.read_default
-        return self.write_default
+            if self.read_default:
+                return None
+            return Denial(info.name, operation, default="read-default")
+        if self.write_default:
+            return None
+        return Denial(info.name, operation, default="write-default")
 
 
 class Checker(object):
     """Check the requests of users against the configuration of /nacm.
 
-    schema has the top-level nodes that the requests use. NACM does not
-    check recovery_user.
+    schema has the top-level nodes that the requests use. The NACM rules do
+    not apply to recovery_user.
     """
     nodes: dict[ygdata.Id, _Node]
     recovery_user: ?str
@@ -293,17 +324,21 @@ class Checker(object):
         self.nodes = {n.gname: _Node(n) for n in schema.children}
         self.recovery_user = recovery_user
 
-    def checks(self, user: str) -> bool:
-        """Return True if NACM checks the requests of user."""
+    def method(self, nacm: ?ygdata.Node, user: str) -> str:
         recovery = self.recovery_user
-        if recovery is not None:
-            return user != recovery
-        return True
+        if recovery is not None and user == recovery:
+            return "recovery-session"
+        if not _enabled(nacm):
+            return "nacm-disabled"
+        return "nacm"
 
-    def denied(self, nacm: ?ygdata.Node, user: str, edit: ygdata.Node) -> ?str:
-        """Return the first top-level node of edit that NACM does not let
-        user change, as module:name. Return None if NACM lets user make the
-        edit. nacm is the /nacm container, or None."""
+    def name(self, node: ygdata.Id) -> str:
+        return self.nodes[node].name
+
+    def denied(self, nacm: ?ygdata.Node, user: str, edit: ygdata.Node) -> ?Denial:
+        """Return a Denial for the first top-level node in edit that user may
+        not change, or None if user may make the edit. nacm is the /nacm
+        container, or None."""
         config = _Config(nacm)
         for node, child in edit.children.items():
             access = _edit_access(child)
@@ -312,25 +347,16 @@ class Checker(object):
                 operations.extend(["create", "update"])
             if access.delete:
                 operations.append("delete")
-            info = self.nodes.get(node)
+            info = self.nodes[node]
             for operation in operations:
-                if not config.permits(user, node, info, operation):
-                    if info is not None:
-                        return "{info.module}:{node.name}"
-                    return node.name
+                d = config.denial(user, node, info, operation)
+                if d is not None:
+                    return d
         return None
 
-    def readable(self, nacm: ?ygdata.Node, user: str, data: ygdata.Node) -> ygdata.Node:
-        """Return data without the top-level nodes that NACM does not let
-        user read. nacm is the /nacm container, or None."""
+    def unreadable(self, nacm: ?ygdata.Node, user: str, nodes: list[ygdata.Id]) -> list[ygdata.Id]:
         config = _Config(nacm)
-        if isinstance(data, ygdata.Container):
-            children = {}
-            for node, child in data.children.items():
-                if config.permits(user, node, self.nodes.get(node), "read"):
-                    children[node] = child
-            return ygdata.Container(children, presence=data.presence, ns=data.ns, module=data.module, txid=data.txid)
-        return data
+        return [node for node in nodes if config.denial(user, node, self.nodes[node], "read") is not None]
 
     def access(self, nacm: ?ygdata.Node, user: str) -> (nodes: dict[str, list[str]], full: bool):
         """Return the operations that NACM lets user do on each top-level
@@ -339,15 +365,15 @@ class Checker(object):
         default-deny-write keep from users without a rule. nacm is the /nacm
         container, or None."""
         config = _Config(nacm)
-        checked = self.checks(user)
+        checked = self.method(nacm, user) != "recovery-session"
         nodes = {}
         full = True
         for node, info in self.nodes.items():
             operations = []
             for operation in OPERATIONS:
-                if not checked or config.permits(user, node, info, operation):
+                if not checked or config.denial(user, node, info, operation) is None:
                     operations.append(operation)
-            nodes["{info.module}:{node.name}"] = operations
+            nodes[info.name] = operations
             if not info.deny_all:
                 needed = ["read"] if info.deny_write else OPERATIONS
                 for operation in needed:

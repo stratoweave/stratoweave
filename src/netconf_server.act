@@ -12,6 +12,7 @@ import yang.gdata as ygdata
 import yang.schema as yschema
 import yang.xml as yxml
 
+import audit
 import ietf_yang_library as yl
 import monitoring
 import nacm
@@ -58,7 +59,7 @@ def build_capabilities(inventory: monitoring.ModuleInventory) -> list[str]:
             CAP_NOTIFICATION_1_0, CAP_INTERLEAVE_1_0] + monitoring.module_capabilities(inventory.schema, inventory.yl_view)
 
 
-actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRoot, top_oper_schema: yschema.DRoot, cfs: ttt.Layer, inventory: monitoring.ModuleInventory, checker: nacm.Checker, user: str, on_close: ?action(NetconfSession) -> None=None, session_seq: int=0, event_hub: ?ypevents.EventStreamHub=None):
+actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRoot, top_oper_schema: yschema.DRoot, cfs: ttt.Layer, inventory: monitoring.ModuleInventory, northbound_session: northbound.Session, on_close: ?action(NetconfSession) -> None=None, session_seq: int=0, event_hub: ?ypevents.EventStreamHub=None):
     """A single NETCONF session driving the configuration tree.
 
     Wraps a netconf.Server bound to `pipe` (one transport channel) and handles
@@ -87,15 +88,13 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
     and the sources that <get-schema> (RFC 6022) serves, see module_inventory
     and monitoring.get_schema_reply.
 
-    get, get-config and edit-config read and write through a
-    northbound.Session for `user`, who logged in, and `checker`. An edit
-    that NACM denies gets the error access-denied.
+    get, get-config and edit-config go through `northbound_session`. A
+    denied edit gets the error access-denied.
 
     `on_close`, if given, is called with this session when its transport drops,
     so the owner can release its reference and let the session be reclaimed.
     """
     _log = logging.Logger(log_handler)
-    _northbound = northbound.Session(cfs, checker, user)
     var service: ?yp_ttt.TttSubscriptionService = None
     var notif_service: ?ncevents.NetconfEventService = None
 
@@ -186,7 +185,7 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
             data_children: list[xml.Node] = []
             try:
                 filt = yxml.from_filter_xml(inventory.schema, filter_node) if filter_node is not None else None
-                data = _northbound.get_data(_monitoring_gdata, filt, ttt.CONTENT_ALL if op.tag == "get" else ttt.CONTENT_CONFIG)
+                data = northbound_session.get_data(_monitoring_gdata, filt, ttt.CONTENT_ALL if op.tag == "get" else ttt.CONTENT_CONFIG)
                 if data is not None:
                     data_children = data.to_xml(deterministic=True)
             except Exception as e:
@@ -222,7 +221,9 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
                 # waiting for the devices (`complete`) would leave the edit hanging
                 # on any device that never connects.
                 diff = _parse_config(cfg)
-                _northbound.edit_config(diff, _config_edited)
+                # Wait for the NACM check, so that its access record is
+                # written before Session ended if the transport drops now.
+                await async northbound_session.edit_config(diff, _config_edited)
             except Exception as e:
                 s.send_error(message_id, "invalid-value", "Failed to apply edit-config: {e}")
                 return
@@ -256,7 +257,7 @@ actor NetconfSession(pipe, log_handler: logging.Handler, top_schema: yschema.DRo
     # so sessions sharing this cfs must not collide on "yp-<sub_id>".
     def __startup__():
         # TODO: check subscriptions with NACM. Both services read cfs and
-        # event_hub directly, not through _northbound, so push updates and
+        # event_hub directly, not through northbound_session, so push updates and
         # notifications are not filtered for user.
         service = yp_ttt.TttSubscriptionService(server, cfs, top_oper_schema, owner_prefix="yp-" + str(session_seq), log_handler=log_handler)
         if event_hub is not None:
@@ -271,6 +272,7 @@ pure def _parse_host_key(text: str) -> ssh.PrivateKey:
 actor NetconfServer(
     listen_cap: net.TCPListenCap,
     log_handler: logging.Handler,
+    audit_handler: logging.Handler,
     top_schema: yschema.DRoot,
     top_oper_schema: yschema.DRoot,
     cfs: ttt.Layer,
@@ -298,16 +300,17 @@ actor NetconfServer(
     and port of the client, and answers through its callback.
     auth.LocalAuth.check is one.
 
-    Each session reads and writes as the user who logged in, under NACM.
-    NACM does not check recovery_user.
+    Each session reads and writes as the user who logged in. The NACM rules
+    apply to every user except recovery_user.
     """
     _log = logging.Logger(log_handler)
+    _audit_log = logging.Logger(audit_handler)
     _inventory = module_inventory(top_oper_schema, yang_sources)
     _checker = nacm.Checker(_inventory.schema, recovery_user)
     # One hub for the whole server: app code publishes events here and every
     # session with an active create-subscription receives the matching ones.
     _event_hub = ypevents.EventStreamHub(log_handler)
-    var _sessions: list[NetconfSession] = []
+    var _sessions: list[(session: NetconfSession, client: audit.Client)] = []
     var _session_seq: int = 0
     var listener: ?sshpipe.SshPipeListener = None
     _host_keys: ?list[ssh.PrivateKey] = [_parse_host_key(host_key)] if host_key is not None else None
@@ -325,9 +328,11 @@ actor NetconfServer(
     def _session_closed(s: NetconfSession):
         # Drop the closed session so it (and its netconf.Server + pipe) can be
         # reclaimed; without this _sessions would grow unbounded.
-        remaining: list[NetconfSession] = []
+        remaining: list[(session: NetconfSession, client: audit.Client)] = []
         for x in _sessions:
-            if not (x is s):
+            if x.session is s:
+                audit.session_ended(_audit_log, x.client, None)
+            else:
                 remaining.append(x)
         _sessions = remaining
         _log.debug("NETCONF session closed", {"active_sessions": len(remaining)})
@@ -335,8 +340,10 @@ actor NetconfServer(
     def _accepted(l: sshpipe.SshPipeListener, p: sshpipe.SshListenPipe):
         _session_seq += 1
         ep = p.endpoints()
-        _log.info("NETCONF session accepted", {"session": _session_seq, "user": p.user(), "address": ep.remote_address, "port": ep.remote_port})
-        _sessions.append(NetconfSession(p, log_handler, top_schema, top_oper_schema, cfs, _inventory, _checker, p.user(), on_close=_session_closed, session_seq=_session_seq, event_hub=_event_hub))
+        client = audit.Client("netconf", p.user(), ep.remote_address, ep.remote_port)
+        audit.session_started(_audit_log, client)
+        nb = northbound.Session(cfs, _checker, client, audit_handler)
+        _sessions.append((session=NetconfSession(p, log_handler, top_schema, top_oper_schema, cfs, _inventory, nb, on_close=_session_closed, session_seq=_session_seq, event_hub=_event_hub), client=client))
 
 
 
