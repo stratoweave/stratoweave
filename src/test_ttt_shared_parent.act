@@ -1,0 +1,79 @@
+import testing
+
+import ttt
+import yang.gdata as gdata
+
+
+def q(name: str) -> gdata.Id:
+    return gdata.Id("urn:test:shared-parent", name)
+
+
+def groups(names: list[str]) -> gdata.List:
+    members = gdata.List([q("name")], [
+        gdata.Container({q("name"): gdata.Leaf(name), q("value"): gdata.Leaf(1)})
+        for name in names
+    ])
+    return gdata.List([q("name")], [gdata.Container({
+        q("name"): gdata.Leaf("shared"), q("members"): members
+    })])
+
+
+proc def _test_sequential_source_deletes_keep_shared_parent(t: testing.AsyncT):
+    SourceDeletes(t)
+
+
+proc def _test_opaque_shared_parent_control(t: testing.AsyncT):
+    SourceDeletes(t, opaque=True)
+
+
+actor SourceDeletes(t: testing.AsyncT, opaque: bool=False):
+    template = ttt.Transform(ttt.PassThrough) if opaque else ttt.Container({
+        q("members"): ttt.List(ttt.Transform(ttt.PassThrough), [q("name")])})
+    receiver: ttt.Layer = ttt.Layer("receiver", ttt.List(template, [q("name")]), None)
+    var finished = False
+
+    def fail(error: Exception) -> None:
+        finished = True
+        t.failure(error)
+
+    def transact(tid: str, inputs: dict[str, gdata.Node], expected: gdata.List,
+                 done: action() -> None) -> None:
+        try:
+            session: ttt.Session = receiver.newsession()
+            for source, cfg in inputs.items():
+                session.write_config(tid, source, cfg)
+            result = session.apply(tid)
+            testing.assertEqual(len(result.errors), 0)
+
+            def locked(result: ttt.CfgResult) -> None:
+                try:
+                    testing.assertEqual(len(result.errors), 0)
+                    testing.assertEqual(result.empty, len(expected.elements) == 0)
+                    await async session.commit(tid, True)
+                    testing.assertEqual(receiver.get(), expected)
+                    done()
+                except Exception as error:
+                    fail(error)
+
+            session.lock(tid, locked)
+        except Exception as error:
+            fail(error)
+
+    def seeded():
+        transact("delete-a", {"a": gdata.Absent()}, groups(["b"]), deleted_a)
+
+    def deleted_a():
+        transact("delete-b", {"b": gdata.Absent()}, gdata.List([q("name")]), deleted_b)
+
+    def deleted_b():
+        finished = True
+        t.success()
+
+    def timeout():
+        if not finished:
+            fail(ValueError("Sequential source deletion did not complete"))
+
+    def __startup__():
+        after 3: timeout()
+        transact("seed", {"a": groups(["a"]), "b": groups(["b"])},
+                 groups(["a", "b"]), seeded)
