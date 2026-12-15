@@ -2220,11 +2220,15 @@ CONFIG_CHANGE_COMMANDS = [clitest.RUNNING_CHANGE_COMMAND, clitest.STARTUP_CHANGE
 
 
 def _dir(files: list[str], free: int=1458692096, modified: str="Jun 18 2019 18:22:26",
-         size: int=427968764) -> str:
+         size: int=427968764, dirs: list[str]=[], directory: str="") -> str:
     """dir bootflash: of a C1111, with these files of size bytes, modified
-    at modified, and free bytes."""
-    lines = ["", "", "Directory of bootflash:/", ""]
+    at modified, these directories, and free bytes. With directory, dir of
+    that directory."""
+    lines = ["", "", "Directory of bootflash:/" + (directory + "/" if directory != "" else ""), ""]
     i = 15
+    for d in dirs:
+        lines.append("   " + str(i) + "  drwx             4096  " + modified + " +00:00  " + d)
+        i += 1
     for f in files:
         lines.append("   " + str(i) + "  -rw-        " + str(size) + "  " + modified + " +00:00  " + f)
         i += 1
@@ -2235,6 +2239,12 @@ def _dir(files: list[str], free: int=1458692096, modified: str="Jun 18 2019 18:2
 DIR_STAGED = _dir(["packages.conf", IMAGE_FILE])
 DIR_STAGED_LATER = _dir(["packages.conf", IMAGE_FILE], modified="Nov 11 2026 09:04:08")
 DIR_EMPTY = _dir(["packages.conf"])
+## The log files of the device of a run with logs, in the order that the
+## adapter deletes them.
+LOG_PATHS = ["cvac.log", "tracelogs/utf_R0-0.8937_8.20261213220058.bin",
+             "tracelogs/cfgwr_R0-0.29571_0.20261214223742.bin.gz"]
+DIR_TRACELOGS = _dir(["utf_R0-0.8937_8.20261213220058.bin", "cfgwr_R0-0.29571_0.20261214223742.bin.gz"],
+                     100000000, directory="tracelogs", size=20971520)
 VERIFY_EQUAL = "\r\n\r\n.....Done!\r\nVerified (bootflash:" + IMAGE_FILE + ") = " + HASH + "\r\n"
 VERIFY_DIFFERS = "\r\n\r\n.....Done!\r\n%Error verifying bootflash:" + IMAGE_FILE + \
     "\r\nComputed signature = " + OTHER_HASH + "\r\nSubmitted signature = " + HASH + "\r\n\r\n"
@@ -3661,7 +3671,7 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
                   add_drops: bool=False, first_failure: ?action(str) -> None=None,
-                  pending: str="", leave: bool=False):
+                  pending: str="", leave: bool=False, logs: str=""):
     """Drive a mock device whose NETCONF never connects, over the CLI only,
     from a software intent with a sha512 checksum to a settled status. The
     image is not on bootflash. The device runs OLD_RELEASE, in bundle mode
@@ -3687,7 +3697,12 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
     release, as in a commit window. With timer, its auto-abort timer runs,
     and the run settles once the prepare job waits to try again. With
     no-timer, no timer runs, and install commit commits PENDING_RELEASE.
-    With leave, the intent has software/uncommitted-release leave."""
+    With leave, the intent has software/uncommitted-release leave. When
+    logs is not empty, bootflash also has the log file cvac.log, the
+    directory tracelogs with two files, and the directories .installer and
+    core, and a remove leaves the room too little. logs says what the
+    deletes of the log files do: with enough, the last one makes the room;
+    with few, the room stays too little."""
     schema = yang.compile(swxe_yang.models)
     cli_schema = yang.compile(xecli_yang.models)
     _CliOnlyRunActor(
@@ -3708,6 +3723,7 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
         first_failure=first_failure,
         pending=pending,
         leave=leave,
+        logs=logs,
         schema=schema,
         cli_schema=cli_schema
     )
@@ -3720,6 +3736,7 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
                   add_drops: bool=False, first_failure: ?action(str) -> None=None,
                   pending: str="", leave: bool=False,
+                  logs: str="",
                   schema: yschema.DRoot,
                   cli_schema: yschema.DRoot):
     var dev_ref: ?swdev.DeviceMgr = None
@@ -3855,6 +3872,18 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
             c.set_delay(command, 0.1)
         if add_drops:
             c.set_drop(ADD_COMMAND)
+        if logs != "":
+            files = ["packages.conf", IMAGE_FILE] if staged_short else ["packages.conf"]
+            with_logs = _dir(files + ["cvac.log"], 100000000, dirs=[".installer", "core", "tracelogs"])
+            c.set_reply("dir bootflash:", with_logs)
+            c.set_reply_on("install remove inactive", "dir bootflash:", with_logs, COPY_COMMAND)
+            c.set_reply("dir bootflash:tracelogs", DIR_TRACELOGS)
+            for path in LOG_PATHS:
+                c.set_question("delete bootflash:" + path, "Delete filename [" + path + "]? ", "",
+                               "Delete bootflash:/" + path + "? [confirm]")
+            if logs == "enough":
+                c.set_reply_on("delete bootflash:" + LOG_PATHS[-1], "dir bootflash:",
+                               DIR_STAGED if staged_short else DIR_EMPTY, COPY_COMMAND)
         if pending == "no-timer":
             c.set_reply_on("install commit", "show install summary",
                            _summary(["IMG   C    " + PENDING_VERSION]), ADD_COMMAND)
@@ -4385,6 +4414,114 @@ actor _test_iosxe_cli_makes_room_for_the_packages(t: testing.EnvT):
 
     def __startup__():
         _CliOnlyRun(t, "d-cli-package-room", False, settled, staged_short=True)
+
+
+
+def _test_log_file_and_directory():
+    files = [
+        ("cvac.log", True),
+        ("csrlxc-cfg.log", True),
+        ("CVAC.LOG", True),
+        ("mode_event_log", False),
+        ("log", False),
+        ("a.log.gz", False),
+        ("packages.conf", False),
+        ("c1100-universalk9.17.18.05.SPA.bin", False),
+    ]
+    for name, want in files:
+        testing.assertEqual(want, swxe.log_file(name), "file " + name)
+    directories = [
+        ("tracelogs", True),
+        ("license_evlog", True),
+        ("logs", True),
+        ("Logs", True),
+        ("bootlog_history", False),
+        ("core", False),
+        (".installer", False),
+        (".logs", False),
+    ]
+    for name, want in directories:
+        testing.assertEqual(want, swxe.log_directory(name), "directory " + name)
+
+
+def _test_log_files():
+    r = xecli_data.root()
+    fs = r.file_systems.file_system.create("bootflash:")
+    fs.file.create("cvac.log", size=u64(1044))
+    fs.file.create("packages.conf", size=u64(7019))
+    trace = fs.directory.create("tracelogs")
+    trace.file.create("utf_R0-0.bin", size=u64(20971520))
+    core = fs.directory.create("core")
+    core.file.create("iomd.core.gz", size=u64(1619135))
+    fs.directory.create("license_evlog")
+    hidden = fs.directory.create(".logs")
+    hidden.file.create("a.log", size=u64(1))
+    got = [f.path + " " + str(f.size) for f in swxe.log_files(r.to_gdata())]
+    testing.assertEqual(["cvac.log 1044", "tracelogs/utf_R0-0.bin 20971520"], got)
+    testing.assertEqual([], swxe.log_files(None), "no listing")
+
+
+def _cli_deletes(c: xecli.CliMock) -> list[str]:
+    """The delete commands that the device got, in order."""
+    return [cmd for cmd in c.get_commands() if cmd.startswith("delete ")]
+
+
+actor _test_iosxe_cli_only_deletes_logs_to_make_room(t: testing.EnvT):
+    """Without room for the image and its packages, the driver removes the
+    inactive software. The room is still too little, so the driver deletes
+    the log files: cvac.log, and the files of tracelogs. It lists no other
+    directory. Then it copies."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual(["install remove inactive", COPY_COMMAND, ADD_COMMAND, ACTIVATE_COMMAND,
+                                 "install commit", "install remove inactive"], _install_steps(c))
+            testing.assertEqual(["delete bootflash:" + p for p in LOG_PATHS], _cli_deletes(c))
+            dirs = [cmd for cmd in c.get_commands() if cmd.startswith("dir bootflash:") and cmd != "dir bootflash:"]
+            testing.assertEqual(["dir bootflash:tracelogs"], dirs)
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-logs", False, settled, short=True, logs="enough")
+
+
+actor _test_iosxe_cli_only_room_too_little_after_logs_fails(t: testing.EnvT):
+    """The remove and the deletes of the log files leave the room too
+    little: prepare fails, and copies nothing."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("failed", st)
+            testing.assertEqual("download failed: bootflash: has 100000000 bytes free, the image and its packages " +
+                                "need 1320000000", d.get_swmgr().get_reason())
+            testing.assertEqual(["install remove inactive"], _install_steps(c))
+            testing.assertEqual(["delete bootflash:" + p for p in LOG_PATHS], _cli_deletes(c))
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-logs-few", False, settled, short=True, logs="few")
+
+
+actor _test_iosxe_cli_deletes_logs_to_make_room_for_the_packages(t: testing.EnvT):
+    """The image is staged, and bootflash has too little room for the
+    packages that the add makes of it. The remove keeps the image and
+    leaves the room too little, so the driver deletes the log files, then
+    adds."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual(["install remove inactive", ADD_COMMAND, ACTIVATE_COMMAND, "install commit",
+                                 "install remove inactive"], _install_steps(c))
+            testing.assertEqual(["delete bootflash:" + p for p in LOG_PATHS], _cli_deletes(c))
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-package-logs", False, settled, staged_short=True, logs="enough")
 
 
 

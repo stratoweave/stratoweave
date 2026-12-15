@@ -184,6 +184,14 @@
   has the new `software/uncommitted-release`: with `leave`, they fail
   instead of the commit. A rollback whose abort fails, or that reloads the
   device on the same release, fails at once. [#973]
+- When `install remove inactive` leaves too little room on bootflash for
+  an IOS XE image, prepare and install delete the log files over the CLI
+  adapter and look again. The log files are the files in the top directory
+  of bootflash whose name ends in `.log`, and the files of a directory
+  there whose name ends in `log` or `logs`, as `tracelogs`. The IOS XE CLI
+  adapter lists the directories of a file system and the files of a
+  directory that a read selects by name, and its delete takes a file in a
+  directory.
 - `adapters.adapter.DeviceAdapter`, `device.SoftwareAdapter` and
   `yp.engine.YangPushBackend` are abstract actors instead of classes. Each
   device adapter, software adapter and YANG-push backend is one actor that

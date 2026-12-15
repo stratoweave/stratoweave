@@ -29,6 +29,9 @@
 # add makes of it, prepare and install first do what cleanup does, once. The
 # device frees the space some time after the remove ends, so the adapter
 # lists bootflash again until the room is there, for up to a minute.
+# When the room is still too little, prepare and install delete the log
+# files over the CLI adapter, once, and list bootflash again: see log_file
+# and log_directory. Then they fail if the room is still too little.
 #
 # Before they stage, prepare and install look for another release that the
 # device runs activated and not committed, as when a person or an earlier
@@ -640,6 +643,48 @@ def package_room(image_size: ?u64) -> ?u64:
     return None
 
 
+def log_file(name: str) -> bool:
+    """Return True if a file in the top directory of bootflash is a log
+    file, which the adapter deletes to make room: its name ends in .log."""
+    return name.lower().endswith(".log")
+
+
+def log_directory(name: str) -> bool:
+    """Return True if a directory in the top directory of bootflash holds
+    log files, which the adapter deletes to make room: its name ends in log
+    or logs, as tracelogs and license_evlog do. A hidden directory, as
+    .installer, holds the state of the device and is not one."""
+    n = name.lower()
+    return not n.startswith(".") and (n.endswith("log") or n.endswith("logs"))
+
+
+def log_directories_filter(names: list[str]) -> ygdata.FNode:
+    """Select the files of these directories of bootflash: over the CLI."""
+    q = lambda name: ygdata.Id(xecli_yang.NS, name)
+    return ygdata.FNode(children=[ygdata.FNode(q("file-systems"), children=[
+        ygdata.FNode(q("file-system"), children=[ygdata.FNode(q("name"), value_match="bootflash:")] + [
+            ygdata.FNode(q("directory"), children=[ygdata.FNode(q("name"), value_match=n)]) for n in names])])])
+
+
+def log_files(root: ?ygdata.Node) -> list[(path: str, size: u64)]:
+    """Return the log files of bootflash: in a listing over the CLI: the
+    log files of the top directory, and the files of each log directory
+    that the listing read, as DIRECTORY/NAME."""
+    found: list[(path: str, size: u64)] = []
+    fs = xecli_data.root.from_gdata(root).file_systems.file_system.get("bootflash:")
+    if fs is not None:
+        for f in fs.file:
+            if log_file(f.name):
+                size = f.size
+                found.append((path=f.name, size=size if size is not None else u64(0)))
+        for d in fs.directory:
+            if log_directory(d.name):
+                for f in d.file:
+                    size = f.size
+                    found.append((path=d.name + "/" + f.name, size=size if size is not None else u64(0)))
+    return found
+
+
 def staged_size(root: ?ygdata.Node, filename: str) -> ?u64:
     """Return the size of filename on bootflash: in root, from a listing
     over NETCONF or over the CLI, or None when the listing has no size for
@@ -1184,6 +1229,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     # Install removed the inactive software once to make room for the
     # packages of the add.
     var _room_removed = False
+    # Prepare or install deleted the log files once to make room.
+    var _logs_deleted = False
     var _after_remove = ""
     # The generation whose xcopy the adapter sent, so that it goes out once.
     var _xcopy_sent = -1
@@ -1444,6 +1491,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         if not _image_source(release):
             return
         _then_add = False
+        _logs_deleted = False
         _when_connected(_gen, False, "stage")
 
     def _when_connected(gen: int, waited: bool, then: str) -> None:
@@ -1560,17 +1608,81 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         """Transfer the image when bootflash has room for it and for the
         packages that the add makes of it. Without the room, remove the
         software that the device does not run, once, and look again: the
-        running release stays. Without an image size or a free space, just
-        transfer."""
+        running release stays. When the room is still too little, delete
+        the log files, once, and look again. Without an image size or a
+        free space, just transfer."""
         need = room_needed(dev.get_dmc().software.image_size)
         free = free_space(root)
         if _has_room(root):
             _transfer()
-        elif removed:
-            _fail("bootflash: has {free} bytes free, the image and its packages need {need}")
-        else:
+        elif not removed:
             _log.info("software: removing inactive software to make room", {"free": free, "need": need})
             _remove_inactive("stage")
+        elif not _logs_deleted and _plan().verify == "cli":
+            _log.info("software: deleting log files to make room", {"free": free, "need": need})
+            gen = _gen
+            def deleted() -> None:
+                _list_again(gen, 0)
+            _delete_logs(deleted)
+        else:
+            _fail("bootflash: has {free} bytes free, the image and its packages need {need}")
+
+    def _delete_logs(then: proc() -> None) -> None:
+        """Delete the log files of bootflash over the CLI, to make room, then
+        go on with then. A delete that the device refuses, as of a file that
+        the device deleted itself, is skipped."""
+        _logs_deleted = True
+        _step("delete log files")
+        gen = _gen
+        def listed(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail(swdev.error_text(err!), err)
+                return
+            top = log_files(root)
+            names: list[str] = []
+            fs = xecli_data.root.from_gdata(root).file_systems.file_system.get("bootflash:")
+            if fs is not None:
+                names = [d.name for d in fs.directory if log_directory(d.name)]
+            if len(names) == 0:
+                _delete_each(gen, top, 0, 0, u64(0), then)
+                return
+            def files(dir_root: ?ygdata.Node, dir_err: ?Exception) -> None:
+                if gen != _gen:
+                    return
+                if dir_err is not None:
+                    _fail(swdev.error_text(dir_err!), dir_err)
+                    return
+                paths = set([f.path for f in top])
+                _delete_each(gen, top + [f for f in log_files(dir_root) if f.path not in paths], 0, 0, u64(0), then)
+            dev.get(files, log_directories_filter(names))
+        dev.get(listed, bootflash_filter("cli"))
+
+    def _delete_each(gen: int, files: list[(path: str, size: u64)], i: int, count: int, freed: u64,
+                     then: proc() -> None) -> None:
+        """Delete files[i] and the files after it, one at a time, then go on
+        with then. count and freed are the files that the device deleted so
+        far, and their bytes."""
+        if gen != _gen:
+            return
+        if i >= len(files):
+            _log.info("software: deleted log files", {"files": count, "bytes": freed})
+            then()
+            return
+        f = files[i]
+        def deleted(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None and isinstance(err!, TransientError):
+                _fail(swdev.error_text(err!), err)
+            elif err is not None:
+                _log.warning("software: could not delete a log file",
+                             {"file": "bootflash:" + f.path, "error": swdev.error_text(err!)})
+                _delete_each(gen, files, i + 1, count, freed, then)
+            else:
+                _delete_each(gen, files, i + 1, count + 1, freed + f.size, then)
+        _cli.delete(deleted, xecli_data.stratoweave_iosxe_cli__delete__input("bootflash:", f.path))
 
     def _has_room(root: ?ygdata.Node) -> bool:
         """Return True if bootflash in root has room for the image and the
@@ -2021,6 +2133,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _booted_image = False
         _bundle_image = None
         _room_removed = False
+        _logs_deleted = False
         _when_connected(_gen, False, "stage")
 
     def _install_mode() -> None:
@@ -2273,7 +2386,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         aborted stay on bootflash, and the device no longer lists the
         release. Without the room, remove the software that the device does
         not run, once: that removes the staged image too, so stage it again,
-        then add. Without an image size or a listing, just add."""
+        then add. When the room is still too little, delete the log files,
+        once, and look again. Without an image size or a listing, just
+        add."""
         need = package_room(dev.get_dmc().software.image_size)
         listing = _plan().listing
         if need is None or listing == "":
@@ -2286,13 +2401,19 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             free = free_space(root) if err is None else None
             if free is None or free! >= need!:
                 _add_or_convert(image)
-            elif _room_removed:
-                _finish(ValueError("add failed: bootflash: has {free} bytes free, the packages of the image need {need}"))
-            else:
+            elif not _room_removed:
                 _room_removed = True
                 _log.info("software: removing inactive software to make room for the packages",
                           {"free": free, "need": need})
                 _remove_inactive("restage")
+            elif not _logs_deleted and _plan().verify == "cli":
+                _log.info("software: deleting log files to make room for the packages",
+                          {"free": free, "need": need})
+                def deleted() -> None:
+                    _with_room(image)
+                _delete_logs(deleted)
+            else:
+                _finish(ValueError("add failed: bootflash: has {free} bytes free, the packages of the image need {need}"))
         dev.get(listed, bootflash_filter(listing))
 
     def _add_or_convert(image: ?str) -> None:
