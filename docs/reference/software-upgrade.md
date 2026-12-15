@@ -315,7 +315,8 @@ IOS XE CLI and SCP adapters are extra adapters of the device.
 | remove inactive | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `remove` with `inactive` true | `install remove inactive`, answered `y` |
 | delete the image | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-rpc`; see `install-protocol` | `delete` of `bootflash:<file>` | `delete bootflash:<file>`, answered Enter to its questions |
 | list a log directory | IOS XE CLI | none | `dir bootflash:<directory>` |
-| delete a log file | IOS XE CLI | none | `delete bootflash:<path>`, answered Enter to its questions; `<path>` is `<file>` or `<directory>/<file>` |
+| read the boot statements | IOS XE CLI | none | `show bootvar` |
+| delete a log file or an unused image | IOS XE CLI | none | `delete bootflash:<path>`, answered Enter to its questions; `<path>` is `<file>` or `<directory>/<file>` |
 | set the boot statements | IOS XE CLI | none | `configure terminal`, `no boot system`, `boot system flash <file>` for each file in order, `end` |
 | reload | IOS XE CLI | none | `reload`, answered `no` to saving the configuration and Enter to confirm |
 
@@ -394,14 +395,18 @@ job waits for the adapters that are not connected, as above.
       it. Remove inactive once. Then list bootflash again every 10 seconds,
       up to 6 times, until the room is there: a C1111 frees the space of the
       deleted files up to 30 seconds after the remove ends. Without the
-      room, and with the IOS XE CLI adapter, delete the log files once, and
-      list bootflash again in the same way. The log files are the files of
-      the top directory whose name ends in `.log`, and the files of each
-      directory there whose name ends in `log` or `logs`, as `tracelogs`,
-      where IOS XE writes its trace logs at a reload. A delete that fails,
-      as of a file that the device deleted itself, is skipped. Without the
-      room then, prepare fails with `bootflash: has <n> bytes free, the
-      image and its packages need <m>`.
+      room, and with the IOS XE CLI adapter, delete the log files and the
+      unused images once, and list bootflash again in the same way. The log
+      files are the files of the top directory whose name ends in `.log`,
+      and the files of each directory there whose name ends in `log` or
+      `logs`, as `tracelogs`, where IOS XE writes its trace logs at a
+      reload. The unused images are the files of the top directory whose
+      name ends in `.bin` that no boot statement names, that the device does
+      not run, and that are not the image to install: IOS XE 16.8.1 keeps
+      an image of 17.18.05 when it removes the inactive software, as it
+      cannot mount it. A delete that fails, as of a file that the device
+      deleted itself, is skipped. Without the room then, prepare fails with
+      `bootflash: has <n> bytes free, the image and its packages need <m>`.
 4. Transfer the image.
 5. Check the image. When it fails, prepare fails.
 
@@ -434,9 +439,10 @@ the listing of bootflash must be `image-size`.
     - Else list bootflash. With less than 1.2 times `image-size` free, for
       the packages, remove inactive once and start again at 1: the remove
       deleted the image too. When the room is still short then, delete the
-      log files once, as in prepare step 3, and look again. When the room
-      is still short then, install fails with `add failed: bootflash: has
-      <n> bytes free, the packages of the image need <m>`. Else add.
+      log files and the unused images once, as in prepare step 3, and look
+      again. When the room is still short then, install fails with `add
+      failed: bootflash: has <n> bytes free, the packages of the image need
+      <m>`. Else add.
 5. Add. Then read the versions for the version that the add gave.
     - Over NETCONF, an add that fails with `install-verify-pkg-fail` or
       `install-status-invalid-image-file`: delete the image, so that the

@@ -188,10 +188,13 @@
   an IOS XE image, prepare and install delete the log files over the CLI
   adapter and look again. The log files are the files in the top directory
   of bootflash whose name ends in `.log`, and the files of a directory
-  there whose name ends in `log` or `logs`, as `tracelogs`. The IOS XE CLI
-  adapter lists the directories of a file system and the files of a
-  directory that a read selects by name, and its delete takes a file in a
-  directory.
+  there whose name ends in `log` or `logs`, as `tracelogs`. They also
+  delete the image files in the top directory that no boot line names, that
+  the device does not run and that are not the image to install: IOS XE
+  16.8.1 keeps an image of 17.18.05 in a remove, as it cannot mount it.
+  The IOS XE CLI adapter lists the directories of a file system and the
+  files of a directory that a read selects by name, and its delete takes a
+  file in a directory.
 - `adapters.adapter.DeviceAdapter`, `device.SoftwareAdapter` and
   `yp.engine.YangPushBackend` are abstract actors instead of classes. Each
   device adapter, software adapter and YANG-push backend is one actor that

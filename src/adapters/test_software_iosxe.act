@@ -2240,9 +2240,11 @@ DIR_STAGED = _dir(["packages.conf", IMAGE_FILE])
 DIR_STAGED_LATER = _dir(["packages.conf", IMAGE_FILE], modified="Nov 11 2026 09:04:08")
 DIR_EMPTY = _dir(["packages.conf"])
 ## The log files of the device of a run with logs, in the order that the
-## adapter deletes them.
+## adapter deletes them: the files of the top directory first.
 LOG_PATHS = ["cvac.log", "tracelogs/utf_R0-0.8937_8.20261213220058.bin",
              "tracelogs/cfgwr_R0-0.29571_0.20261214223742.bin.gz"]
+## An image of the device of a run with logs that no boot line names.
+UNUSED_IMAGE = "c8000v-universalk9.17.15.04c.SPA.bin"
 DIR_TRACELOGS = _dir(["utf_R0-0.8937_8.20261213220058.bin", "cfgwr_R0-0.29571_0.20261214223742.bin.gz"],
                      100000000, directory="tracelogs", size=20971520)
 VERIFY_EQUAL = "\r\n\r\n.....Done!\r\nVerified (bootflash:" + IMAGE_FILE + ") = " + HASH + "\r\n"
@@ -3704,9 +3706,10 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
     and the run settles once the prepare job waits to try again. With
     no-timer, no timer runs, and install commit commits PENDING_RELEASE.
     With leave, the intent has software/uncommitted-release leave. When
-    logs is not empty, bootflash also has the log file cvac.log, the
-    directory tracelogs with two files, and the directories .installer and
-    core, and a remove leaves the room too little. logs says what the
+    logs is not empty, bootflash also has the log file cvac.log,
+    UNUSED_IMAGE, the directory tracelogs with two files, and the
+    directories .installer and core, and a remove leaves the room too
+    little. logs says what the
     deletes of the log files do: with enough, the last one makes the room;
     with few, the room stays too little."""
     schema = yang.compile(swxe_yang.models)
@@ -3880,11 +3883,12 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
             c.set_drop(ADD_COMMAND)
         if logs != "":
             files = ["packages.conf", IMAGE_FILE] if staged_short else ["packages.conf"]
-            with_logs = _dir(files + ["cvac.log"], 100000000, dirs=[".installer", "core", "tracelogs"])
+            with_logs = _dir(files + ["cvac.log", UNUSED_IMAGE], 100000000, dirs=[".installer", "core", "tracelogs"])
             c.set_reply("dir bootflash:", with_logs)
             c.set_reply_on("install remove inactive", "dir bootflash:", with_logs, COPY_COMMAND)
             c.set_reply("dir bootflash:tracelogs", DIR_TRACELOGS)
-            for path in LOG_PATHS:
+            c.set_reply("show bootvar", clitest.BOOTVAR_INSTALL)
+            for path in LOG_PATHS + [UNUSED_IMAGE]:
                 c.set_question("delete bootflash:" + path, "Delete filename [" + path + "]? ", "",
                                "Delete bootflash:/" + path + "? [confirm]")
             if logs == "enough":
@@ -4450,6 +4454,32 @@ def _test_log_file_and_directory():
         testing.assertEqual(want, swxe.log_directory(name), "directory " + name)
 
 
+def _test_unused_images():
+    def root(boot: list[str], running: ?str) -> ygdata.Node:
+        r = xecli_data.root()
+        fs = r.file_systems.file_system.create("bootflash:")
+        for name in ["packages.conf", "a.bin", "b.bin", "keep.bin", "old.bin", "OLD2.BIN", "x.pkg"]:
+            fs.file.create(name, size=u64(7))
+        for b in boot:
+            r.bootvar.boot.append(b)
+        if running is not None:
+            r.version.system_image = running
+        return r.to_gdata()
+    cases = [
+        ("install mode", ["bootflash:packages.conf", "bootflash:a.bin"], "bootflash:packages.conf",
+         ["b.bin", "old.bin", "OLD2.BIN"]),
+        ("bundle mode", ["bootflash:a.bin"], "bootflash:b.bin", ["old.bin", "OLD2.BIN"]),
+        ("a boot line with a slash", ["bootflash:/a.bin", "bootflash:packages.conf"], "bootflash:packages.conf",
+         ["b.bin", "old.bin", "OLD2.BIN"]),
+        ("no boot line", [], "bootflash:packages.conf", []),
+        ("no running image", ["bootflash:packages.conf"], None, []),
+    ]
+    for name, boot, running, want in cases:
+        got = [f.path for f in swxe.unused_images(root(boot, running), "keep.bin")]
+        testing.assertEqual(want, got, name)
+    testing.assertEqual([], swxe.unused_images(None, "keep.bin"), "no listing")
+
+
 def _test_log_files():
     r = xecli_data.root()
     fs = r.file_systems.file_system.create("bootflash:")
@@ -4475,14 +4505,15 @@ def _cli_deletes(c: xecli.CliMock) -> list[str]:
 actor _test_iosxe_cli_only_deletes_logs_to_make_room(t: testing.EnvT):
     """Without room for the image and its packages, the driver removes the
     inactive software. The room is still too little, so the driver deletes
-    the log files: cvac.log, and the files of tracelogs. It lists no other
-    directory. Then it copies."""
+    the log files, cvac.log and the files of tracelogs, and the image that
+    no boot line names. It lists no other directory. Then it copies."""
     def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
         try:
             testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
             testing.assertEqual(["install remove inactive", COPY_COMMAND, ADD_COMMAND, ACTIVATE_COMMAND,
                                  "install commit", "install remove inactive"], _install_steps(c))
-            testing.assertEqual(["delete bootflash:" + p for p in LOG_PATHS], _cli_deletes(c))
+            testing.assertEqual(["delete bootflash:" + p for p in [LOG_PATHS[0], UNUSED_IMAGE] + LOG_PATHS[1:]],
+                                _cli_deletes(c))
             dirs = [cmd for cmd in c.get_commands() if cmd.startswith("dir bootflash:") and cmd != "dir bootflash:"]
             testing.assertEqual(["dir bootflash:tracelogs"], dirs)
             t.success()
@@ -4494,15 +4525,16 @@ actor _test_iosxe_cli_only_deletes_logs_to_make_room(t: testing.EnvT):
 
 
 actor _test_iosxe_cli_only_room_too_little_after_logs_fails(t: testing.EnvT):
-    """The remove and the deletes of the log files leave the room too
-    little: prepare fails, and copies nothing."""
+    """The remove and the deletes of the files leave the room too little:
+    prepare fails, and copies nothing."""
     def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
         try:
             testing.assertEqual("failed", st)
             testing.assertEqual("download failed: bootflash: has 100000000 bytes free, the image and its packages " +
                                 "need 1320000000", d.get_swmgr().get_reason())
             testing.assertEqual(["install remove inactive"], _install_steps(c))
-            testing.assertEqual(["delete bootflash:" + p for p in LOG_PATHS], _cli_deletes(c))
+            testing.assertEqual(["delete bootflash:" + p for p in [LOG_PATHS[0], UNUSED_IMAGE] + LOG_PATHS[1:]],
+                                _cli_deletes(c))
             t.success()
         except Exception as e:
             t.failure(e)
@@ -4514,14 +4546,15 @@ actor _test_iosxe_cli_only_room_too_little_after_logs_fails(t: testing.EnvT):
 actor _test_iosxe_cli_deletes_logs_to_make_room_for_the_packages(t: testing.EnvT):
     """The image is staged, and bootflash has too little room for the
     packages that the add makes of it. The remove keeps the image and
-    leaves the room too little, so the driver deletes the log files, then
-    adds."""
+    leaves the room too little, so the driver deletes the log files and the
+    image that no boot line names, not the one to add, then adds."""
     def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
         try:
             testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
             testing.assertEqual(["install remove inactive", ADD_COMMAND, ACTIVATE_COMMAND, "install commit",
                                  "install remove inactive"], _install_steps(c))
-            testing.assertEqual(["delete bootflash:" + p for p in LOG_PATHS], _cli_deletes(c))
+            testing.assertEqual(["delete bootflash:" + p for p in [LOG_PATHS[0], UNUSED_IMAGE] + LOG_PATHS[1:]],
+                                _cli_deletes(c))
             t.success()
         except Exception as e:
             t.failure(e)
