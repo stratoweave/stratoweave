@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import { byUpgradeOrder, defaultPolicy, groupMembers } from '#lib/software/groups.ts';
@@ -16,8 +17,9 @@ import type { PageLoad } from './$types';
 // The fleet gives the members, the other groups they are in (a priority
 // counts in all of a device's groups) and the names a member can be picked
 // from, the campaigns which of them each member is in.
-export const load: PageLoad = async ({ fetch, depends, params }) => {
+export const load: PageLoad = async ({ fetch, depends, params, route }) => {
   depends('data:group');
+  await requirePage(fetch, route.id);
 
   try {
     const [fleet, groups, software] = await Promise.all([

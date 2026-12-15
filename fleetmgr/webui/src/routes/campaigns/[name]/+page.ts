@@ -1,3 +1,4 @@
+import { IMAGES, may, requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { nextSeq } from '#lib/core/polling/poller.ts';
 import { restconfGetOrNull } from '#lib/core/restconf/client.ts';
@@ -50,10 +51,11 @@ async function loadEntry(
 
 // Not awaited: the page shows at once and fills in when the entry is in,
 // 22 MB and 1 s at 100k members. The schedules go first, being small.
-export const load: PageLoad = ({ fetch, depends, params }) => {
+export const load: PageLoad = async ({ fetch, depends, params, route }) => {
   depends('data:campaign');
+  await requirePage(fetch, route.id);
   const seq = nextSeq();
   const schedules = loadSchedules(fetch);
-  const catalog = loadCatalog(fetch);
+  const catalog = may(IMAGES, 'read') ? loadCatalog(fetch) : Promise.resolve<CatalogImage[]>([]);
   return { name: params.name, seq, entry: loadEntry(params.name, fetch), schedules, catalog };
 };

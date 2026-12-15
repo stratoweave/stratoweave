@@ -2,27 +2,42 @@
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
 
-  import { LOCKED_CHANGE, mayChange } from '#lib/core/access.svelte.ts';
+  import { LOCKED_CHANGE, accessNode, may, type Operation } from '#lib/core/access.svelte.ts';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
 
-  // A button that changes node, locked when the user may not change it.
+  // A button that does op on node, by default the node of setAccessNode,
+  // locked when the user may not.
   let {
     node,
+    op,
+    type = 'button',
     class: className,
     element = $bindable(null),
     children,
     ...rest
-  }: HTMLButtonAttributes & { node: string; element?: HTMLButtonElement | null; children: Snippet } = $props();
+  }: HTMLButtonAttributes & {
+    node?: string;
+    op: Exclude<Operation, 'read'>;
+    element?: HTMLButtonElement | null;
+    children: Snippet;
+  } = $props();
+
+  const pageNode = accessNode();
+  // Locked, it keeps its attributes but not its handlers, and is never
+  // disabled, so that its title shows.
+  let lockedRest = $derived(
+    Object.fromEntries(Object.entries(rest).filter(([name]) => !name.startsWith('on') && name !== 'disabled'))
+  );
 </script>
 
-{#if mayChange(node)}
-  <button bind:this={element} type="button" class={className} {...rest}>{@render children()}</button>
+{#if may(node ?? pageNode ?? '', op)}
+  <button bind:this={element} {type} class={className} {...rest}>{@render children()}</button>
 {:else}
   <button
     bind:this={element}
     type="button"
     class={[className, 'locked']}
-    aria-label={rest['aria-label']}
+    {...lockedRest}
     aria-disabled="true"
     title={LOCKED_CHANGE}
   >

@@ -2,7 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { beforeNavigate, goto } from '$app/navigation';
 
-  import { SCHEDULES, mayChange } from '#lib/core/access.svelte.ts';
+  import { SCHEDULES, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
@@ -84,6 +84,8 @@
 
   let { schedule, existingNames, usage, sharedFreezes, now: loadedAt }: Props = $props();
 
+  setAccessNode(SCHEDULES);
+
   // The page can stay open overnight: the default dates, the calendar and
   // the upcoming windows follow the clock.
   let now = $state(untrack(() => loadedAt));
@@ -93,6 +95,8 @@
   });
 
   const isNew = untrack(() => schedule === null);
+  const op = isNew ? 'create' : 'update';
+  let editable = $derived(may(SCHEDULES, op));
   const loaded = untrack(() => (schedule ? draftFromSchedule(schedule) : emptyDraft()));
   let draft = $state<ScheduleDraft>(loaded);
   // Whether there is anything to save, or to lose by leaving.
@@ -359,7 +363,7 @@
   <div class="page-actions">
     {#if !isNew}
       <AccessButton
-        node={SCHEDULES}
+        op="delete"
         class="btn btn-secondary btn-danger-ghost"
         disabled={saving || deleting}
         onclick={() => (confirmDelete = true)}
@@ -372,7 +376,7 @@
     {/if}
     <a class="btn btn-secondary" href="/schedules">Cancel</a>
     <AccessButton
-      node={SCHEDULES}
+      {op}
       class="btn btn-primary"
       disabled={saving || deleting || (!isNew && !dirty)}
       onclick={handleSave}
@@ -390,7 +394,7 @@
 </div>
 
 <div class="editor">
-  <fieldset class="card form-card" disabled={!mayChange(SCHEDULES)}>
+  <fieldset class="card form-card" disabled={!editable}>
     <Section title="Schedule">
       <div class="grid-2">
         <FieldText
@@ -645,13 +649,13 @@
         {colors}
         legend={false}
         hourPx={28}
-        onrulechange={mayChange(SCHEDULES) ? changeRuleFromCalendar : undefined}
-        onrulecreate={mayChange(SCHEDULES) ? addRuleFromCalendar : undefined}
+        onrulechange={editable ? changeRuleFromCalendar : undefined}
+        onrulecreate={editable ? addRuleFromCalendar : undefined}
         bind:start={calendarStart}
       >
         <!-- A touch has to be held before it drags: a swipe scrolls. -->
         <span class="hint">
-          {#if mayChange(SCHEDULES)}
+          {#if editable}
             <span class="drag-fine">Drag</span><span class="drag-coarse">Hold, then drag</span> to add, move or
             resize windows ·
           {/if}

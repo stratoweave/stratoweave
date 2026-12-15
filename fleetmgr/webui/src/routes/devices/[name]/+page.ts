@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { getListEntryPath, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import { loadCampaigns } from '#lib/software/device-campaigns.ts';
@@ -36,8 +37,9 @@ async function loadDevice(name: string, fetch: typeof globalThis.fetch) {
 // Not awaited: the page shows at once, the device in a few ms and its
 // campaigns after it. A device read that failed still reads them: the
 // page keeps showing a device that a poll failed to read.
-export const load: PageLoad = ({ fetch, depends, params }) => {
+export const load: PageLoad = async ({ fetch, depends, params, route }) => {
   depends('data:device');
+  await requirePage(fetch, route.id);
   const device = loadDevice(params.name, fetch);
   const campaigns = device.then((d) =>
     d.device === null && !d.loadError

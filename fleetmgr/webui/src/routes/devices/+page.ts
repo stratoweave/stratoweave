@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import { FLEET_LIST, SCHEDULES_ROOT, parseFleet, parseSchedules, type Device, type Schedule } from '#lib/software/model.ts';
@@ -24,8 +25,9 @@ async function loadFleet(
 // ?group=NAME to the members of redundancy group NAME, ?name=TEXT with the
 // name filter set to TEXT. The fleet is not awaited: the page shows at once
 // and fills in when it arrives.
-export const load: PageLoad = ({ fetch, depends, url }) => {
+export const load: PageLoad = async ({ fetch, depends, url, route }) => {
   depends('data:software');
+  await requirePage(fetch, route.id);
   return {
     scheduleFilter: url.searchParams.get('schedule') ?? '',
     groupFilter: url.searchParams.get('group') ?? '',

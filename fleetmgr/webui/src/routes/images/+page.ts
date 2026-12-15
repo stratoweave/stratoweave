@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { listImageFiles, type ImageFolderListing } from '#lib/core/image-file.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
@@ -16,8 +17,9 @@ import type { PageLoad } from './$types';
 // The image list and the image folder, shown together as one tree, and
 // which images the campaigns name, which keeps those from moving. The
 // folder is in the URL, ?folder=iosxe/17.18, the top without it.
-export const load: PageLoad = async ({ fetch, depends, url }) => {
+export const load: PageLoad = async ({ fetch, depends, url, route }) => {
   depends('data:images');
+  await requirePage(fetch, route.id);
   const folder = (url.searchParams.get('folder') ?? '').replace(/^\/+|\/+$/g, '');
 
   // Without the folder or the campaigns the list still shows; a move reads

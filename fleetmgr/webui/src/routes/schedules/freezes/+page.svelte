@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { beforeNavigate, goto } from '$app/navigation';
 
-  import { SCHEDULES, mayChange } from '#lib/core/access.svelte.ts';
+  import { SCHEDULES, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
   import {
@@ -32,6 +32,8 @@
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
+
+  setAccessNode(SCHEDULES);
 
   const loaded = untrack(() => data.freezes);
   let rows = $state<FreezeDraft[]>(loaded.map(freezeDraft));
@@ -142,7 +144,7 @@
       <span class="unsaved">Unsaved changes</span>
     {/if}
     <a class="btn btn-secondary" href="/schedules">Cancel</a>
-    <AccessButton node={SCHEDULES} class="btn btn-primary" disabled={saving || !dirty} onclick={handleSave}>
+    <AccessButton op="update" class="btn btn-primary" disabled={saving || !dirty} onclick={handleSave}>
       {saving ? 'Saving…' : 'Save freeze dates'}
     </AccessButton>
   </div>
@@ -158,7 +160,7 @@
   <LoadError message={data.loadError} />
 {:else}
   <div class="editor">
-    <fieldset class="card" disabled={!mayChange(SCHEDULES)}>
+    <fieldset class="card" disabled={!may(SCHEDULES, 'update')}>
       <Section
         title="All schedules"
         description="Windows that touch these days do not run. Campaigns without a schedule do not freeze."

@@ -5,7 +5,7 @@
   import { navigating, page } from '$app/state';
   import { onMount, type Snippet } from 'svelte';
 
-  import { NO_ROLE, access, loadAccess, mayOpen } from '#lib/core/access.svelte.ts';
+  import { LOCKED_PAGE, NO_ROLE, access, mayOpen, readAccess, rereadAccess } from '#lib/core/access.svelte.ts';
   import CommandPalette from '#lib/core/command-palette/CommandPalette.svelte';
   import { pageLabel } from '#lib/core/page-label.svelte.ts';
   import { reload } from '#lib/core/reload.ts';
@@ -20,7 +20,7 @@
   let paletteOpen = $state(false);
 
   onMount(() => {
-    void loadAccess();
+    void readAccess();
   });
   let nav: HTMLElement | null = $state(null);
   let moreBefore = $state(false);
@@ -272,15 +272,15 @@
         <div class="page-enter">
           {#if !access.loaded}
             {#if access.error}
-              <LoadError message={access.error} onretry={() => loadAccess()} />
+              <LoadError message={access.error} onretry={() => rereadAccess()} />
             {/if}
-          {:else if mayOpen(currentPathname)}
+          {:else if page.route.id === null || mayOpen(page.route.id)}
             {@render children?.()}
           {:else}
             <section class="card">
               <div class="empty-state">
                 <span class="lock"><NavIcon name="lock" size={14} /></span>
-                {access.none ? NO_ROLE : 'Your role cannot open this page.'}
+                {access.none ? NO_ROLE : LOCKED_PAGE}
               </div>
             </section>
           {/if}

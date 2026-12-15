@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { nextSeq } from '#lib/core/polling/poller.ts';
 import { restconfGetOrNull } from '#lib/core/restconf/client.ts';
@@ -17,8 +18,9 @@ async function withState(
   return { campaign: { ...campaign, counters, runSince }, alarms };
 }
 
-export const load: PageLoad = async ({ fetch, depends }) => {
+export const load: PageLoad = async ({ fetch, depends, route }) => {
   depends('data:software');
+  await requirePage(fetch, route.id);
   // The page's live counters are newer than this load only if their read
   // started after this one did.
   const seq = nextSeq();

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { beforeNavigate, goto, invalidate } from '$app/navigation';
 
-  import { FLEET } from '#lib/core/access.svelte.ts';
+  import { FLEET, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
@@ -21,6 +21,8 @@
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
+
+  setAccessNode(FLEET);
   // null until their reads are in; a poll keeps what is shown until then.
   let deviceLoad = $state.raw<Awaited<typeof data.device> | null>(null);
   let campaignsLoad = $state.raw<Awaited<typeof data.campaigns> | null>(null);
@@ -163,7 +165,7 @@
     </div>
     <div class="page-actions">
       <AccessButton
-        node={FLEET}
+        op="delete"
         class="btn btn-secondary btn-danger-ghost"
         disabled={deleting}
         onclick={() => (confirmDelete = true)}

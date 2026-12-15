@@ -43,9 +43,12 @@ and the logo in the CSS.
   user has full access (`access.svelte.ts`). It shows every page and
   button. Those that the user may not open or use get a lock and do
   nothing (`AccessLink.svelte`, `AccessButton.svelte`); the forms of a user
-  who may only read are disabled. A page the user may not open says so,
-  and a user who may open no page is told that the user has no role. NACM
-  refuses the rest of RESTCONF anyway.
+  who may only read are disabled. What each page needs is in
+  `access.svelte.ts` by route id, and the page's load checks it before it
+  reads. A page sets the node that its buttons change once, with
+  `setAccessNode`, and each button names its operation. A page the user
+  may not open says so, and a user who may open no page is told that the
+  user has no role. NACM refuses the rest of RESTCONF anyway.
 - Creates and updates PATCH `/restconf/data` with module-qualified
   wrappers: `"fleetmgr:fleet"` for inventory (devices),
   `"software:software"` for campaigns. The backend rejects a PATCH whose
