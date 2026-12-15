@@ -594,7 +594,9 @@ UI itself: the static build in `webui/build` is committed and embedded
 in the `fleetmgr` binary (`derived_modules` in `Build.act`), so with
 `just demo` running the UI is at http://127.0.0.1:18200/. The top's login
 page asks for a login: `admin`/`admin`, the bootstrap user that `just demo`
-starts the top with; see [Users and logins](../docs/operations/users.md). After a UI
+starts the top with, `operator`/`operator` or `viewer`/`viewer`; see
+[Roles](#roles) and
+[Users and logins](../docs/operations/users.md). After a UI
 change, `acton build webui` rebuilds `webui/build` (needs Node), then
 `just build` picks it up. For UI work,
 
@@ -602,6 +604,33 @@ change, `acton build webui` rebuilds `webui/build` (needs Node), then
 
 starts the Vite dev server on :3000 and proxies `/restconf` to
 `FLEETMGR_API`. See `webui/README.md`.
+
+## Roles
+
+`nacm.xml` has three roles as NACM rules. The top gets them as a startup
+file, as the `just` recipes give it:
+
+- `admin` reads and changes everything.
+- `operator` reads and changes the campaigns and the schedules, and reads
+  the devices and the redundancy groups, but not the images. A new
+  campaign and the devices added to one need the image list, so an admin
+  creates a campaign and adds its devices, and an operator runs, pauses
+  and changes it, and removes devices from it.
+- `viewer` reads what `operator` reads, and changes nothing.
+
+A user has a role when the user's name is in the NACM group of that name. A
+user in no group has no access. The bootstrap user has full access. The web
+UI asks the top what the user may do, `GET /access`. It shows each user
+every page and button, with a lock on those that the user may not open or
+use, and tells a user in no group that the user has no role.
+
+NACM checks RESTCONF and the NETCONF `get`, `get-config` and `edit-config`
+only; see [Access control](../docs/operations/access.md). The rest of the
+HTTP API, such as `/layer`, `/device` and the image files, and NETCONF
+subscriptions let each user in, so there an operator or a viewer can still
+read the image settings, upload image files and resync devices. `just demo`
+adds the users `operator` and `viewer`, each with its name as the password,
+from `demo-users.xml`.
 
 ## Lab with real devices
 

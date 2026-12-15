@@ -5,10 +5,12 @@
   import { navigating, page } from '$app/state';
   import { onMount, type Snippet } from 'svelte';
 
+  import { NO_ROLE, access, loadAccess, mayOpen } from '#lib/core/access.svelte.ts';
   import CommandPalette from '#lib/core/command-palette/CommandPalette.svelte';
-  import { loggedInUser } from '#lib/core/login.ts';
   import { pageLabel } from '#lib/core/page-label.svelte.ts';
   import { reload } from '#lib/core/reload.ts';
+  import AccessLink from '#lib/core/ui/AccessLink.svelte';
+  import LoadError from '#lib/core/ui/LoadError.svelte';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
   import { campaignHref } from '#lib/software/links.ts';
   import logoUrl from '#lib/assets/stratoweave-logo.svg';
@@ -16,10 +18,9 @@
   let { children }: { children?: Snippet } = $props();
 
   let paletteOpen = $state(false);
-  let user = $state('');
 
   onMount(() => {
-    void loggedInUser().then((name) => (user = name));
+    void loadAccess();
   });
   let nav: HTMLElement | null = $state(null);
   let moreBefore = $state(false);
@@ -191,63 +192,43 @@
     >
       <div class="nav-section">
         <div class="nav-section-label">Software</div>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/campaigns')}
-          href="/campaigns"
-        >
+        <AccessLink class={['nav-item', { active: activePathname.startsWith('/campaigns') }]} href="/campaigns">
           <span class="nav-icon"><NavIcon name="campaigns" /></span>
           Campaigns
-        </a>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/images')}
-          href="/images"
-        >
+        </AccessLink>
+        <AccessLink class={['nav-item', { active: activePathname.startsWith('/images') }]} href="/images">
           <span class="nav-icon"><NavIcon name="images" /></span>
           Images
-        </a>
+        </AccessLink>
       </div>
       <div class="nav-section">
         <div class="nav-section-label">Inventory</div>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/devices')}
-          href="/devices"
-        >
+        <AccessLink class={['nav-item', { active: activePathname.startsWith('/devices') }]} href="/devices">
           <span class="nav-icon"><NavIcon name="devices" /></span>
           Devices
-        </a>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/groups')}
-          href="/groups"
-        >
+        </AccessLink>
+        <AccessLink class={['nav-item', { active: activePathname.startsWith('/groups') }]} href="/groups">
           <span class="nav-icon"><NavIcon name="groups" /></span>
           Redundancy groups
-        </a>
+        </AccessLink>
       </div>
       <div class="nav-section">
         <div class="nav-section-label">Maintenance</div>
-        <a
-          class="nav-item"
-          class:active={activePathname.startsWith('/schedules')}
-          href="/schedules"
-        >
+        <AccessLink class={['nav-item', { active: activePathname.startsWith('/schedules') }]} href="/schedules">
           <span class="nav-icon"><NavIcon name="schedules" /></span>
           Schedules
-        </a>
+        </AccessLink>
       </div>
       <div class="nav-section">
         <div class="nav-section-label">Configuration</div>
-        <a class="nav-item" class:active={activePathname === '/config'} href="/config">
+        <AccessLink class={['nav-item', { active: activePathname === '/config' }]} href="/config">
           <span class="nav-icon"><NavIcon name="config" /></span>
           Config
-        </a>
-        <a class="nav-item" class:active={activePathname === '/apply'} href="/apply">
+        </AccessLink>
+        <AccessLink class={['nav-item', { active: activePathname === '/apply' }]} href="/apply">
           <span class="nav-icon"><NavIcon name="apply" /></span>
           Apply config
-        </a>
+        </AccessLink>
       </div>
     </nav>
   </aside>
@@ -270,8 +251,8 @@
         <button class="btn btn-ghost btn-sm" type="button" onclick={refresh} aria-label="Refresh">
           <NavIcon name="refresh" size={16} /><span class="action-label">Refresh</span>
         </button>
-        {#if user}
-          <span class="header-user">{user}</span>
+        {#if access.user}
+          <span class="header-user">{access.user}</span>
         {/if}
         <!-- The top ends the session and answers with its login page. -->
         <form class="logout" method="post" action="/logout">
@@ -289,7 +270,20 @@
     <main id="main" class="app-content" class:leaving tabindex="-1">
       {#key currentPathname}
         <div class="page-enter">
-          {@render children?.()}
+          {#if !access.loaded}
+            {#if access.error}
+              <LoadError message={access.error} onretry={() => loadAccess()} />
+            {/if}
+          {:else if mayOpen(currentPathname)}
+            {@render children?.()}
+          {:else}
+            <section class="card">
+              <div class="empty-state">
+                <span class="lock"><NavIcon name="lock" size={14} /></span>
+                {access.none ? NO_ROLE : 'Your role cannot open this page.'}
+              </div>
+            </section>
+          {/if}
         </div>
       {/key}
     </main>

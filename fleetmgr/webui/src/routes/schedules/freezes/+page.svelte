@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { beforeNavigate, goto } from '$app/navigation';
 
+  import { SCHEDULES, mayChange } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
   import {
@@ -12,6 +13,7 @@
     restconfPutJson,
     wrapListEntryBody
   } from '#lib/core/restconf/client.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import Section from '#lib/core/ui/Section.svelte';
@@ -140,9 +142,9 @@
       <span class="unsaved">Unsaved changes</span>
     {/if}
     <a class="btn btn-secondary" href="/schedules">Cancel</a>
-    <button class="btn btn-primary" type="button" disabled={saving || !dirty} onclick={handleSave}>
+    <AccessButton node={SCHEDULES} class="btn btn-primary" disabled={saving || !dirty} onclick={handleSave}>
       {saving ? 'Saving…' : 'Save freeze dates'}
-    </button>
+    </AccessButton>
   </div>
 </div>
 
@@ -156,7 +158,7 @@
   <LoadError message={data.loadError} />
 {:else}
   <div class="editor">
-    <section class="card">
+    <fieldset class="card" disabled={!mayChange(SCHEDULES)}>
       <Section
         title="All schedules"
         description="Windows that touch these days do not run. Campaigns without a schedule do not freeze."
@@ -169,7 +171,7 @@
           ontouch={() => (touched = true)}
         />
       </Section>
-    </section>
+    </fieldset>
 
     <section class="card">
       {#if preview.length === 0}

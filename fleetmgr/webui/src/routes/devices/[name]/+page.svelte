@@ -2,12 +2,14 @@
   import { onMount } from 'svelte';
   import { beforeNavigate, goto, invalidate } from '$app/navigation';
 
+  import { FLEET } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
   import { createPoller } from '#lib/core/polling/poller.ts';
   import { getListEntryPath, restconfDelete } from '#lib/core/restconf/client.ts';
   import { formatClock } from '#lib/core/time.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import { campaignsText } from '#lib/maintenance/schedule-form.ts';
@@ -160,14 +162,14 @@
       </div>
     </div>
     <div class="page-actions">
-      <button
+      <AccessButton
+        node={FLEET}
         class="btn btn-secondary btn-danger-ghost"
-        type="button"
         disabled={deleting}
         onclick={() => (confirmDelete = true)}
       >
         Delete
-      </button>
+      </AccessButton>
     </div>
   </div>
 

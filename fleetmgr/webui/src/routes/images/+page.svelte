@@ -6,6 +6,7 @@
   import { restconfPatchJson } from '#lib/core/restconf/client.ts';
   import { takeNotice } from '#lib/core/notice.ts';
   import FileDrop from '#lib/core/ui/FileDrop.svelte';
+  import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import ImageDrive from '#lib/software/ImageDrive.svelte';
   import { addImageFiles } from '#lib/software/image-files.ts';
@@ -120,7 +121,7 @@
       disabled={!!data.loadError}
       accept={IMAGE_FILE_TYPES}
     />
-    <a class="btn btn-primary" href={addHref}>Add image</a>
+    <AccessLink class="btn btn-primary" href={addHref}>Add image</AccessLink>
   </div>
 </div>
 

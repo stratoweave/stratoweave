@@ -2,8 +2,11 @@
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
 
+  import { SOFTWARE, mayChange } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
+  import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import NavIcon, { type NavIconName } from '#lib/core/ui/NavIcon.svelte';
@@ -801,34 +804,34 @@
       {/if}
     </div>
     <div class="page-actions">
-      <button
+      <AccessButton
+        node={SOFTWARE}
         class="btn btn-secondary btn-danger-ghost"
-        type="button"
         disabled={busy}
         onclick={() => (confirmAction = 'delete')}
       >
         Delete
-      </button>
-      <a class="btn btn-secondary" href={`${campaignHref(campaign.name)}/add`}>Add devices</a>
+      </AccessButton>
+      <AccessLink class="btn btn-secondary" href={`${campaignHref(campaign.name)}/add`}>Add devices</AccessLink>
       {#if campaign.adminState === 'plan'}
-        <button
+        <AccessButton
+          node={SOFTWARE}
           class="btn btn-primary"
-          type="button"
           disabled={busy}
           onclick={() => (confirmAction = 'run')}
         >
           Run
-        </button>
+        </AccessButton>
       {:else if completed === null}
         <!-- A complete campaign writes nothing more to its devices. -->
-        <button
+        <AccessButton
+          node={SOFTWARE}
           class="btn btn-secondary"
-          type="button"
           disabled={busy}
           onclick={() => (confirmAction = 'plan')}
         >
           Pause
-        </button>
+        </AccessButton>
       {/if}
     </div>
   </div>
@@ -926,9 +929,9 @@
           </button>
         </h2>
         {#if retryable.length > 0}
-          <button
+          <AccessButton
+            node={SOFTWARE}
             class="btn btn-secondary btn-sm"
-            type="button"
             disabled={busy}
             title={retryable.length === 1
               ? `Try ${retryable[0].name} again`
@@ -936,7 +939,7 @@
             onclick={() => (confirmAction = 'try')}
           >
             Try again
-          </button>
+          </AccessButton>
         {/if}
       </div>
       {#if failedOpen}
@@ -972,7 +975,7 @@
             {schedules}
             draft={planningForm}
             errors={planningErrors}
-            disabled={planningSaving}
+            disabled={planningSaving || !mayChange(SOFTWARE)}
             installSeconds={planInstallSeconds(campaign.plan)}
             betweenNow={campaign.prepareBetween === null ? (campaign.plan?.prepareBetween ?? null) : null}
             capNow={campaign.prepareMaxBandwidth === null ? (campaign.plan?.prepareMaxBandwidth ?? null) : null}
@@ -1006,14 +1009,14 @@
             >
               Reset
             </button>
-            <button
+            <AccessButton
+              node={SOFTWARE}
               class="btn btn-primary"
-              type="button"
               disabled={planningSaving || !planningDirty}
               onclick={savePlanning}
             >
               {planningSaving ? 'Saving…' : 'Save'}
-            </button>
+            </AccessButton>
           </div>
         </div>
       {/if}
@@ -1170,14 +1173,14 @@
             {/if}
             <button class="link-button" type="button" disabled={busy} onclick={clearSelection}>Clear</button>
             <span class="spacer"></span>
-            <button
+            <AccessButton
+              node={SOFTWARE}
               class="btn btn-secondary btn-danger-ghost btn-sm"
-              type="button"
               disabled={busy}
               onclick={() => (confirmAction = 'remove')}
             >
               Remove from campaign
-            </button>
+            </AccessButton>
           </div>
         {/if}
       {/if}

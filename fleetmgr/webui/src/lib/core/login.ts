@@ -20,11 +20,3 @@ export function withLogin(fetchFn: Fetch = fetch): Fetch {
     return response;
   };
 }
-
-/** The name of the user who is logged in. */
-export async function loggedInUser(fetchFn: Fetch = fetch): Promise<string> {
-  const response = await withLogin(fetchFn)('/session', { headers: { accept: 'application/json' } });
-  if (!response.ok) return '';
-  const session = (await response.json()) as { user?: unknown };
-  return typeof session.user === 'string' ? session.user : '';
-}

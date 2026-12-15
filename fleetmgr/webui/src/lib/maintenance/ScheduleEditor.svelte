@@ -2,8 +2,10 @@
   import { tick, untrack } from 'svelte';
   import { beforeNavigate, goto } from '$app/navigation';
 
+  import { SCHEDULES, mayChange } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import FieldSelect from '#lib/core/ui/FieldSelect.svelte';
   import FieldText from '#lib/core/ui/FieldText.svelte';
@@ -356,27 +358,27 @@
   </div>
   <div class="page-actions">
     {#if !isNew}
-      <button
+      <AccessButton
+        node={SCHEDULES}
         class="btn btn-secondary btn-danger-ghost"
-        type="button"
         disabled={saving || deleting}
         onclick={() => (confirmDelete = true)}
       >
         Delete
-      </button>
+      </AccessButton>
     {/if}
     {#if dirty}
       <span class="unsaved">Unsaved changes</span>
     {/if}
     <a class="btn btn-secondary" href="/schedules">Cancel</a>
-    <button
+    <AccessButton
+      node={SCHEDULES}
       class="btn btn-primary"
-      type="button"
       disabled={saving || deleting || (!isNew && !dirty)}
       onclick={handleSave}
     >
       {saving ? 'Saving…' : isNew ? 'Create schedule' : 'Save schedule'}
-    </button>
+    </AccessButton>
   </div>
 </div>
 
@@ -388,7 +390,7 @@
 </div>
 
 <div class="editor">
-  <section class="card form-card">
+  <fieldset class="card form-card" disabled={!mayChange(SCHEDULES)}>
     <Section title="Schedule">
       <div class="grid-2">
         <FieldText
@@ -633,7 +635,7 @@
         </p>
       {/if}
     </Section>
-  </section>
+  </fieldset>
 
   <section class="card">
     <div bind:this={calendarEl}>
@@ -643,14 +645,17 @@
         {colors}
         legend={false}
         hourPx={28}
-        onrulechange={changeRuleFromCalendar}
-        onrulecreate={addRuleFromCalendar}
+        onrulechange={mayChange(SCHEDULES) ? changeRuleFromCalendar : undefined}
+        onrulecreate={mayChange(SCHEDULES) ? addRuleFromCalendar : undefined}
         bind:start={calendarStart}
       >
         <!-- A touch has to be held before it drags: a swipe scrolls. -->
         <span class="hint">
-          <span class="drag-fine">Drag</span><span class="drag-coarse">Hold, then drag</span> to add, move or resize
-          windows · local time
+          {#if mayChange(SCHEDULES)}
+            <span class="drag-fine">Drag</span><span class="drag-coarse">Hold, then drag</span> to add, move or
+            resize windows ·
+          {/if}
+          local time
         </span>
       </WeekCalendar>
     </div>

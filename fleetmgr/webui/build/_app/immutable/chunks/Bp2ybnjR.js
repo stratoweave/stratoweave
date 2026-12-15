@@ -1,0 +1,1 @@
+import{q as e}from"./BtXhYpJQ.js";async function t(t){await e(),t?.querySelector(`[aria-invalid="true"], [data-error-focus]`)?.focus()}export{t};
