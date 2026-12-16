@@ -4,6 +4,7 @@
 
   import { FLEET, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
+  import { asLeft } from '#lib/core/list-view.svelte.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
   import { createPoller } from '#lib/core/polling/poller.ts';
@@ -87,7 +88,7 @@
       await restconfDelete(getListEntryPath(FLEET_DEVICE_LIST_ROOT, data.name));
       leaving = true;
       leaveNotice(`Deleted device ${data.name}.`);
-      await goto('/devices');
+      await goto(asLeft('/devices'));
     } catch (error) {
       deleteError = errorText(error, 'Failed to delete the device.');
     } finally {

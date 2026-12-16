@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { snapshot } from '$app/navigation';
+
   import { errorText } from '#lib/core/errors.ts';
   import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
   import LoadError from '#lib/core/ui/LoadError.svelte';
@@ -96,6 +98,11 @@
   let filterState = $state<GroupState | ''>('');
   let searchText = $state('');
   let page = $state(1);
+  snapshot({
+    id: 'groups',
+    capture: () => ({ open, filterState, searchText, page }),
+    restore: (kept) => ({ open, filterState, searchText, page } = kept)
+  });
   let filtered = $derived.by(() => {
     const match = nameMatcher(searchText.trim());
     return groups.filter((g) => (!filterState || g.state === filterState) && match(g.name));

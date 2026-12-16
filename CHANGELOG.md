@@ -417,6 +417,10 @@
 - The web UI has a Users page, where an admin adds and deletes users and
   sets their role and password. The browser makes the bcrypt hash of a
   password with `bcryptjs`, as `/users` takes no clear text.
+- Back to the web UI's devices page or to a campaign page shows its device
+  list as it was: the filters, the page, the selected devices and the
+  scroll position. The filters and the page are in the URL, so a shared
+  link has them too. A page opened from a long list opens at its top.
 
 ### Dependencies
 

@@ -7,8 +7,10 @@
 
   import { LOCKED_PAGE, NO_ROLE, access, mayOpen, readAccess, rereadAccess } from '#lib/core/access.svelte.ts';
   import CommandPalette from '#lib/core/command-palette/CommandPalette.svelte';
+  import { asLeft } from '#lib/core/list-view.svelte.ts';
   import { pageLabel } from '#lib/core/page-label.svelte.ts';
   import { reload } from '#lib/core/reload.ts';
+  import { keepScroll } from '#lib/core/scroll.ts';
   import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
@@ -18,6 +20,8 @@
   let { children }: { children?: Snippet } = $props();
 
   let paletteOpen = $state(false);
+
+  keepScroll();
 
   onMount(() => {
     void readAccess();
@@ -83,7 +87,8 @@
   // While a page loads, the sidebar already marks it and the old page dims.
   let activePathname = $derived(navigating.to?.url.pathname ?? currentPathname);
   let leaving = $derived(activePathname !== currentPathname);
-  /** The pages a detail page sits under, and its name. */
+  /** The pages a detail page sits under, with the filters they were left
+   * with, and its name. */
   let detail = $derived.by((): { trail: Crumb[]; name: string } | null => {
     if (PAGE_LABELS[currentPathname] !== undefined) return null;
     const inCampaign = CAMPAIGN_DEVICE.exec(currentPathname);
@@ -92,7 +97,7 @@
       return {
         trail: [
           { href: '/campaigns', label: 'Campaigns' },
-          { href: campaignHref(campaign), label: campaign, name: true }
+          { href: asLeft(campaignHref(campaign)), label: campaign, name: true }
         ],
         name: decodeURIComponent(inCampaign[2])
       };
@@ -103,7 +108,7 @@
       return {
         trail: [
           { href: '/campaigns', label: 'Campaigns' },
-          { href: campaignHref(campaign), label: campaign, name: true }
+          { href: asLeft(campaignHref(campaign)), label: campaign, name: true }
         ],
         name: 'Add devices'
       };
@@ -111,7 +116,7 @@
     for (const [prefix, label] of Object.entries(PARENTS)) {
       if (currentPathname.startsWith(prefix)) {
         const name = decodeURIComponent(currentPathname.slice(prefix.length));
-        return { trail: [{ href: prefix.slice(0, -1), label }], name };
+        return { trail: [{ href: asLeft(prefix.slice(0, -1)), label }], name };
       }
     }
     return null;

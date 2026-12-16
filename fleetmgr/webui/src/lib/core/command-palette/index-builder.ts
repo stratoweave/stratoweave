@@ -73,7 +73,7 @@ export const SOURCES: PaletteSource[] = [
   },
   {
     category: 'Devices',
-    listHref: (query) => (query ? `/devices?name=${encodeURIComponent(query)}` : '/devices'),
+    listHref: (query) => (query ? `/devices?search=${encodeURIComponent(query)}` : '/devices'),
     load: async () => {
       const { devices } = parseFleet(await restconfGetCachedOrNull<unknown>(FLEET_LIST));
       return entries('devices', devices.map((d) => ({ name: d.name, description: d.address })));

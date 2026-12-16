@@ -378,13 +378,20 @@ and the logo in the CSS.
   image. The search field matches folders by name and images as the old
   filter did, in the folder shown and every folder in it, each match with
   the folder it is in.
+- The filters and the page of the devices page and of a campaign's device
+  table are in the URL (`list-view.svelte.ts`), so a reload and a shared
+  link show the same rows. A change replaces the history entry and reads
+  nothing. The selection, the open cards and the scroll position are kept
+  with the history entry, as SvelteKit snapshots, for Back, Forward and a
+  reload. A breadcrumb opens the list as it was left, without the
+  selection; the sidebar opens it with no filters.
 - Search (Search in the header, or Ctrl/⌘+K) jumps to a page, campaign,
   image, device or schedule by name, matched like the devices page
   filter. It reads the four lists through the 30 s read cache the devices
   page uses, so at 30k devices a first open takes about 0.4 s and a
   reopen none. Each group shows at most 8 matches and then a Show all
   row to its list page; for devices that page opens filtered by the same
-  text (`/devices?name=`).
+  text (`/devices?search=`).
 - Per-device status values: `pending`, `unknown`, `up-to-date`,
   `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back`.
   The `succeeded` counter includes `up-to-date`, `failed` includes

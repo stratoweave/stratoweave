@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
+  import { snapshot } from '$app/navigation';
 
   import { FLEET, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
+  import { listView } from '#lib/core/list-view.svelte.ts';
   import { takeNotice } from '#lib/core/notice.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
@@ -18,8 +20,8 @@
   import { SCHEDULE_COLOR_OTHER, scheduleColors } from '#lib/maintenance/palette.ts';
   import SshField from '#lib/software/SshField.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
-  import { DATA_ROOT, FLEET_DEVICE_LIST_ROOT, parseFleet, type Device, type Schedule } from '#lib/software/model.ts';
-  import { groupMatches, nameMatcher, scheduleMatches } from '#lib/software/selection.ts';
+  import { DATA_ROOT, FLEET_DEVICE_LIST_ROOT, parseFleet, type Device } from '#lib/software/model.ts';
+  import { nameMatcher } from '#lib/software/selection.ts';
   import {
     IMPORT_BATCH,
     chunk,
@@ -70,71 +72,65 @@
   let filterInput: HTMLInputElement | null = $state(null);
   let addButton: HTMLButtonElement | null = $state(null);
 
-  let filterText = $state(untrack(() => data.nameFilter));
-  let filterType = $state('');
-  let filterModel = $state('');
-  // Schedule selects hold '' (any or nothing chosen), 'none' or '=NAME'.
-  let filterSchedule = $state(untrack(() => (data.scheduleFilter ? `=${data.scheduleFilter}` : '')));
-  // The same for the redundancy group.
-  let filterGroup = $state(untrack(() => (data.groupFilter ? `=${data.groupFilter}` : '')));
-  let page = $state(1);
+  /** A select's null is all, and '' the devices without one. */
+  type Filters = {
+    search: string;
+    type: string | null;
+    model: string | null;
+    schedule: string | null;
+    group: string | null;
+  };
+  const NO_FILTERS: Filters = { search: '', type: null, model: null, schedule: null, group: null };
+  const view = listView<Filters & { page: number }>({ ...NO_FILTERS, page: 1 });
 
-  // A new ?name= (the search's "show all" row while this page is open)
-  // replaces the name filter; a reload after a write keeps what was typed.
-  let urlName = $derived(data.nameFilter);
-  $effect(() => {
-    const name = urlName;
-    untrack(() => {
-      filterText = name;
-      page = 1;
-    });
-  });
+  interface Option {
+    value: string;
+    text: string;
+  }
 
-  let types = $derived([...new Set(devices.map((d) => d.type))].sort());
-  let models = $derived([...new Set(devices.map((d) => d.model).filter((m) => m))].sort());
+  /** What a select offers: the devices' values, and the one picked, which
+   * no device may have any more. '' goes first, as `none`. */
+  function options(values: string[], picked: string | null, none: string): Option[] {
+    const all = new Set(picked === null ? values : [...values, picked]);
+    return [...all].sort().map((value) => ({ value, text: value || none }));
+  }
+
+  let types = $derived(options(devices.map((d) => d.type), view.type, 'no type'));
+  let models = $derived(options(devices.map((d) => d.model), view.model, 'unknown model'));
   let scheduleNames = $derived(schedules.map((s) => s.name));
   let knownSchedules = $derived(new Set(scheduleNames));
   let colors = $derived(scheduleColors(scheduleNames));
-  // Bindings to a schedule that does not exist: the planner places those
-  // devices in no window.
-  let missingSchedules = $derived(
-    [...new Set([...devices.map((d) => d.schedule), data.scheduleFilter])]
-      .filter((name) => name && !knownSchedules.has(name))
-      .sort()
-  );
-
-  // A fleet with no redundancy groups shows no group column or filter.
-  let groupNames = $derived(
-    [...new Set([...devices.flatMap((d) => d.groups), data.groupFilter].filter((g) => g))].sort((a, b) =>
-      a < b ? -1 : a > b ? 1 : 0
+  // A binding to a schedule that does not exist is missing: the planner
+  // places those devices in no window.
+  let scheduleOptions = $derived(
+    options(['', ...scheduleNames, ...devices.map((d) => d.schedule)], view.schedule, 'no schedule').map((o) =>
+      o.value && !knownSchedules.has(o.value) ? { ...o, text: `${o.value} (missing)` } : o
     )
   );
-  let hasGroups = $derived(groupNames.length > 0);
+  let groupOptions = $derived(options(['', ...devices.flatMap((d) => d.groups)], view.group, 'no group'));
+  // A fleet with no redundancy groups shows no group column or filter.
+  let hasGroups = $derived(groupOptions.length > 1);
 
   // The API returns devices in no particular order; ranges and pages need one.
   let sorted = $derived([...devices].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
   let filtered = $derived.by(() => {
-    const matchName = nameMatcher(filterText.trim());
+    const { type, model, schedule, group } = view;
+    const matchName = nameMatcher(view.search.trim());
     return sorted.filter(
       (d) =>
         matchName(d.name) &&
-        (!filterType || d.type === filterType) &&
-        (!filterModel || d.model === filterModel) &&
-        scheduleMatches(d, filterSchedule) &&
-        groupMatches(d, filterGroup)
+        (type === null || d.type === type) &&
+        (model === null || d.model === model) &&
+        (schedule === null || d.schedule === schedule) &&
+        (group === null || (group ? d.groups.includes(group) : d.groups.length === 0))
     );
   });
-  let paged = $derived(paginate(filtered, page, PAGE_SIZE));
+  let paged = $derived(paginate(filtered, view.page, PAGE_SIZE));
   let visible = $derived(paged.rows);
 
   // The button goes with the empty result; focus stays in the filters.
   async function clearFilters(): Promise<void> {
-    filterText = '';
-    filterType = '';
-    filterModel = '';
-    filterSchedule = '';
-    filterGroup = '';
-    page = 1;
+    Object.assign(view, NO_FILTERS, { page: 1 });
     await tick();
     filterInput?.focus();
   }
@@ -144,6 +140,11 @@
   let selected = $state(new Set<string>());
   // Last row clicked: a shift-click selects the range from it on this page.
   let anchor = $state('');
+  snapshot({
+    id: 'selection',
+    capture: () => ({ selected, anchor }),
+    restore: (kept) => ({ selected, anchor } = kept)
+  });
   let chosen = $derived(sorted.filter((d) => selected.has(d.name)));
   let chosenShown = $derived(filtered.filter((d) => selected.has(d.name)).length);
   let pageChosen = $derived(visible.filter((d) => selected.has(d.name)).length);
@@ -438,6 +439,20 @@
   }
 </script>
 
+{#snippet filter(name: Exclude<keyof Filters, 'search'>, label: string, all: string, options: Option[])}
+  <select
+    class="select compact"
+    aria-label={label}
+    bind:value={view[name]}
+    onchange={() => (view.page = 1)}
+  >
+    <option value={null}>{all}</option>
+    {#each options as o (o.value)}
+      <option value={o.value}>{o.text}</option>
+    {/each}
+  </select>
+{/snippet}
+
 <div class="page-header">
   <div>
     <h1>Devices</h1>
@@ -662,39 +677,14 @@
         aria-label="Filter by name or glob"
         placeholder="Filter by name or glob"
         title="Matches part of a name, or a glob with * and ?"
-        bind:value={filterText}
-        oninput={() => (page = 1)}
+        bind:value={view.search}
+        oninput={() => (view.page = 1)}
       />
-      <select class="select compact" aria-label="Device type" bind:value={filterType} onchange={() => (page = 1)}>
-        <option value="">all types</option>
-        {#each types as t (t)}
-          <option value={t}>{t}</option>
-        {/each}
-      </select>
-      <select class="select compact" aria-label="Model" bind:value={filterModel} onchange={() => (page = 1)}>
-        <option value="">all models</option>
-        {#each models as m (m)}
-          <option value={m}>{m}</option>
-        {/each}
-      </select>
-      <select class="select compact" aria-label="Maintenance schedule" bind:value={filterSchedule} onchange={() => (page = 1)}>
-        <option value="">all schedules</option>
-        <option value="none">no schedule</option>
-        {#each scheduleNames as name (name)}
-          <option value={`=${name}`}>{name}</option>
-        {/each}
-        {#each missingSchedules as name (name)}
-          <option value={`=${name}`}>{name} (missing)</option>
-        {/each}
-      </select>
+      {@render filter('type', 'Device type', 'all types', types)}
+      {@render filter('model', 'Model', 'all models', models)}
+      {@render filter('schedule', 'Maintenance schedule', 'all schedules', scheduleOptions)}
       {#if hasGroups}
-        <select class="select compact" aria-label="Redundancy group" bind:value={filterGroup} onchange={() => (page = 1)}>
-          <option value="">all groups</option>
-          <option value="none">no group</option>
-          {#each groupNames as name (name)}
-            <option value={`=${name}`}>{name}</option>
-          {/each}
-        </select>
+        {@render filter('group', 'Redundancy group', 'all groups', groupOptions)}
       {/if}
       <span class="filter-count" role="status">
         {filtered.length.toLocaleString()} of {devices.length.toLocaleString()}
@@ -804,7 +794,7 @@
           </tbody>
         </table>
       </div>
-      <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (page = p)} />
+      <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (view.page = p)} />
     {/if}
     {#if chosen.length > 0}
       <div class="selection-bar">

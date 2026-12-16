@@ -351,7 +351,7 @@ export class Announcer {
     private readonly clock: () => number = Date.now
   ) {}
 
-  /** The facts as now shown. The first ones after a reset say nothing. */
+  /** The facts as now shown. The first ones say nothing. */
   update(facts: LiveFacts): void {
     this.latest = facts;
     if (this.told === null) {
@@ -365,13 +365,6 @@ export class Announcer {
       return;
     }
     this.timer = setTimeout(() => this.speak(), Math.max(0, this.spokeAt + this.gap - this.clock()));
-  }
-
-  /** Another campaign: its first facts say nothing. */
-  reset(): void {
-    this.dispose();
-    this.told = null;
-    this.latest = null;
   }
 
   dispose(): void {

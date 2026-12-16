@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { goto, snapshot } from '$app/navigation';
+  import { page } from '$app/state';
 
   import { SOFTWARE, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
+  import { listView } from '#lib/core/list-view.svelte.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import AccessLink from '#lib/core/ui/AccessLink.svelte';
@@ -95,26 +97,33 @@
     void tick().then(() => (announcement = text));
   });
 
-  // Each load starts with the failed devices open and the pace and the
-  // devices folded.
-  let failedOpen = $state(true);
-  let devicesOpen = $state(false);
-  let paceOpen = $state(false);
-  let onTargetOpen = $state(false);
   /** The devices table's filter: '' for all, one status or held kind, the
    * members in no window, or the members whose prepare ahead failed. */
   type RowFilter = '' | `status:${KnownStatus}` | `held:${HeldKind}` | 'unplaced' | 'prepare-failed';
-  let filter = $state<RowFilter>('');
-  /** The model the devices table shows, null for all; '' is the devices
-   * that have not reported one. */
-  let modelFilter = $state<string | null>(null);
-  let searchText = $state('');
-  let page = $state(1);
+  /** What the devices table shows. Its model is null for all; '' is the
+   * devices that have not reported one. */
+  const table = listView<{ filter: RowFilter; model: string | null; search: string; page: number }>({
+    filter: '',
+    model: null,
+    search: '',
+    page: 1
+  });
+  // The page opens with the failed devices open and the pace and the
+  // devices folded, unless its URL filters the devices.
+  let failedOpen = $state(true);
+  let devicesOpen = $state(page.url.search !== '');
+  let paceOpen = $state(false);
+  let onTargetOpen = $state(false);
   // The members picked in the devices table, by name; they stay picked
   // through filter and page changes.
   let selected = $state(new Set<string>());
   // Last row clicked: a shift-click selects the range from it on this page.
   let anchor = '';
+  snapshot({
+    id: 'campaign',
+    capture: () => ({ failedOpen, devicesOpen, paceOpen, onTargetOpen, selected, anchor }),
+    restore: (kept) => ({ failedOpen, devicesOpen, paceOpen, onTargetOpen, selected, anchor } = kept)
+  });
 
   // Schedule and pace: the fields follow the campaign until edited.
   let planningEdit = $state<PlanningDraft | null>(null);
@@ -156,30 +165,6 @@
     () => data.catalog,
     (value) => (catalog = value)
   );
-
-  // Another campaign starts over, its form and filters too.
-  let shownName: string | null = null;
-  $effect.pre(() => {
-    if (data.name !== shownName) {
-      shownName = data.name;
-      announcer.reset();
-      announcement = '';
-      actionError = '';
-      confirmAction = null;
-      failedOpen = true;
-      devicesOpen = false;
-      paceOpen = false;
-      onTargetOpen = false;
-      filter = '';
-      modelFilter = null;
-      searchText = '';
-      page = 1;
-      selected = new Set();
-      anchor = '';
-      planningEdit = null;
-      planningMessage = null;
-    }
-  });
 
   onMount(() => {
     const poller = createPoller(() => live.tick(), FAST_MS);
@@ -356,10 +341,8 @@
   /** Lists the devices held for a reason in the device table, and goes
    * there: of every model, as the pill counts them. */
   async function showHeld(kind: HeldKind): Promise<void> {
-    filter = `held:${kind}`;
-    modelFilter = null;
+    Object.assign(table, { filter: `held:${kind}`, model: null, page: 1 });
     devicesOpen = true;
-    page = 1;
     await tick();
     devicesSection?.querySelector<HTMLElement>('button.fold')?.focus({ preventScroll: true });
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -525,11 +508,11 @@
     return r.held !== null && `held:${heldKind(r.held)}` === f;
   }
 
-  let modelRows = $derived(
-    modelFilter === null
-      ? (campaign?.deviceStatus ?? [])
-      : (campaign?.deviceStatus ?? []).filter((r) => modelOf(r) === modelFilter)
-  );
+  let modelRows = $derived.by(() => {
+    const { model } = table;
+    const rows = campaign?.deviceStatus ?? [];
+    return model === null ? rows : rows.filter((r) => modelOf(r) === model);
+  });
   /** Each filter chip's count, within the model picked. Which chips show
    * goes by the whole campaign, so they stay put when the model changes. */
   let chipCounts = $derived.by(() => {
@@ -545,10 +528,11 @@
   });
 
   let filteredRows = $derived.by(() => {
-    const matchName = nameMatcher(searchText.trim());
+    const { filter, search } = table;
+    const matchName = nameMatcher(search.trim());
     return modelRows.filter((r) => passes(r, filter) && matchName(r.device));
   });
-  let paged = $derived(paginate(filteredRows, page, PAGE_SIZE));
+  let paged = $derived(paginate(filteredRows, table.page, PAGE_SIZE));
 
   // Only a member can be removed: the rows can still list devices that
   // left the campaign.
@@ -1048,12 +1032,12 @@
         <div class="filter-row">
           <button
             class="chip"
-            class:active={filter === ''}
+            class:active={table.filter === ''}
             type="button"
-            aria-pressed={filter === ''}
+            aria-pressed={table.filter === ''}
             onclick={() => {
-              filter = '';
-              page = 1;
+              table.filter = '';
+              table.page = 1;
             }}
           >
             all {modelRows.length}
@@ -1062,13 +1046,13 @@
             {#if statusCounts.get(status)}
               <button
                 class="chip"
-                class:active={filter === `status:${status}`}
+                class:active={table.filter === `status:${status}`}
                 class:none={!chipCounts.get(`status:${status}`)}
                 type="button"
-                aria-pressed={filter === `status:${status}`}
+                aria-pressed={table.filter === `status:${status}`}
                 onclick={() => {
-                  filter = `status:${status}`;
-                  page = 1;
+                  table.filter = `status:${status}`;
+                  table.page = 1;
                 }}
               >
                 {STATUS_LABEL[status]} {chipCounts.get(`status:${status}`) ?? 0}
@@ -1078,13 +1062,13 @@
           {#if campaign.plan !== null && campaign.plan.unplaced.length > 0}
             <button
               class="chip"
-              class:active={filter === 'unplaced'}
+              class:active={table.filter === 'unplaced'}
               class:none={!chipCounts.get('unplaced')}
               type="button"
-              aria-pressed={filter === 'unplaced'}
+              aria-pressed={table.filter === 'unplaced'}
               onclick={() => {
-                filter = 'unplaced';
-                page = 1;
+                table.filter = 'unplaced';
+                table.page = 1;
               }}
             >
               in no window {chipCounts.get('unplaced') ?? 0}
@@ -1096,13 +1080,13 @@
               {#if held.byKind.get(kind)}
                 <button
                   class="chip held-chip"
-                  class:active={filter === `held:${kind}`}
+                  class:active={table.filter === `held:${kind}`}
                   class:none={!chipCounts.get(`held:${kind}`)}
                   type="button"
-                  aria-pressed={filter === `held:${kind}`}
+                  aria-pressed={table.filter === `held:${kind}`}
                   onclick={() => {
-                    filter = `held:${kind}`;
-                    page = 1;
+                    table.filter = `held:${kind}`;
+                    table.page = 1;
                   }}
                 >
                   held: {HELD_KIND_LABEL[kind]} {chipCounts.get(`held:${kind}`) ?? 0}
@@ -1113,24 +1097,24 @@
           {#if prepared.failed > 0}
             <button
               class="chip"
-              class:active={filter === 'prepare-failed'}
+              class:active={table.filter === 'prepare-failed'}
               class:none={!chipCounts.get('prepare-failed')}
               type="button"
-              aria-pressed={filter === 'prepare-failed'}
+              aria-pressed={table.filter === 'prepare-failed'}
               onclick={() => {
-                filter = 'prepare-failed';
-                page = 1;
+                table.filter = 'prepare-failed';
+                table.page = 1;
               }}
             >
               prepare failed {chipCounts.get('prepare-failed') ?? 0}
             </button>
           {/if}
-          {#if models.length > 1 || modelFilter !== null}
+          {#if models.length > 1 || table.model !== null}
             <select
               class="select compact model-select"
               aria-label="Model"
-              bind:value={modelFilter}
-              onchange={() => (page = 1)}
+              bind:value={table.model}
+              onchange={() => (table.page = 1)}
             >
               <option value={null}>All models</option>
               {#each models as m (m.model)}
@@ -1144,8 +1128,8 @@
             aria-label="Find device"
             placeholder="Find device"
             title="Matches part of a name, or a glob with * and ?"
-            bind:value={searchText}
-            oninput={() => (page = 1)}
+            bind:value={table.search}
+            oninput={() => (table.page = 1)}
           />
         </div>
         <DeviceStatusTable
@@ -1156,7 +1140,7 @@
           {now}
           {times}
         />
-        <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (page = p)} />
+        <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (table.page = p)} />
         {#if chosen.length > 0}
           <div class="selection-bar">
             <span class="tn"><strong>{chosen.length.toLocaleString()}</strong> selected</span>

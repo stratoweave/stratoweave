@@ -83,18 +83,10 @@ export function nameMatcher(pattern: string): (name: string) => boolean {
 
 /** Whether device's schedule binding matches filter: '' any, 'none' no
  * schedule, '=NAME' bound to NAME. */
-export function scheduleMatches(device: Device, filter: string): boolean {
+function scheduleMatches(device: Device, filter: string): boolean {
   if (filter === '') return true;
   if (filter === 'none') return device.schedule === '';
   return device.schedule === filter.slice(1);
-}
-
-/** Whether device's redundancy groups match filter: '' any, 'none' in no
- * group, '=NAME' a member of NAME. */
-export function groupMatches(device: Device, filter: string): boolean {
-  if (filter === '') return true;
-  if (filter === 'none') return device.groups.length === 0;
-  return device.groups.includes(filter.slice(1));
 }
 
 /** Case-insensitive substring test; empty matches everything. */
