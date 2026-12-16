@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import { snapshot } from '$app/navigation';
+  import { goto, snapshot } from '$app/navigation';
 
   import { FLEET, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
@@ -307,6 +307,10 @@
     selected = new Set();
     anchor = '';
     bindError = '';
+  }
+
+  function newCampaign(): void {
+    void goto('/campaigns/new', { state: { devices: chosen.map((d) => d.name) }, persistState: true });
   }
 
   async function handleBind(): Promise<void> {
@@ -906,20 +910,30 @@
         {/if}
         <button class="link-button" type="button" disabled={applying} onclick={clearSelection}>Clear</button>
         <span class="spacer"></span>
-        <label class="dim" for="bind-choice">Schedule</label>
-        <select
-          id="bind-choice"
-          class="select compact"
-          bind:value={bindChoice}
-          disabled={applying || !may(FLEET, 'update')}
-          onchange={() => (bindError = '')}
+        <AccessButton
+          route="/campaigns/new"
+          class="btn btn-secondary btn-sm"
+          disabled={applying}
+          onclick={newCampaign}
         >
-          <option value="" disabled>choose…</option>
-          <option value="none">none (campaign default)</option>
-          {#each scheduleNames as name (name)}
-            <option value={`=${name}`}>{name}</option>
-          {/each}
-        </select>
+          New campaign
+        </AccessButton>
+        <span class="bind">
+          <label class="dim" for="bind-choice">Schedule</label>
+          <select
+            id="bind-choice"
+            class="select compact"
+            bind:value={bindChoice}
+            disabled={applying || !may(FLEET, 'update')}
+            onchange={() => (bindError = '')}
+          >
+            <option value="" disabled>choose…</option>
+            <option value="none">none (campaign default)</option>
+            {#each scheduleNames as name (name)}
+              <option value={`=${name}`}>{name}</option>
+            {/each}
+          </select>
+        </span>
         {#if scheduleNames.length === 0}
           <AccessLink class="link-button" href="/schedules/new">create a schedule</AccessLink>
         {/if}
@@ -1153,6 +1167,12 @@
     flex: 1;
   }
 
+  .bind {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
   #bind-choice {
     width: 10rem;
   }
@@ -1222,9 +1242,19 @@
       max-width: none;
     }
 
-    /* The bar takes three rows here. */
+    /* In a row with the button after it. */
+    .bind {
+      flex: 1 1 calc(100% - 5rem);
+    }
+
+    #bind-choice {
+      flex: 1;
+      width: 0;
+    }
+
+    /* The bar takes four rows here. */
     :global(.app-content:has(.selection-bar)) {
-      scroll-padding-bottom: 160px;
+      scroll-padding-bottom: 200px;
     }
   }
 </style>

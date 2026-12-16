@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
 
   import { errorText } from '#lib/core/errors.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
@@ -41,7 +42,8 @@
   /** The first card of the step shown. */
   let stepCard: HTMLElement | undefined = $state();
   // Held here, so that Back to the devices finds the filters as they were.
-  let selection = $state<Selection>(emptySelection());
+  // The devices page gives the devices that were selected there.
+  let selection = $state<Selection>({ ...emptySelection(), pasted: (page.state.devices ?? []).join('\n') });
   let selected = $state<string[]>([]);
   // model -> image name, kept across Back and Next.
   let picks = $state<Record<string, string>>({});

@@ -425,7 +425,7 @@
 - The web UI's devices page filters by software version and connection,
   and searches addresses, serial numbers and descriptions besides names.
   Any column sorts, and a button next to the filters picks the ones to
-  show.
+  show. New campaign starts a campaign with the selected devices.
 
 ### Dependencies
 

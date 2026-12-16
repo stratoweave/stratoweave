@@ -46,9 +46,10 @@ and the logo in the CSS.
   who may only read are disabled. What each page needs is in
   `access.svelte.ts` by route id, and the page's load checks it before it
   reads. A page sets the node that its buttons change once, with
-  `setAccessNode`, and each button names its operation. A page the user
-  may not open says so, and a user who may open no page is told that the
-  user has no role. NACM refuses the rest of RESTCONF anyway.
+  `setAccessNode`, and each button names its operation, or the page that it
+  opens. A page the user may not open says so, and a user who may open no
+  page is told that the user has no role. NACM refuses the rest of RESTCONF
+  anyway.
 - Creates and updates PATCH `/restconf/data` with module-qualified
   wrappers: `"fleetmgr:fleet"` for inventory (devices),
   `"software:software"` for campaigns. The backend rejects a PATCH whose
@@ -59,9 +60,10 @@ and the logo in the CSS.
   references `/fleetmgr:fleet/device`, the image names an entry of the
   image list. A new campaign takes three steps. Devices: the selection
   filters on type, model, version, name, address, description and
-  schedule, or starts from pasted names; devices that another campaign
-  has acquired are left out, so a device that a complete campaign freed
-  can join. Back keeps the filters. Images: one row per
+  schedule, or starts from names: pasted, or of the devices selected on
+  the devices page. Devices that another campaign has acquired are left
+  out, so a device that a complete campaign freed can join. Back keeps the
+  filters. Images: one row per
   model in the selection, offering the images that list the model; the
   family default is preselected when exactly one default image lists the
   model. Devices that have not reported a model are left out, and a model
