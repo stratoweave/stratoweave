@@ -15,7 +15,8 @@ their sessions, and of NACM checks on reads and writes. See
 | `Access permitted` | `info` | A read or a write is permitted, which it always is in the recovery session and when `enable-nacm` is false |
 | `Access denied` | `warning` | A write is denied |
 
-Each read or write over NETCONF or RESTCONF has one access record.
+Each read or write over NETCONF or RESTCONF has one access record, and so
+does each service that a user adds over the TMF API.
 
 ### Keys
 
