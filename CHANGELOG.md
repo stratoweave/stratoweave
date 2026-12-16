@@ -66,9 +66,8 @@
   Access control page of the operations guide has the rules. [#946] [#958]
 - When the configuration has no `/nacm`, StratoWeave adds
   `write-default permit` at start. Users then read and write as before,
-  except that only a NACM rule lets a user change `/users`, or read or
-  change `/nacm`. NACM does not check the bootstrap user, which is the
-  recovery session of RFC 8341, or the startup configuration. [#946]
+  apart from a few top-level nodes that need a rule, such as `/users` and
+  `/nacm`. The Access control page has the defaults. [#946]
 - The `NETCONF session accepted` line of `netconf.log` has the `user`, and
   the `address` and `port` of the client. [#958]
 - An app's web UI can have a login page, a `/login.html` in its
@@ -97,6 +96,9 @@
   failed upgrade, `devices/<name>.debug.txt` in the log directory. A
   system that manages the device for another gets the request as for
   `log-entries`.
+- `SysSpec.compile` adds the `stratoweave-api` module, `swyang.api`, to the
+  top layer of every application. Its nodes are for NACM rules on the device
+  routes, the device logs and `GET /layer/<index>`.
 
 ### Devices & Adapters
 - A software upgrade that fails or rolls back writes a debug dump,
@@ -589,6 +591,8 @@
 - A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
   Set `software/install-protocol` to `netconf` to install over NETCONF.
   [#972]
+- An app that commits its generated layers, such as sorespo, regenerates
+  them to get the `stratoweave-api` module.
 
 ## [26.11] - 2026-11-30
 

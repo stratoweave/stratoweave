@@ -9,10 +9,18 @@ application.
 ## Defaults
 When the configuration has no `/nacm`, StratoWeave adds
 `write-default permit` at start. So every user can read and write all data,
-except two top-level nodes:
+except these top-level nodes:
 
 - `/nacm`: only a rule lets a user read or change it
 - `/users`: only a rule lets a user change it
+- `/stratoweave-api:devices`, `/stratoweave-api:device-logs` and
+  `/stratoweave-api:layers`: only a rule gives a user access to them
+
+The nodes of the `stratoweave-api` module hold no data. In rules,
+`/stratoweave-api:devices` stands for the device managers,
+`/stratoweave-api:device-logs` for the log files and debug dumps of the
+devices, and `/stratoweave-api:layers` for the layers that
+`GET /layer/<index>` shows.
 
 NACM does not check the bootstrap user, from `auth.bootstrap_user` (see
 [The first user](users.md#the-first-user)), so that user can always read and
