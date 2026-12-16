@@ -54,6 +54,7 @@
     '/groups/new': 'New group',
     '/users': 'Users',
     '/users/new': 'Add user',
+    '/account': 'Account',
     '/config': 'Config',
     '/apply': 'Apply config'
   };
@@ -259,7 +260,9 @@
           <NavIcon name="refresh" size={16} /><span class="action-label">Refresh</span>
         </button>
         {#if access.user}
-          <span class="header-user">{access.user}</span>
+          <a class="btn btn-ghost btn-sm header-user" href="/account" title="Account" aria-label={`Account of ${access.user}`}>
+            <NavIcon name="users" size={16} /><span class="action-label">{access.user}</span>
+          </a>
         {/if}
         <!-- The top ends the session and answers with its login page. -->
         <form class="logout" method="post" action="/logout">
@@ -406,15 +409,18 @@
   }
 
   .header-user {
-    max-width: 16ch;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 20ch;
+  }
+
+  .header-user .action-label {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    padding-left: var(--sw-space-2);
-    border-left: 1px solid var(--sw-border-subtle);
-    font-size: var(--sw-text-xs);
-    color: var(--sw-text-muted);
   }
+
 
   .logout {
     display: contents;
@@ -422,7 +428,6 @@
 
   /* The breadcrumb needs the room more: the buttons keep their icons. */
   @media (max-width: 720px) {
-    .header-user,
     .action-label {
       display: none;
     }

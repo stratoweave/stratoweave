@@ -659,7 +659,8 @@ file, as the `just` recipes give it:
 A user has a role when the user's name is in the NACM group of that name. A
 user in no group has no access. The bootstrap user has full access. An admin
 adds and deletes users, and sets their role and password, on the Users page
-of the web UI. The web UI asks the top what the user may do, `GET /access`. It shows each user
+of the web UI. Each user changes their own password on the Account page,
+which their name at the top right opens. The web UI asks the top what the user may do, `GET /access`. It shows each user
 every page and button, with a lock on those that the user may not open or
 use, and tells a user in no group that the user has no role.
 

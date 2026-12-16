@@ -31,6 +31,9 @@ The top serves the UI only after a login, and keeps the login in a session
 cookie that the browser sends with every request (`src/lib/core/login.ts`). A
 `401` sends the tab to the login page, which comes back after the login. The
 header shows the user from `/access`, and Log out posts to `/logout`. The
+user's name in the header opens the Account page, whose Change password
+posts the current password and the bcrypt hash of the new one to
+`/password`. The
 login page is `build/login.html`, which `vite.login.config.ts` builds from
 `src/login.html` and `src/login.css`. The top serves it without a login, so
 it can load no other file: the build puts the CSS in the page, and the fonts

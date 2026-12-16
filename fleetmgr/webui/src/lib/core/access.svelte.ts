@@ -94,6 +94,7 @@ const mayReadUsers = () => may(USERS, 'read') && may(NACM, 'read');
 // page without a rule.
 const PAGES: Record<PageRouteId, () => boolean> = {
   '/': () => true,
+  '/account': () => true,
   '/apply': () => access.full,
   '/campaigns': () => may(SOFTWARE, 'read'),
   '/campaigns/[name]': () => may(SOFTWARE, 'read'),

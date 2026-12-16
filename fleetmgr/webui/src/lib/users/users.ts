@@ -2,6 +2,7 @@
 // /users takes only a hash of a password, so the browser makes a bcrypt hash.
 import { hash, truncates } from 'bcryptjs';
 
+import { withLogin } from '#lib/core/login.ts';
 import {
   getListEntryPath,
   restconfDelete,
@@ -85,6 +86,21 @@ export async function createUser(name: string, password: string, role: string): 
 export async function setPassword(name: string, password: string): Promise<void> {
   const user = { name, password: await hash(password, BCRYPT_COST) };
   await restconfPatchJson(getListEntryPath(USER_LIST_ROOT, name), wrapListEntryBody(USER_LIST_ROOT, user));
+}
+
+/** Change the password of the user who is logged in. The top checks the
+ * current password, and takes the hash of the new one: it never sees the new
+ * password. NACM does not check this write, so it needs no role. */
+export async function changeOwnPassword(current: string, password: string): Promise<void> {
+  const response = await withLogin()('/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ 'current-password': current, password: await hash(password, BCRYPT_COST) })
+  });
+  if (response.status === 403) throw new Error('The current password is wrong.');
+  if (!response.ok) {
+    throw new Error(`${(await response.text()) || response.statusText} (${response.status})`);
+  }
 }
 
 /** Leave user name in group role only, or in no group for ''. */

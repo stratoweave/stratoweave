@@ -397,6 +397,10 @@
 - The web UI has a Users page, where an admin adds and deletes users and
   sets their role and password. The browser makes the bcrypt hash of a
   password with `bcryptjs`, as `/users` takes no clear text.
+- Each user changes their own password on the web UI's Account page, which
+  their name in the header opens, also without a role. The browser sends
+  the current password and the bcrypt hash of the new one to
+  `POST /password`.
 
 ### Dependencies
 
