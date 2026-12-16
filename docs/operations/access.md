@@ -16,17 +16,22 @@ except these top-level nodes:
 - `/stratoweave-api:devices`, `/stratoweave-api:device-logs` and
   `/stratoweave-api:layers`: only a rule gives a user access to them
 
+When `/nacm` has no `write-default`, every write that no rule permits is
+denied. So set `write-default` to `permit` along with your first rules, to
+keep the writes of other users.
+
+The bootstrap user, from `auth.bootstrap_user` (see
+[The first user](users.md#the-first-user)), is not checked, so that user can
+always read and fix `/nacm`. RFC 8341 calls this the recovery session.
+Without a bootstrap user, put the first rules in a startup configuration
+file, which is not checked either.
+
 The nodes of the `stratoweave-api` module hold no data. In rules,
 `/stratoweave-api:devices` stands for the device managers,
 `/stratoweave-api:device-logs` for the log files and debug dumps of the
 devices, and `/stratoweave-api:layers` for the layers that
-`GET /layer/<index>` shows.
-
-NACM does not check the bootstrap user, from `auth.bootstrap_user` (see
-[The first user](users.md#the-first-user)), so that user can always read and
-fix `/nacm`. RFC 8341 calls this the recovery session. Without a bootstrap
-user, put the first rules in a startup configuration file. NACM does not
-check the startup configuration.
+`GET /layer/<index>` shows. So without a rule, only the bootstrap user reads
+the layers there; see [HTTP API](#http-api).
 
 ## Rules
 A user is a member of each group in `/nacm/groups` that lists the user's
@@ -84,21 +89,32 @@ L3VPNs of an application with the `l3vpn` module, but not delete them:
 </data>
 ```
 
+## HTTP API
+These routes of the HTTP API need these access operations on these top-level
+nodes. The other routes need at most a login:
+
+| Route | Top-level nodes | Access operations |
+|---|---|---|
+| `/restconf/data` and the paths below it | the nodes of the request | see [Rules](#rules) |
+| `GET /layer/<index>` | `/stratoweave-api:layers` | `read` |
+| `POST /tmf-api/ServiceActivationAndConfiguration/v4/service` | `/stratoweave-tmf:tmf-store` and the top-level node of the service | `create`, `update` |
+
+A request is checked before the server looks for its layer. So without
+`read`, an index that has no layer gets `403` too.
+
 ## Answers
-When NACM denies a RESTCONF write, the answer is `403`, with the top-level
+When a RESTCONF write is denied, the answer is `403`, with the top-level
 node in the text, such as `Access denied to stratoweave-users:users`. A read
 leaves out the top-level nodes that the user may not read, and a `GET` of
 such a node gets `404`.
 
-When NACM denies a TMF service `POST`, the answer is `403` with a JSON body,
-such as `{"error":"Access denied to stratoweave-tmf:tmf-store"}`. The user
-needs `create` and `update` on `/stratoweave-tmf:tmf-store` and on the
-top-level node of the service.
+When another HTTP API request is denied, the answer is `403` with a JSON
+body, such as `{"error":"Access denied to stratoweave-api:layers"}`.
 
-When NACM denies a NETCONF `edit-config`, the answer is an `rpc-error` with
-the `error-tag` `access-denied` and the same text. A `get` or `get-config`
-leaves out the top-level nodes that the user may not read. NACM does not
-check subscriptions, from `establish-subscription` or
-`create-subscription`, or the notifications that they send.
+When a NETCONF `edit-config` is denied, the answer is an `rpc-error` with
+the `error-tag` `access-denied` and the same text as over RESTCONF. A `get`
+or `get-config` leaves out the top-level nodes that the user may not read.
+Subscriptions, from `establish-subscription` or `create-subscription`, and
+the notifications that they send are not checked.
 
 The [audit log](audit.md) contains records of NACM checks.

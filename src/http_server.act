@@ -9,10 +9,12 @@ import audit
 import auth as swauth
 import device as swdev
 import device_log_api as swdevlog
+import http_access as swaccess
 import image_dir as swimg
 import image_file_api as swimgapi
 import login as swlogin
 import nacm as swnacm
+import northbound
 import restconf as swrestconf
 import static_assets as swstatic
 import tmf_api as swtmf_api
@@ -67,7 +69,7 @@ actor HttpServer(
     seconds without a request, and at the latest session_max_lifetime
     seconds after the login. user_check tells, at each request of a session,
     whether its user still exists.
-    NACM rules do not apply to RESTCONF requests from recovery_user.
+    NACM rules do not apply to requests from recovery_user.
     GET /access answers what NACM lets the user of a request do.
     """
     _ROUTER_CTX_DEVICE_KEY = "dev"
@@ -76,6 +78,8 @@ actor HttpServer(
     _login_page: ?bytes = static_assets.get(swlogin.PAGE_PATH) if static_assets is not None else None
     # The sessions of the logins on the login page, by id
     var _sessions: dict[str, swlogin.Session] = {}
+    # NACM for GET /access, GET /layer and the TMF API
+    _nacm_checker = swnacm.Checker(top_oper_schema, recovery_user)
 
     pure def _bind_response(respond: proc(int, dict[str, str], bytes) -> None) -> action(int, dict[str, str], bytes) -> None:
         def reply(status: int, headers: dict[str, str], body: bytes):
@@ -390,6 +394,13 @@ actor HttpServer(
             respond(400, {}, str(e).encode())
 
     def _router_handle_layer_get(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        """Answer the data of the layer at index idx. The user needs read on
+        /stratoweave-api:layers."""
+        denied = _nacm_checker.denied(northbound.read_nacm(cfs), swaccess.client(ctx).user, [(node=swaccess.LAYERS, operations=["read"])])
+        if denied is not None:
+            respond(403, {"Content-Type": "application/json"}, std.json.encode({"error": "Access denied to {denied.name}"}).encode())
+            return
+
         layer_idx = 0
         try:
             layer_idx = int(ctx.param("idx"))
@@ -581,19 +592,12 @@ actor HttpServer(
                 _end_session(sid, s, "logout" if s.expires > now else "expired")
         respond(303, {"Location": swlogin.LOGIN_PATH, "Cache-Control": "no-store"}, b"")
 
-    # NACM for GET /access and the TMF API
-    _nacm_checker = swnacm.Checker(top_oper_schema, recovery_user)
-
     def _router_handle_access(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         """Answer what NACM lets the user do."""
-        client = ctx.get("client")
-        if isinstance(client, audit.Client):
-            nacm = cfs.get_data(ygdata.FNode(swnacm.NACM), ttt.CONTENT_CONFIG)?.get_opt_cnt(swnacm.NACM)
-            access = _nacm_checker.access(nacm, client.user)
-            body = {"user": client.user, "full-access": access.full, "nodes": access.nodes}
-            respond(200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, std.json.encode(body).encode())
-        else:
-            respond(500, {}, b"No client in the request")
+        user = swaccess.client(ctx).user
+        access = _nacm_checker.access(northbound.read_nacm(cfs), user)
+        body = {"user": user, "full-access": access.full, "nodes": access.nodes}
+        respond(200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, std.json.encode(body).encode())
 
     http_router_root = http_router.Router()
     def serve(request: std.http.Request, respond: action(int, dict[str, str], bytes) -> None):

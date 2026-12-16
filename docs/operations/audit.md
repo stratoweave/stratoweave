@@ -16,7 +16,8 @@ their sessions, and of NACM checks on reads and writes. See
 | `Access denied` | `warning` | A write is denied |
 
 Each read or write over NETCONF or RESTCONF has one access record, and so
-does each service that a user adds over the TMF API.
+does each service that a user adds over the TMF API. Other requests to the
+[HTTP API](access.md#http-api) have no access record.
 
 ### Keys
 
