@@ -1,0 +1,1 @@
+import{ot as e}from"./CQ8F7TLF.js";var t=e({text:``});export{t};

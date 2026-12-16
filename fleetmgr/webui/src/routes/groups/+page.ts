@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import { groupRows } from '#lib/software/groups.ts';
@@ -7,8 +8,9 @@ import type { PageLoad } from './$types';
 
 // The groups come from the fleet, where devices name them, and from their
 // entries under /redundancy-groups.
-export const load: PageLoad = async ({ fetch, depends }) => {
+export const load: PageLoad = async ({ fetch, depends, route }) => {
   depends('data:groups');
+  await requirePage(fetch, route.id);
 
   try {
     const [fleet, groups] = await Promise.all([

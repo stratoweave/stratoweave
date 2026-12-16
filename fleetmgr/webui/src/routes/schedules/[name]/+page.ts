@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import { scheduleUsage } from '#lib/maintenance/schedule-form.ts';
@@ -13,8 +14,9 @@ import {
 
 import type { PageLoad } from './$types';
 
-export const load: PageLoad = async ({ fetch, depends, params }) => {
+export const load: PageLoad = async ({ fetch, depends, params, route }) => {
   depends('data:schedules');
+  await requirePage(fetch, route.id);
 
   try {
     const [schedules, fleet, software] = await Promise.all([

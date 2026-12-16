@@ -3,7 +3,7 @@
   import { flip } from 'svelte/animate';
   import { goto, invalidate } from '$app/navigation';
 
-  import { FLEET, GROUPS, mayChange } from '#lib/core/access.svelte.ts';
+  import { FLEET, GROUPS, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { leaveNotice, takeNotice } from '#lib/core/notice.ts';
   import { getListEntryPath, restconfDelete, restconfPatchJson } from '#lib/core/restconf/client.ts';
@@ -65,6 +65,9 @@
 
   let { name, members, otherGroups, campaignsOf, policy, hasEntry, deviceNames }: Props = $props();
 
+  // The members and their priorities are on the fleet's devices.
+  setAccessNode(FLEET);
+
   const uid = $props.id();
   // What the new group page that sent us here did.
   const notice = takeNotice();
@@ -86,8 +89,8 @@
     return order.map((n) => byName.get(n)).filter((d): d is Device => d !== undefined);
   });
   let paged = $derived(paginate(shown, page, PAGE_SIZE));
-  // The members and their priorities are on the fleet's devices.
-  let canMove = $derived(members.length > 1 && mayChange(FLEET));
+  let canMove = $derived(members.length > 1 && may(FLEET, 'update'));
+  let policyOp = $derived<'create' | 'update'>(hasEntry ? 'update' : 'create');
   let tbody = $state<HTMLElement | null>(null);
 
   onMount(() => {
@@ -467,7 +470,7 @@
   <div class="page-actions">
     {#if members.length > 0 || hasEntry}
       <AccessButton
-        node={FLEET}
+        op="delete"
         class="btn btn-secondary btn-danger-ghost"
         disabled={busy}
         onclick={() => (confirmDelete = true)}
@@ -565,7 +568,7 @@
                   aria-label={`Priority of ${member.name}`}
                   title="0 to 65535, lower goes first"
                   value={drafts.get(member.name) ?? String(member.priority)}
-                  readonly={busy || !mayChange(FLEET)}
+                  readonly={busy || !may(FLEET, 'update')}
                   aria-disabled={busy ? 'true' : undefined}
                   oninput={(e) => setDraft(member.name, e.currentTarget.value)}
                   onkeydown={(e) => {
@@ -596,7 +599,7 @@
               </td>
               <td class="col-action">
                 <AccessButton
-                  node={FLEET}
+                  op="delete"
                   class="btn btn-ghost btn-sm row-remove on-row"
                   aria-label={`Remove ${member.name}`}
                   disabled={busy}
@@ -612,7 +615,7 @@
     </div>
     <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (page = p)} />
   {/if}
-  <fieldset class="add-row plain" disabled={!mayChange(FLEET)}>
+  <fieldset class="add-row plain" disabled={!may(FLEET, 'create')}>
     <TokenSelect
       id={`${uid}-add`}
       options={addOptions}
@@ -626,7 +629,7 @@
       onchange={(next) => (adding = next)}
     >
       <AccessButton
-        node={FLEET}
+        op="create"
         class="btn btn-secondary"
         disabled={busy || !!addError || (adding.length === 0 && !addDraft.trim())}
         onclick={addMembers}
@@ -640,7 +643,7 @@
 
 <section class="card">
   <h2 class="panel-title" title="YANG: separation-policy, min-separation, failure-policy">Policy</h2>
-  <fieldset class="policy plain" disabled={!mayChange(GROUPS)}>
+  <fieldset class="policy plain" disabled={!may(GROUPS, policyOp)}>
     <span class="policy-label">Separation</span>
     <div>
       <div class="policy-row">
@@ -680,6 +683,7 @@
   <div class="policy-actions">
     <AccessButton
       node={GROUPS}
+      op={policyOp}
       class="btn btn-primary"
       disabled={busy || !policyChanged || minSeparation === null}
       onclick={savePolicy}

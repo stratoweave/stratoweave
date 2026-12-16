@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { goto } from '$app/navigation';
 
-  import { SOFTWARE, mayChange } from '#lib/core/access.svelte.ts';
+  import { SOFTWARE, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
@@ -80,6 +80,8 @@
   const FAILED_LIMIT = 200;
 
   let { data }: PageProps = $props();
+
+  setAccessNode(SOFTWARE);
 
   let busy = $state(false);
   let actionError = $state('');
@@ -805,17 +807,17 @@
     </div>
     <div class="page-actions">
       <AccessButton
-        node={SOFTWARE}
+        op="delete"
         class="btn btn-secondary btn-danger-ghost"
         disabled={busy}
         onclick={() => (confirmAction = 'delete')}
       >
         Delete
       </AccessButton>
-      <AccessLink class="btn btn-secondary" href={`${campaignHref(campaign.name)}/add`}>Add devices</AccessLink>
+      <AccessLink class="btn btn-secondary" href={`${campaignHref(campaign.name)}/add`} route="/campaigns/[name]/add">Add devices</AccessLink>
       {#if campaign.adminState === 'plan'}
         <AccessButton
-          node={SOFTWARE}
+          op="update"
           class="btn btn-primary"
           disabled={busy}
           onclick={() => (confirmAction = 'run')}
@@ -825,7 +827,7 @@
       {:else if completed === null}
         <!-- A complete campaign writes nothing more to its devices. -->
         <AccessButton
-          node={SOFTWARE}
+          op="update"
           class="btn btn-secondary"
           disabled={busy}
           onclick={() => (confirmAction = 'plan')}
@@ -930,7 +932,7 @@
         </h2>
         {#if retryable.length > 0}
           <AccessButton
-            node={SOFTWARE}
+            op="update"
             class="btn btn-secondary btn-sm"
             disabled={busy}
             title={retryable.length === 1
@@ -975,7 +977,7 @@
             {schedules}
             draft={planningForm}
             errors={planningErrors}
-            disabled={planningSaving || !mayChange(SOFTWARE)}
+            disabled={planningSaving || !may(SOFTWARE, 'update')}
             installSeconds={planInstallSeconds(campaign.plan)}
             betweenNow={campaign.prepareBetween === null ? (campaign.plan?.prepareBetween ?? null) : null}
             capNow={campaign.prepareMaxBandwidth === null ? (campaign.plan?.prepareMaxBandwidth ?? null) : null}
@@ -1010,7 +1012,7 @@
               Reset
             </button>
             <AccessButton
-              node={SOFTWARE}
+              op="update"
               class="btn btn-primary"
               disabled={planningSaving || !planningDirty}
               onclick={savePlanning}
@@ -1174,7 +1176,7 @@
             <button class="link-button" type="button" disabled={busy} onclick={clearSelection}>Clear</button>
             <span class="spacer"></span>
             <AccessButton
-              node={SOFTWARE}
+              op="delete"
               class="btn btn-secondary btn-danger-ghost btn-sm"
               disabled={busy}
               onclick={() => (confirmAction = 'remove')}

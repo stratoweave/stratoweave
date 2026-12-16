@@ -391,6 +391,9 @@
   image settings, upload image files and resync devices. `just demo`
   starts with the roles and adds the users `operator` and `viewer`, each
   with its name as the password.
+- The web UI has a Users page, where an admin adds and deletes users and
+  sets their role and password. The browser makes the bcrypt hash of a
+  password with `bcryptjs`, as `/users` takes no clear text.
 
 ### Dependencies
 

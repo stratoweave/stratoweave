@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { getListEntryPath, restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import { campaignsByImage } from '#lib/software/image-tree.ts';
@@ -17,8 +18,9 @@ import type { PageLoad } from './$types';
 // The list and the models the devices report feed the form's suggestions.
 // The campaigns that name the image and the device models are shown when
 // they can be read.
-export const load: PageLoad = async ({ fetch, depends, params }) => {
+export const load: PageLoad = async ({ fetch, depends, params, route }) => {
   depends('data:images');
+  await requirePage(fetch, route.id);
 
   try {
     const [entry, list, campaigns, fleetModels] = await Promise.all([

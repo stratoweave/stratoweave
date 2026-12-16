@@ -29,7 +29,9 @@ export const NAVIGATION: PaletteEntry[] = [
   { id: 'nav:groups', label: 'Redundancy groups', href: '/groups' },
   { id: 'nav:groups:new', label: 'New group', href: '/groups/new' },
   { id: 'nav:schedules', label: 'Schedules', href: '/schedules' },
-  { id: 'nav:schedules:new', label: 'New schedule', href: '/schedules/new' }
+  { id: 'nav:schedules:new', label: 'New schedule', href: '/schedules/new' },
+  { id: 'nav:users', label: 'Users', href: '/users' },
+  { id: 'nav:users:new', label: 'Add user', href: '/users/new' }
 ];
 
 export interface PaletteSource {

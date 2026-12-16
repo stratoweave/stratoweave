@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { goto, invalidate } from '$app/navigation';
 
-  import { SOFTWARE } from '#lib/core/access.svelte.ts';
+  import { SOFTWARE, setAccessNode } from '#lib/core/access.svelte.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
@@ -38,6 +38,8 @@
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
+
+  setAccessNode(SOFTWARE);
   // null until their reads are in; a poll keeps what is shown until then.
   let deviceLoad = $state.raw<Awaited<typeof data.device> | null>(null);
   let campaignLoad = $state.raw<Awaited<typeof data.campaign> | null>(null);
@@ -226,7 +228,7 @@
       <StatusPill status={row.status} raw={row.raw} rollbackFailed={rollbackFailed(row)} />
       <div class="page-actions">
         <AccessButton
-          node={SOFTWARE}
+          op="delete"
           class="btn btn-secondary btn-danger-ghost"
           disabled={busy}
           onclick={() => (confirmAction = 'remove')}
@@ -235,12 +237,12 @@
         </AccessButton>
         {#if device !== null}
           {#if mayPrepareAgain(campaign)}
-            <AccessButton node={SOFTWARE} class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'prepare')}>
+            <AccessButton op="update" class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'prepare')}>
               Prepare again
             </AccessButton>
           {/if}
           {#if mayTryAgain(row, campaign.attempt)}
-            <AccessButton node={SOFTWARE} class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'try')}>
+            <AccessButton op="update" class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'try')}>
               Try again
             </AccessButton>
           {/if}

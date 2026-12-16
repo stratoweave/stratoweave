@@ -5,7 +5,7 @@
   // only what the edits changed, into the entry as stored at the save.
   import type { Snippet } from 'svelte';
 
-  import { FLEET, mayChange } from '#lib/core/access.svelte.ts';
+  import { FLEET, may } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
@@ -518,7 +518,7 @@
   </div>
 
   {#if view === 'form'}
-    <fieldset class="form plain" disabled={!mayChange(FLEET)}>
+    <fieldset class="form plain" disabled={!may(FLEET, 'update')}>
       {@render section('General', '', general)}
       <DeviceConnectionFields {...fieldsOf('connection')} {section} />
       {@render section('File transfer', '/fleet/device/file-transfer', transfer)}
@@ -546,7 +546,7 @@
         aria-describedby={`${jsonError ? `${uid}-json-error ` : ''}${uid}-json-tip`}
         value={text}
         disabled={saving}
-        readonly={!mayChange(FLEET)}
+        readonly={!may(FLEET, 'update')}
         oninput={(e) => {
           jsonText = e.currentTarget.value;
           message = null;
@@ -574,7 +574,7 @@
     </div>
     <div class="actions">
       <button class="btn btn-secondary" type="button" disabled={saving || !changed} onclick={reset}>Reset</button>
-      <AccessButton node={FLEET} class="btn btn-primary" disabled={saving || !changed} onclick={save}>
+      <AccessButton op="update" class="btn btn-primary" disabled={saving || !changed} onclick={save}>
         {saving ? 'Saving…' : 'Save'}
       </AccessButton>
     </div>

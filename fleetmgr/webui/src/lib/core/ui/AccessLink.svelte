@@ -1,15 +1,22 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { ClassValue } from 'svelte/elements';
+  import type { PageRouteId } from '$app/types';
 
   import { LOCKED, access, mayOpen } from '#lib/core/access.svelte.ts';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
 
-  // A link, or a locked span when the user may not open the page.
-  let { href, class: className, children }: { href: string; class?: ClassValue; children: Snippet } = $props();
+  // A link, or a locked span when the user may not open the page. An href
+  // with parameters names its route.
+  let {
+    href,
+    route,
+    class: className,
+    children
+  }: { href: string; route?: PageRouteId; class?: ClassValue; children: Snippet } = $props();
 </script>
 
-{#if !access.loaded || mayOpen(href)}
+{#if !access.loaded || mayOpen(route ?? href)}
   <a {href} class={className}>{@render children()}</a>
 {:else}
   <span class={[className, 'locked']} aria-disabled="true" title={LOCKED}>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
 
-  import { FLEET, mayChange } from '#lib/core/access.svelte.ts';
+  import { FLEET, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { takeNotice } from '#lib/core/notice.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
@@ -36,6 +36,8 @@
   const PAGE_SIZE = 100;
 
   let { data }: PageProps = $props();
+
+  setAccessNode(FLEET);
   // null until the first fleet read is in.
   let fleet = $state.raw<Awaited<typeof data.fleet> | null>(null);
   onLoaded(() => data.fleet, (value) => (fleet = value));
@@ -443,7 +445,7 @@
   <!-- Both check the names against the list, so they need it. -->
   <div class="page-actions">
     <AccessButton
-      node={FLEET}
+      op="create"
       class="btn btn-secondary"
       onclick={openImport}
       disabled={loading || !!fleet?.loadError || saving || applying}
@@ -452,7 +454,7 @@
     </AccessButton>
     <AccessButton
       bind:element={addButton}
-      node={FLEET}
+      op="create"
       class="btn btn-primary"
       onclick={openNew}
       disabled={loading || !!fleet?.loadError || saving || applying}
@@ -788,7 +790,7 @@
                 {/if}
                 <td class="col-action">
                   <AccessButton
-                    node={FLEET}
+                    op="delete"
                     class="btn btn-ghost btn-sm row-remove on-row"
                     aria-label={`Remove ${device.name}`}
                     disabled={saving || deleting || applying}
@@ -822,7 +824,7 @@
           id="bind-choice"
           class="select compact"
           bind:value={bindChoice}
-          disabled={applying || !mayChange(FLEET)}
+          disabled={applying || !may(FLEET, 'update')}
           onchange={() => (bindError = '')}
         >
           <option value="" disabled>choose…</option>
@@ -844,7 +846,7 @@
           </button>
         {:else}
           <AccessButton
-            node={FLEET}
+            op="update"
             class="btn btn-primary btn-sm"
             disabled={applying || !bindPlan || bindPlan.change.length === 0}
             onclick={() => (confirmBind = true)}

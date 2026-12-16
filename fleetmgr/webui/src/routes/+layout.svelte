@@ -5,7 +5,7 @@
   import { navigating, page } from '$app/state';
   import { onMount, type Snippet } from 'svelte';
 
-  import { NO_ROLE, access, loadAccess, mayOpen } from '#lib/core/access.svelte.ts';
+  import { LOCKED_PAGE, NO_ROLE, access, mayOpen, readAccess, rereadAccess } from '#lib/core/access.svelte.ts';
   import CommandPalette from '#lib/core/command-palette/CommandPalette.svelte';
   import { pageLabel } from '#lib/core/page-label.svelte.ts';
   import { reload } from '#lib/core/reload.ts';
@@ -20,7 +20,7 @@
   let paletteOpen = $state(false);
 
   onMount(() => {
-    void loadAccess();
+    void readAccess();
   });
   let nav: HTMLElement | null = $state(null);
   let moreBefore = $state(false);
@@ -52,17 +52,20 @@
     '/schedules/freezes': 'Freeze dates',
     '/groups': 'Redundancy groups',
     '/groups/new': 'New group',
+    '/users': 'Users',
+    '/users/new': 'Add user',
     '/config': 'Config',
     '/apply': 'Apply config'
   };
   // Detail pages sit under their list: /campaigns/<name>, /devices/<name>,
-  // /images/<name>, /schedules/<name>, /groups/<name>.
+  // /images/<name>, /schedules/<name>, /groups/<name>, /users/<name>.
   const PARENTS: Record<string, string> = {
     '/campaigns/': 'Campaigns',
     '/images/': 'Images',
     '/devices/': 'Devices',
     '/schedules/': 'Schedules',
-    '/groups/': 'Redundancy groups'
+    '/groups/': 'Redundancy groups',
+    '/users/': 'Users'
   };
   // A device as a campaign shows it sits under that campaign, and so does
   // the page that adds devices to it.
@@ -221,6 +224,10 @@
       </div>
       <div class="nav-section">
         <div class="nav-section-label">Configuration</div>
+        <AccessLink class={['nav-item', { active: activePathname.startsWith('/users') }]} href="/users">
+          <span class="nav-icon"><NavIcon name="users" /></span>
+          Users
+        </AccessLink>
         <AccessLink class={['nav-item', { active: activePathname === '/config' }]} href="/config">
           <span class="nav-icon"><NavIcon name="config" /></span>
           Config
@@ -272,15 +279,15 @@
         <div class="page-enter">
           {#if !access.loaded}
             {#if access.error}
-              <LoadError message={access.error} onretry={() => loadAccess()} />
+              <LoadError message={access.error} onretry={() => rereadAccess()} />
             {/if}
-          {:else if mayOpen(currentPathname)}
+          {:else if page.route.id === null || mayOpen(page.route.id)}
             {@render children?.()}
           {:else}
             <section class="card">
               <div class="empty-state">
                 <span class="lock"><NavIcon name="lock" size={14} /></span>
-                {access.none ? NO_ROLE : 'Your role cannot open this page.'}
+                {access.none ? NO_ROLE : LOCKED_PAGE}
               </div>
             </section>
           {/if}

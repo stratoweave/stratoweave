@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import { fetchCampaignEntry } from '#lib/software/counters.ts';
@@ -40,7 +41,10 @@ async function loadInventory(name: string, fetch: typeof globalThis.fetch) {
 }
 
 // Not awaited: the page shows at once and fills in when the reads are in.
-export const load: PageLoad = ({ fetch, params }) => ({
-  name: params.name,
-  inventory: loadInventory(params.name, fetch)
-});
+export const load: PageLoad = async ({ fetch, params, route }) => {
+  await requirePage(fetch, route.id);
+  return {
+    name: params.name,
+    inventory: loadInventory(params.name, fetch)
+  };
+};

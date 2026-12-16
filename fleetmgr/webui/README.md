@@ -43,9 +43,12 @@ and the logo in the CSS.
   user has full access (`access.svelte.ts`). It shows every page and
   button. Those that the user may not open or use get a lock and do
   nothing (`AccessLink.svelte`, `AccessButton.svelte`); the forms of a user
-  who may only read are disabled. A page the user may not open says so,
-  and a user who may open no page is told that the user has no role. NACM
-  refuses the rest of RESTCONF anyway.
+  who may only read are disabled. What each page needs is in
+  `access.svelte.ts` by route id, and the page's load checks it before it
+  reads. A page sets the node that its buttons change once, with
+  `setAccessNode`, and each button names its operation. A page the user
+  may not open says so, and a user who may open no page is told that the
+  user has no role. NACM refuses the rest of RESTCONF anyway.
 - Creates and updates PATCH `/restconf/data` with module-qualified
   wrappers: `"fleetmgr:fleet"` for inventory (devices),
   `"software:software"` for campaigns. The backend rejects a PATCH whose
@@ -397,6 +400,14 @@ and the logo in the CSS.
   as typed, so it merges. An XML body without a `<data>` root gets one:
   the top answers 204 to a bare top-level element and drops it. So the
   page takes what the Config page shows, in JSON or XML.
+- The Users page lists the names in `/users` (`fields=user(name)`) and
+  each user's role: the NACM groups that list the user. Add user PATCHes
+  `/restconf/data` with the user and its group. A change of role PUTs each
+  group that the user leaves or joins. Delete takes the user out of its
+  groups first, so a later user of that name gets no old role. The browser
+  hashes a password with `bcryptjs` (bcrypt, cost 10), as `/users` takes no
+  clear text. The logged-in user cannot delete itself or change its own
+  role.
 
 ## Campaigns
 

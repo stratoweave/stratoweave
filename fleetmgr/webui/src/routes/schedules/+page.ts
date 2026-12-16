@@ -1,3 +1,4 @@
+import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
 import {
@@ -35,8 +36,9 @@ async function loadUsage(fetch: typeof globalThis.fetch) {
 
 // Not awaited, and the schedules apart and first: the calendar shows
 // before the schedule bindings, which take over 1 s at 100k devices.
-export const load: PageLoad = ({ fetch, depends }) => {
+export const load: PageLoad = async ({ fetch, depends, route }) => {
   depends('data:schedules');
+  await requirePage(fetch, route.id);
   const schedules = loadSchedules(fetch);
   return { schedules, usage: loadUsage(fetch) };
 };
