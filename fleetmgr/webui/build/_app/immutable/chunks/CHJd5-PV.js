@@ -1,0 +1,1 @@
+import{ot as e}from"./BOZVprvP.js";var t=e({text:``});export{t};
