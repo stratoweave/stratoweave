@@ -21,13 +21,17 @@ export const REDUNDANCY_GROUP_LIST_ROOT = `${REDUNDANCY_GROUPS_ROOT}/redundancy-
 // Smaller reads with the RFC 8040 fields parameter. A list entry with
 // nothing selected in it is left out, so a read that needs every entry
 // selects its key. Pages that share one of these share its cached read.
+const DEVICE_STATE_FIELDS = 'state(connected;platform(model;version;serial-number))';
 /** A device entry as parseDevice reads it: no credentials or mock
  * settings, which are most of it, and of its state only the platform and
  * whether it can be reached. */
-export const DEVICE_FIELDS =
-  'name;type;description;schedule;address(address;port);redundancy-group;redundancy-priority;state(connected;platform(model;version;serial-number))';
+export const DEVICE_FIELDS = `name;type;description;schedule;address(address;port);redundancy-group;redundancy-priority;${DEVICE_STATE_FIELDS}`;
 /** The fleet as parseFleet reads it. */
 export const FLEET_LIST = `${FLEET_ROOT}?fields=device(${DEVICE_FIELDS})`;
+/** What the fleet's devices report, which the devices page reads every
+ * FLEET_STATES_MS. */
+export const FLEET_STATES = `${FLEET_ROOT}?fields=device(name;${DEVICE_STATE_FIELDS})`;
+export const FLEET_STATES_MS = 10_000;
 /** The models the fleet's devices report, for the image forms. */
 export const FLEET_MODELS = `${FLEET_ROOT}?fields=device(state/platform/model)`;
 /** The model each device reports, for members whose status row has none. */
@@ -781,6 +785,18 @@ function firstAddress(entry: { address?: AddressJson[] }): string {
   return typeof first.port === 'number' ? `${first.address}:${first.port}` : first.address;
 }
 
+/** What a device reports. */
+type DeviceState = Pick<Device, 'model' | 'version' | 'serialNumber' | 'connection'>;
+
+function parseDeviceState(state: DeviceJson['state']): DeviceState {
+  return {
+    model: state?.platform?.model ?? '',
+    version: state?.platform?.version ?? '',
+    serialNumber: state?.platform?.['serial-number'] ?? '',
+    connection: parseConnection(state?.connected)
+  };
+}
+
 function parseDevice(entry: DeviceJson): Device {
   return {
     name: entry.name,
@@ -789,10 +805,7 @@ function parseDevice(entry: DeviceJson): Device {
     schedule: entry.schedule ?? '',
     address: firstAddress(entry),
     hosts: (entry.address ?? []).flatMap((a) => a.address ?? []),
-    model: entry.state?.platform?.model ?? '',
-    version: entry.state?.platform?.version ?? '',
-    serialNumber: entry.state?.platform?.['serial-number'] ?? '',
-    connection: parseConnection(entry.state?.connected),
+    ...parseDeviceState(entry.state),
     groups: entry['redundancy-group'] ?? [],
     priority: entry['redundancy-priority'] === undefined ? DEFAULT_PRIORITY : num(entry['redundancy-priority'])
   };
@@ -985,6 +998,31 @@ export function parseStateNode(json: unknown): StateParts | null {
 export function parseFleet(json: unknown): { devices: Device[] } {
   const fleet = (json as DataTreeJson)?.['fleetmgr:fleet'];
   return { devices: (fleet?.device ?? []).map(parseDevice) };
+}
+
+/** The devices with what a GET of FLEET_STATES says that they report; the
+ * same array when nothing changed. */
+export function withStates(devices: Device[], json: unknown): Device[] {
+  const states = new Map<string, DeviceState>();
+  for (const d of (json as DataTreeJson)?.['fleetmgr:fleet']?.device ?? []) {
+    states.set(d.name, parseDeviceState(d.state));
+  }
+  let changed = false;
+  const next = devices.map((d) => {
+    const s = states.get(d.name);
+    if (
+      !s ||
+      (s.connection === d.connection &&
+        s.version === d.version &&
+        s.model === d.model &&
+        s.serialNumber === d.serialNumber)
+    ) {
+      return d;
+    }
+    changed = true;
+    return { ...d, ...s };
+  });
+  return changed ? next : devices;
 }
 
 /** The models in a GET of FLEET_MODELS, with how many devices report each,

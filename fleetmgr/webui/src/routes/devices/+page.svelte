@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { goto, snapshot } from '$app/navigation';
 
   import { FLEET, may, setAccessNode } from '#lib/core/access.svelte.ts';
@@ -7,6 +7,7 @@
   import { listView } from '#lib/core/list-view.svelte.ts';
   import { takeNotice } from '#lib/core/notice.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
+  import { createPoller } from '#lib/core/polling/poller.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import ColumnMenu from '#lib/core/ui/ColumnMenu.svelte';
@@ -17,14 +18,22 @@
   import FieldText from '#lib/core/ui/FieldText.svelte';
   import Section from '#lib/core/ui/Section.svelte';
   import SortButton from '#lib/core/ui/SortButton.svelte';
-  import { getListEntryPath, restconfDelete, restconfPatchJson } from '#lib/core/restconf/client.ts';
+  import { getListEntryPath, restconfDelete, restconfGetOrNull, restconfPatchJson } from '#lib/core/restconf/client.ts';
   import { bindPatch, unbindDevice } from '#lib/maintenance/binding.ts';
   import { SCHEDULE_COLOR_OTHER, scheduleColors } from '#lib/maintenance/palette.ts';
   import SshField from '#lib/software/SshField.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
   import { COLUMNS, compareText, sortDevices, type Column, type ColumnKey } from '#lib/software/device-columns.ts';
   import { CONNECTION_LABEL, connectionState } from '#lib/software/device-state.ts';
-  import { DATA_ROOT, FLEET_DEVICE_LIST_ROOT, parseFleet, type Device } from '#lib/software/model.ts';
+  import {
+    DATA_ROOT,
+    FLEET_DEVICE_LIST_ROOT,
+    FLEET_STATES,
+    FLEET_STATES_MS,
+    parseFleet,
+    withStates,
+    type Device
+  } from '#lib/software/model.ts';
   import { nameMatcher, searchTexts } from '#lib/software/selection.ts';
   import {
     IMPORT_BATCH,
@@ -52,6 +61,17 @@
   // at 100k devices); the next load replaces it.
   let devices = $derived(fleet?.devices ?? []);
   let schedules = $derived(fleet?.schedules ?? []);
+
+  // Not only the connection: a device has no model until it connects, and
+  // an upgrade changes its version.
+  onMount(() => {
+    const poller = createPoller(async () => {
+      const states = await restconfGetOrNull<unknown>(FLEET_STATES);
+      devices = withStates(devices, states);
+    }, FLEET_STATES_MS);
+    poller.start();
+    return () => poller.stop();
+  });
 
   let draft = $state<NewDeviceInput | null>(null);
   let importOpen = $state(false);

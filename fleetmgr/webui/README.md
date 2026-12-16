@@ -180,7 +180,8 @@ and the logo in the CSS.
   platform, 14 MB at 100k devices) is cached in the browser for 30 s and
   shared by the devices, groups and new-campaign pages and the search. A
   write through the RESTCONF client drops the cache and Refresh bypasses
-  it; changes made elsewhere show when it expires.
+  it; changes made elsewhere show when it expires. The devices page takes
+  a cached list only up to 10 s old.
 - The campaigns, schedules and groups pages read the campaigns with
   `content=config` (RFC 8040), which leaves out the published state: the
   device rows and the plan, most of the subtree once a campaign has
@@ -203,7 +204,10 @@ and the logo in the CSS.
   than the page's last write, or for another campaign is dropped. The list
   page GETs the counters of up to six running campaigns every 2 s,
   busy ones first, and reloads the list every 30 s; a polled counter shows
-  only while it is newer than the reload. Nothing ever polls
+  only while it is newer than the reload. The devices page GETs
+  `state/connected` and the platform of every device every 10 s, which
+  takes the top about 0.1 s at 10k devices and 0.8 s at 100k, and keeps the
+  rest of its list as loaded. Nothing ever polls
   `GET /restconf/data` — it also hauls the full yang-library.
 - Schedules are the shared `maintenance:schedules` entries: a name, a
   `utc-offset` in minutes and a `window` list keyed by a numeric `id`.

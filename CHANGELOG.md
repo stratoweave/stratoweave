@@ -425,7 +425,9 @@
 - The web UI's devices page filters by software version and connection,
   and searches addresses, serial numbers and descriptions besides names.
   Any column sorts, and a button next to the filters picks the ones to
-  show. New campaign starts a campaign with the selected devices.
+  show. New campaign starts a campaign with the selected devices. The
+  connection, model, version and serial number of each device refresh every
+  10 seconds.
 
 ### Dependencies
 

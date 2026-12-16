@@ -1,7 +1,15 @@
 import { requirePage } from '#lib/core/access.svelte.ts';
 import { errorText } from '#lib/core/errors.ts';
 import { restconfGetCachedOrNull, restconfGetOrNull } from '#lib/core/restconf/client.ts';
-import { FLEET_LIST, SCHEDULES_ROOT, parseFleet, parseSchedules, type Device, type Schedule } from '#lib/software/model.ts';
+import {
+  FLEET_LIST,
+  FLEET_STATES_MS,
+  SCHEDULES_ROOT,
+  parseFleet,
+  parseSchedules,
+  type Device,
+  type Schedule
+} from '#lib/software/model.ts';
 
 import type { PageLoad } from './$types';
 
@@ -10,10 +18,11 @@ async function loadFleet(
 ): Promise<{ devices: Device[]; schedules: Schedule[]; loadError: string }> {
   try {
     // The small read first: the top answers GETs one at a time, and the
-    // fleet list takes over 3 s at 100k devices.
+    // fleet list takes about 1 s at 100k devices. A cached list older than
+    // the page's poll would take back what the poll showed.
     const [schedules, fleet] = await Promise.all([
       restconfGetOrNull<unknown>(SCHEDULES_ROOT, fetch),
-      restconfGetCachedOrNull<unknown>(FLEET_LIST, fetch)
+      restconfGetCachedOrNull<unknown>(FLEET_LIST, fetch, FLEET_STATES_MS)
     ]);
     return { devices: parseFleet(fleet).devices, schedules: parseSchedules(schedules), loadError: '' };
   } catch (loadError) {
