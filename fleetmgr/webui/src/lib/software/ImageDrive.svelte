@@ -8,6 +8,7 @@
   import ActionMenu, { type MenuItem } from '#lib/core/ui/ActionMenu.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
+  import SortButton from '#lib/core/ui/SortButton.svelte';
   import DriveIcon from '#lib/software/DriveIcon.svelte';
   import FolderPicker from '#lib/software/FolderPicker.svelte';
   import { deleteEntries, moveEntries, type Move } from '#lib/software/image-drive.ts';
@@ -609,30 +610,7 @@
             </th>
             {#each COLUMNS as c (c.key)}
               <th class={`col-${c.key}`} aria-sort={ariaSort(c.key)}>
-                <button class="sort" class:active={c.key === sortKey} type="button" onclick={() => sortBy(c.key)}>
-                  {c.label}
-                  <svg
-                    class="arrow"
-                    width="10"
-                    height="10"
-                    viewBox="0 0 10 10"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                    focusable="false"
-                  >
-                    {#if c.key !== sortKey}
-                      <path d="m3 4 2-2 2 2M3 6l2 2 2-2" />
-                    {:else if ascending}
-                      <path d="m2.5 6.5 2.5-2.5 2.5 2.5" />
-                    {:else}
-                      <path d="m2.5 3.5 2.5 2.5 2.5-2.5" />
-                    {/if}
-                  </svg>
-                </button>
+                <SortButton label={c.label} order={ariaSort(c.key)} onclick={() => sortBy(c.key)} />
               </th>
             {/each}
             <th class="col-action"><span class="sr-only">Actions</span></th>
@@ -1007,34 +985,6 @@
     text-align: right;
   }
 
-  .sort {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0;
-    border: none;
-    background: none;
-    font: inherit;
-    letter-spacing: inherit;
-    text-transform: inherit;
-    color: inherit;
-    cursor: pointer;
-  }
-
-  .sort:hover,
-  .sort.active {
-    color: var(--sw-text-primary);
-  }
-
-  .arrow {
-    flex-shrink: 0;
-    color: var(--sw-text-muted);
-  }
-
-  .sort.active .arrow {
-    color: var(--sw-accent);
-  }
-
   tbody tr.selected td {
     background: var(--sw-accent-glow);
   }
@@ -1194,10 +1144,6 @@
   }
 
   @media (pointer: coarse) {
-    .sort {
-      min-height: 32px;
-    }
-
     .entry-name {
       display: inline-block;
       padding: 6px 0;

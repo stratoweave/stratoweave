@@ -9,19 +9,23 @@
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import AccessLink from '#lib/core/ui/AccessLink.svelte';
+  import ColumnMenu from '#lib/core/ui/ColumnMenu.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
   import FieldFile from '#lib/core/ui/FieldFile.svelte';
   import FieldText from '#lib/core/ui/FieldText.svelte';
   import Section from '#lib/core/ui/Section.svelte';
+  import SortButton from '#lib/core/ui/SortButton.svelte';
   import { getListEntryPath, restconfDelete, restconfPatchJson } from '#lib/core/restconf/client.ts';
   import { bindPatch, unbindDevice } from '#lib/maintenance/binding.ts';
   import { SCHEDULE_COLOR_OTHER, scheduleColors } from '#lib/maintenance/palette.ts';
   import SshField from '#lib/software/SshField.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
+  import { COLUMNS, compareText, sortDevices, type Column, type ColumnKey } from '#lib/software/device-columns.ts';
+  import { CONNECTION_LABEL, connectionState } from '#lib/software/device-state.ts';
   import { DATA_ROOT, FLEET_DEVICE_LIST_ROOT, parseFleet, type Device } from '#lib/software/model.ts';
-  import { nameMatcher } from '#lib/software/selection.ts';
+  import { nameMatcher, searchTexts } from '#lib/software/selection.ts';
   import {
     IMPORT_BATCH,
     chunk,
@@ -77,11 +81,22 @@
     search: string;
     type: string | null;
     model: string | null;
+    version: string | null;
+    connection: string | null;
     schedule: string | null;
     group: string | null;
   };
-  const NO_FILTERS: Filters = { search: '', type: null, model: null, schedule: null, group: null };
-  const view = listView<Filters & { page: number }>({ ...NO_FILTERS, page: 1 });
+  const NO_FILTERS: Filters = {
+    search: '',
+    type: null,
+    model: null,
+    version: null,
+    connection: null,
+    schedule: null,
+    group: null
+  };
+  const view = listView<Filters & { sort: string; page: number }>({ ...NO_FILTERS, sort: 'name', page: 1 });
+  let filtering = $derived(Object.entries(NO_FILTERS).some(([name, none]) => view[name as keyof Filters] !== none));
 
   interface Option {
     value: string;
@@ -90,13 +105,25 @@
 
   /** What a select offers: the devices' values, and the one picked, which
    * no device may have any more. '' goes first, as `none`. */
-  function options(values: string[], picked: string | null, none: string): Option[] {
+  function options(values: string[], picked: string | null, none: string, compare = compareText): Option[] {
     const all = new Set(picked === null ? values : [...values, picked]);
-    return [...all].sort().map((value) => ({ value, text: value || none }));
+    return [...all]
+      .sort((a, b) => (a && b ? compare(a, b) : a ? 1 : -1))
+      .map((value) => ({ value, text: value || none }));
   }
 
+  // With one type there is nothing to pick, so its filter does not show.
   let types = $derived(options(devices.map((d) => d.type), view.type, 'no type'));
   let models = $derived(options(devices.map((d) => d.model), view.model, 'unknown model'));
+  // The newest first.
+  let versions = $derived(
+    options(devices.map((d) => d.version), view.version, 'unknown version', (a, b) => compareText(b, a))
+  );
+  const NOT_CONNECTED = 'not-connected';
+  const CONNECTIONS: Option[] = [
+    { value: NOT_CONNECTED, text: 'not connected' },
+    ...Object.entries(CONNECTION_LABEL).map(([value, text]) => ({ value, text }))
+  ];
   let scheduleNames = $derived(schedules.map((s) => s.name));
   let knownSchedules = $derived(new Set(scheduleNames));
   let colors = $derived(scheduleColors(scheduleNames));
@@ -112,15 +139,18 @@
   let hasGroups = $derived(groupOptions.length > 1);
 
   // The API returns devices in no particular order; ranges and pages need one.
-  let sorted = $derived([...devices].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)));
+  let byName = $derived(sortDevices(devices, 'name'));
+  let sorted = $derived(view.sort === 'name' ? byName : sortDevices(byName, view.sort));
+  let found = $derived(nameMatcher(view.search.trim()));
   let filtered = $derived.by(() => {
-    const { type, model, schedule, group } = view;
-    const matchName = nameMatcher(view.search.trim());
+    const { type, model, version, connection, schedule, group } = view;
     return sorted.filter(
       (d) =>
-        matchName(d.name) &&
+        searchTexts(d).some(found) &&
         (type === null || d.type === type) &&
         (model === null || d.model === model) &&
+        (version === null || d.version === version) &&
+        (connection === null || connectionMatches(d, connection)) &&
         (schedule === null || d.schedule === schedule) &&
         (group === null || (group ? d.groups.includes(group) : d.groups.length === 0))
     );
@@ -128,11 +158,64 @@
   let paged = $derived(paginate(filtered, view.page, PAGE_SIZE));
   let visible = $derived(paged.rows);
 
-  // The button goes with the empty result; focus stays in the filters.
+  function connectionMatches(device: Device, filter: string): boolean {
+    const state = connectionState(device.connection);
+    return filter === NOT_CONNECTED ? state !== 'connected' : state === filter;
+  }
+
+  // The button goes with the last filter; focus stays in the filters.
   async function clearFilters(): Promise<void> {
     Object.assign(view, NO_FILTERS, { page: 1 });
     await tick();
     filterInput?.focus();
+  }
+
+  function order(key: string): 'ascending' | 'descending' | 'none' {
+    return view.sort === key ? 'ascending' : view.sort === `-${key}` ? 'descending' : 'none';
+  }
+
+  function sortBy(key: string): void {
+    view.sort = order(key) === 'ascending' ? `-${key}` : key;
+    view.page = 1;
+  }
+
+  // The columns turned on or off, kept per browser.
+  const COLUMN_STORE = 'fleetmgr.devices.columns';
+  let columnChoices = $state(storedColumns());
+  let offered = $derived(
+    COLUMNS.filter((c) => c.key !== 'groups' || hasGroups).map((c) => ({
+      ...c,
+      shown: columnChoices[c.key] ?? !c.off
+    }))
+  );
+  let columns = $derived(offered.filter((c) => c.shown));
+
+  function storedColumns(): Partial<Record<ColumnKey, boolean>> {
+    try {
+      return JSON.parse(localStorage.getItem(COLUMN_STORE) ?? '{}');
+    } catch {
+      return {};
+    }
+  }
+
+  function showColumn(key: ColumnKey, shown: boolean): void {
+    columnChoices[key] = shown;
+    // No list in the order of a column that does not show.
+    if (!shown && order(key) !== 'none') view.sort = 'name';
+    try {
+      localStorage.setItem(COLUMN_STORE, JSON.stringify(columnChoices));
+    } catch {
+      // Without storage the choice lasts while the page is open.
+    }
+  }
+
+  /** What the search found in a device whose name does not tell, and
+   * whether one of its columns shows it. */
+  function foundIn(device: Device): { text: string; shown: boolean } | null {
+    if (!view.search.trim() || found(device.name)) return null;
+    const texts = searchTexts(device);
+    const shown = columns.some((c) => texts.includes(c.text(device)) && found(c.text(device)));
+    return { text: texts.find(found) ?? '', shown };
   }
 
   // The selection is by name and survives filter and page changes; the bar
@@ -427,7 +510,7 @@
   }
 
   /** Focus the device link of the row that took the place of row index,
-   * or of the row before it; with no row left, the name filter. The
+   * or of the row before it; with no row left, the search. The
    * dialog gives focus back to its opener, and that row's Remove is gone. */
   async function focusRow(index: number): Promise<void> {
     await tick();
@@ -451,6 +534,37 @@
       <option value={o.value}>{o.text}</option>
     {/each}
   </select>
+{/snippet}
+
+{#snippet cell({ key, text: textOf }: Column, device: Device)}
+  {@const text = textOf(device)}
+  {#if key === 'schedule' && !text}
+    <span class="dim" title="No binding: each campaign's default schedule applies">—</span>
+  {:else if !text}
+    <span class="dim">—</span>
+  {:else if key === 'schedule' && !knownSchedules.has(text)}
+    <span class="mono missing" title="No schedule by this name: the device is placed in no window">
+      {text} (missing)
+    </span>
+  {:else if key === 'schedule'}
+    <a class="schedule-name mono" href={`/schedules/${encodeURIComponent(text)}`}>
+      <span class="swatch" style:background={colors.get(text) ?? SCHEDULE_COLOR_OTHER}></span>
+      {text}
+    </a>
+  {:else if key === 'groups'}
+    {#each device.groups as group, i (group)}
+      {#if i > 0}<span class="dim">, </span>{/if}
+      <a class="group-name mono" href={`/groups/${encodeURIComponent(group)}`}>{group}</a>
+    {/each}
+  {:else if key === 'model'}
+    <span class="pill mono">{text}</span>
+  {:else if key === 'version' || key === 'serial' || key === 'address'}
+    <span class="mono">{text}</span>
+  {:else if key === 'description'}
+    <span class="description" title={text}>{text}</span>
+  {:else}
+    <span class="plain">{text}</span>
+  {/if}
 {/snippet}
 
 <div class="page-header">
@@ -672,16 +786,20 @@
     <div class="filter-row">
       <input
         bind:this={filterInput}
-        class="input compact mono filter-input"
+        class="input compact filter-input"
         type="text"
-        aria-label="Filter by name or glob"
-        placeholder="Filter by name or glob"
-        title="Matches part of a name, or a glob with * and ?"
+        aria-label="Search by name, address, serial number or description"
+        placeholder="Name, IP, serial, description"
+        title="Matches part of a name, an address, a serial number or a description, or a glob with * and ?"
         bind:value={view.search}
         oninput={() => (view.page = 1)}
       />
-      {@render filter('type', 'Device type', 'all types', types)}
+      {#if types.length > 1}
+        {@render filter('type', 'Device type', 'all types', types)}
+      {/if}
       {@render filter('model', 'Model', 'all models', models)}
+      {@render filter('version', 'Version', 'all versions', versions)}
+      {@render filter('connection', 'Connection', 'any connection', CONNECTIONS)}
       {@render filter('schedule', 'Maintenance schedule', 'all schedules', scheduleOptions)}
       {#if hasGroups}
         {@render filter('group', 'Redundancy group', 'all groups', groupOptions)}
@@ -689,12 +807,21 @@
       <span class="filter-count" role="status">
         {filtered.length.toLocaleString()} of {devices.length.toLocaleString()}
       </span>
+      {#if filtering}
+        <button
+          class="link-button"
+          type="button"
+          aria-label="Clear filters"
+          title="Clear filters"
+          onclick={clearFilters}
+        >
+          Clear
+        </button>
+      {/if}
+      <span class="column-menu"><ColumnMenu columns={offered} onchange={showColumn} /></span>
     </div>
     {#if filtered.length === 0}
-      <div class="empty-state no-match">
-        No devices match these filters.
-        <button class="btn btn-secondary btn-sm" type="button" onclick={clearFilters}>Clear filters</button>
-      </div>
+      <div class="empty-state">No devices match these filters.</div>
     {:else}
       <div class="table-wrap">
         <table bind:this={table} class="dense">
@@ -710,21 +837,20 @@
                   onchange={togglePage}
                 />
               </th>
-              <th>Device</th>
-              <th class="col-type">Type</th>
-              <th class="col-platform">Model</th>
-              <th class="col-platform">Version</th>
-              <th class="col-platform">Serial number</th>
-              <th class="col-address">Address</th>
-              <th>Schedule</th>
-              {#if hasGroups}
-                <th class="col-groups">Groups</th>
-              {/if}
+              <th aria-sort={order('name')}>
+                <SortButton label="Device" order={order('name')} onclick={() => sortBy('name')} />
+              </th>
+              {#each columns as c (c.key)}
+                <th class:wide={c.key !== 'schedule'} aria-sort={order(c.key)}>
+                  <SortButton label={c.label} order={order(c.key)} onclick={() => sortBy(c.key)} />
+                </th>
+              {/each}
               <th class="col-action"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             {#each visible as device (device.name)}
+              {@const match = foundIn(device)}
               <tr class:chosen={selected.has(device.name)}>
                 <td class="col-check">
                   <!-- preventDefault on a shift mousedown keeps the browser from selecting text. -->
@@ -742,42 +868,13 @@
                     <ConnectionDot connection={device.connection} />
                     <a class="device-name" href={`/devices/${encodeURIComponent(device.name)}`}>{device.name}</a>
                   </span>
-                </td>
-                <td class="col-type">{device.type}</td>
-                <td class="col-platform">
-                  {#if device.model}
-                    <span class="pill mono">{device.model}</span>
-                  {:else}
-                    <span class="dim">—</span>
+                  {#if match}
+                    <span class="match" class:shown={match.shown} title={match.text}>{match.text}</span>
                   {/if}
                 </td>
-                <td class="mono col-platform">{device.version || '—'}</td>
-                <td class="mono col-platform">{device.serialNumber || '—'}</td>
-                <td class="mono col-address">{device.address || '—'}</td>
-                <td>
-                  {#if !device.schedule}
-                    <span class="dim" title="No binding: each campaign's default schedule applies">—</span>
-                  {:else if knownSchedules.has(device.schedule)}
-                    <a class="schedule-name mono" href={`/schedules/${encodeURIComponent(device.schedule)}`}>
-                      <span class="swatch" style:background={colors.get(device.schedule) ?? SCHEDULE_COLOR_OTHER}></span>
-                      {device.schedule}
-                    </a>
-                  {:else}
-                    <span class="mono missing" title="No schedule by this name: the device is placed in no window">
-                      {device.schedule} (missing)
-                    </span>
-                  {/if}
-                </td>
-                {#if hasGroups}
-                  <td class="col-groups">
-                    {#each device.groups as group, i (group)}
-                      {#if i > 0}<span class="dim">, </span>{/if}
-                      <a class="group-name mono" href={`/groups/${encodeURIComponent(group)}`}>{group}</a>
-                    {:else}
-                      <span class="dim">—</span>
-                    {/each}
-                  </td>
-                {/if}
+                {#each columns as c (c.key)}
+                  <td class:wide={c.key !== 'schedule'}>{@render cell(c, device)}</td>
+                {/each}
                 <td class="col-action">
                   <AccessButton
                     op="delete"
@@ -876,31 +973,48 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px;
     margin-bottom: 12px;
   }
 
   .filter-input {
-    flex: 1;
+    flex: 1 1 7rem;
+    min-width: 7rem;
     max-width: 320px;
+    text-overflow: ellipsis;
   }
 
-  .filter-row .select,
-  #bind-choice {
-    width: 10rem;
+  /* The icon is drawn in the background, like the arrow of a select. */
+  .filter-row .filter-input {
+    padding-left: 30px;
+    background: var(--sw-bg-input) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238594b4' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='m16 16 4.5 4.5'/%3E%3C/svg%3E") no-repeat 9px center / 16px 16px;
+  }
+
+  /* As wide as its text. */
+  .filter-row .select {
+    field-sizing: content;
+    max-width: 10rem;
+  }
+
+  /* One line: the selects get narrower when there is no room. */
+  @media (min-width: 1200px) {
+    .filter-row {
+      flex-wrap: nowrap;
+    }
+  }
+
+  .filter-count,
+  .filter-row .link-button {
+    flex-shrink: 0;
+    font-size: var(--sw-text-xs);
   }
 
   .filter-count {
-    font-size: var(--sw-text-xs);
     color: var(--sw-text-muted);
   }
 
-  .no-match {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 8px 12px;
+  .column-menu {
+    margin-left: auto;
   }
 
   /* In the card, as the loading and empty states are. */
@@ -918,13 +1032,39 @@
     font-weight: 600;
     color: var(--sw-accent-bright);
     text-decoration: none;
+    white-space: nowrap;
   }
 
   .device-name:hover {
     color: var(--sw-accent);
   }
 
-  .mono {
+  /* What the search found, under the name, when no column shows it. */
+  .match {
+    display: block;
+    max-width: 8rem;
+    margin-left: 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--sw-text-2xs);
+    color: var(--sw-text-muted);
+  }
+
+  .match.shown {
+    display: none;
+  }
+
+  .description {
+    display: block;
+    max-width: 20rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mono,
+  .plain {
     white-space: nowrap;
   }
 
@@ -1013,6 +1153,10 @@
     flex: 1;
   }
 
+  #bind-choice {
+    width: 10rem;
+  }
+
   .link-button {
     background: none;
     border: none;
@@ -1058,11 +1202,13 @@
 
   @media (max-width: 720px) {
     /* The device page has these; the list keeps the name and the binding. */
-    .col-type,
-    .col-platform,
-    .col-address,
-    .col-groups {
+    .wide,
+    .column-menu {
       display: none;
+    }
+
+    .match.shown {
+      display: block;
     }
 
     .filter-input {
@@ -1072,12 +1218,8 @@
 
     /* Two filters to a row; four in one leave no room for their labels. */
     .filter-row .select {
-      flex: 1 1 calc(50% - 5px);
-      width: auto;
-    }
-
-    .device-name {
-      white-space: nowrap;
+      flex-basis: calc(50% - 4px);
+      max-width: none;
     }
 
     /* The bar takes three rows here. */

@@ -85,10 +85,10 @@ and the logo in the CSS.
   field stores the default, 1 Gbit/s.
 - Each fleet device entry carries config-false `state/platform`: `os`,
   `version`, `model` and `serial-number` as the device reports them, absent
-  until it has connected. The devices list shows them and filters by model.
-  `state/connected` is `connected`, `device-down` or `flotilla-down`, absent
-  until the device first connects; the devices and device pages show it as
-  a dot.
+  until it has connected. The devices list shows them and filters by model
+  and version. `state/connected` is `connected`, `device-down` or
+  `flotilla-down`, absent until the device first connects; the devices and
+  device pages show it as a dot, and the devices list filters by it.
 - A redundancy group's entry under `fleetmgr:redundancy-groups` has
   `separation-policy`, `min-separation` and `failure-policy`. A GET omits
   them at their defaults (`spread`, 0 and `continue`), and a group with no
@@ -378,20 +378,24 @@ and the logo in the CSS.
   image. The search field matches folders by name and images as the old
   filter did, in the folder shown and every folder in it, each match with
   the folder it is in.
-- The filters and the page of the devices page and of a campaign's device
-  table are in the URL (`list-view.svelte.ts`), so a reload and a shared
-  link show the same rows. A change replaces the history entry and reads
-  nothing. The selection, the open cards and the scroll position are kept
-  with the history entry, as SvelteKit snapshots, for Back, Forward and a
-  reload. A breadcrumb opens the list as it was left, without the
-  selection; the sidebar opens it with no filters.
+- The devices page searches names, addresses, serial numbers and
+  descriptions, and shows the text it found under the name when no column
+  shows it. Any column sorts; devices with nothing in it come last. Which
+  columns show is kept in the browser's `localStorage`.
+- The filters, the sort order and the page of the devices page and of a
+  campaign's device table are in the URL (`list-view.svelte.ts`), so a
+  reload and a shared link show the same rows. A change replaces the
+  history entry and reads nothing. The selection, the open cards and the
+  scroll position are kept with the history entry, as SvelteKit snapshots,
+  for Back, Forward and a reload. A breadcrumb opens the list as it was
+  left, without the selection; the sidebar opens it with no filters.
 - Search (Search in the header, or Ctrl/⌘+K) jumps to a page, campaign,
-  image, device or schedule by name, matched like the devices page
-  filter. It reads the four lists through the 30 s read cache the devices
-  page uses, so at 30k devices a first open takes about 0.4 s and a
-  reopen none. Each group shows at most 8 matches and then a Show all
-  row to its list page; for devices that page opens filtered by the same
-  text (`/devices?search=`).
+  image, device or schedule by name, and to a device also by what the
+  devices page searches. It reads the four lists through the 30 s read
+  cache the devices page uses, so at 30k devices a first open takes about
+  0.4 s and a reopen none. Each group shows at most 8 matches and then a
+  Show all row to its list page; for devices that page opens with the same
+  search (`/devices?search=`).
 - Per-device status values: `pending`, `unknown`, `up-to-date`,
   `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back`.
   The `succeeded` counter includes `up-to-date`, `failed` includes

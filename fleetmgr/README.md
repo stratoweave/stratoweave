@@ -575,7 +575,8 @@ page shows a week of every schedule's windows on a calendar and edits the
 schedules themselves: the local time zone, and rules of an opening time, a
 duration and a date, weekdays or days of the month, typed or dragged on
 the calendar. The devices page
-binds devices to a schedule, one at a time or a whole filtered selection. A
+searches, filters and sorts the fleet, and binds the selected devices to a
+schedule. A
 campaign page draws the plan as a timeline: each window is a band as wide
 as its duration, with one cell per device at its start on the wall
 clock, the real one once the controller has released the device; a marker

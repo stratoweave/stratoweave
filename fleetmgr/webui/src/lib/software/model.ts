@@ -449,6 +449,8 @@ export interface Device {
   schedule: string;
   /** First address entry as `host[:port]`; empty for a mock. */
   address: string;
+  /** The host of every address entry. */
+  hosts: string[];
   /** What the device reports when it connects; empty until then. */
   model: string;
   version: string;
@@ -786,6 +788,7 @@ function parseDevice(entry: DeviceJson): Device {
     description: entry.description ?? '',
     schedule: entry.schedule ?? '',
     address: firstAddress(entry),
+    hosts: (entry.address ?? []).flatMap((a) => a.address ?? []),
     model: entry.state?.platform?.model ?? '',
     version: entry.state?.platform?.version ?? '',
     serialNumber: entry.state?.platform?.['serial-number'] ?? '',

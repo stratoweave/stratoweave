@@ -81,6 +81,11 @@ export function nameMatcher(pattern: string): (name: string) => boolean {
   return (name) => name.toLowerCase().includes(needle);
 }
 
+/** What a search for devices looks in. */
+export function searchTexts(device: Device): string[] {
+  return [device.name, device.address, ...device.hosts, device.serialNumber, device.description];
+}
+
 /** Whether device's schedule binding matches filter: '' any, 'none' no
  * schedule, '=NAME' bound to NAME. */
 function scheduleMatches(device: Device, filter: string): boolean {
