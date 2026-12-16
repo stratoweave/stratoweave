@@ -27,9 +27,10 @@ name. A rule list applies to the user when it names one of these groups, or
 rule that matches decides: `permit` or `deny`. No rule applies to a user who
 is in no group.
 
-When no rule matches, `nacm:default-deny-all` and `nacm:default-deny-write`
-in a module deny access, as for `/nacm` and `/users`. Otherwise
-`read-default` or `write-default` decides.
+When no rule matches, `nacm:default-deny-all` in a module denies every
+operation, `exec` included, as for `/nacm`. `nacm:default-deny-write`
+denies `create`, `update` and `delete`, as for `/users`. Otherwise
+`read-default`, `write-default` or `exec-default` decides.
 
 A read needs the `read` operation. A write needs both `create` and `update`,
 because a write can add data or change it. A write that deletes, removes or

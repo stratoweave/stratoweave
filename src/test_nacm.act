@@ -152,7 +152,59 @@ def _test_denied():
         (name="NACM off", config="<enable-nacm>false</enable-nacm>", user="alice", edit=merge_nacm, denied=None),
     ]
     for c in cases:
-        testing.assertEqual(_denial(checker.denied(_nacm(schema, c.config), c.user, c.edit)), c.denied, c.name)
+        testing.assertEqual(_denial(checker.denied(_nacm(schema, c.config), c.user, nacm.edit_operations(c.edit))), c.denied, c.name)
+
+
+def _test_edit_operations():
+    """The access operations that an edit needs on each top-level node."""
+    schema = _schema()
+    both = r'{"demo:device":[{"name":"a"}],"demo:settings":{"mode":"x"}}'
+    settings = r'{"demo:settings":{"mode":"x"}}'
+    cases: list[(name: str, edit: ygdata.Node, operations: dict[str, list[str]])] = [
+        (name="merge", edit=_edit(schema, [], ydata.OP_MERGE, both), operations={"device": ["create", "update"], "settings": ["create", "update"]}),
+        (name="replace", edit=_edit(schema, ["demo:settings"], ydata.OP_REPLACE, settings), operations={"settings": ["create", "update", "delete"]}),
+        (name="remove an entry", edit=_edit(schema, ["demo:device", "a"], ydata.OP_REMOVE, ""), operations={"device": ["delete"]}),
+    ]
+    for c in cases:
+        testing.assertEqual({n.node.name: n.operations for n in nacm.edit_operations(c.edit)}, c.operations, c.name)
+
+
+def _test_denied_operations():
+    """Access operations on one top-level node, exec included. A rule
+    matches exec when its access-operations hold exec or *. Without a rule,
+    default-deny-all denies exec and default-deny-write does not. On other
+    nodes, exec-default decides exec. The recovery user is not checked."""
+    schema = _schema()
+    checker = nacm.Checker(schema, "admin")
+    device = _d("device")
+    star = OPS + _rule_list("ops", "ops", _rule("all", "<access-operations>*</access-operations><action>permit</action>"))
+    read_only = OPS + _rule_list("ops", "ops", _rule("acm", "<path>/nacm:nacm</path><access-operations>read</access-operations><action>permit</action>"))
+    exec_only = OPS + _rule_list("ops", "ops", _rule("acm", "<path>/nacm:nacm</path><access-operations>exec</access-operations><action>permit</action>"))
+    exec_deny = "<write-default>permit</write-default><exec-default>deny</exec-default>"
+    read_exec = ["read", nacm.EXEC]
+
+    cases: list[(name: str, config: str, user: str, node: ygdata.Id, operations: list[str], denied: ?str)] = [
+        (name="* rule permits exec", config=star, user="alice", node=nacm.NACM, operations=read_exec, denied=None),
+        (name="default-deny-all denies exec", config="", user="alice", node=nacm.NACM, operations=[nacm.EXEC], denied="ietf-netconf-acm:nacm default-deny-all"),
+        (name="read-only rule leaves exec denied", config=read_only, user="alice", node=nacm.NACM, operations=read_exec, denied="ietf-netconf-acm:nacm default-deny-all"),
+        (name="exec rule permits exec", config=exec_only, user="alice", node=nacm.NACM, operations=[nacm.EXEC], denied=None),
+        (name="exec-default permit, write-default deny", config="", user="alice", node=device, operations=[nacm.EXEC], denied=None),
+        (name="exec-default deny", config=exec_deny, user="alice", node=device, operations=read_exec, denied="demo:device exec-default"),
+        (name="default-deny-write does not deny exec", config="", user="alice", node=swauth.USERS, operations=read_exec, denied=None),
+        (name="default-deny-write denies delete", config=exec_deny, user="alice", node=swauth.USERS, operations=["delete"], denied="stratoweave-users:users default-deny-write"),
+        (name="recovery user", config=exec_deny, user="admin", node=nacm.NACM, operations=nacm.OPERATIONS + [nacm.EXEC], denied=None),
+    ]
+    for c in cases:
+        testing.assertEqual(_denial(checker.denied(_nacm(schema, c.config), c.user, [(node=c.node, operations=c.operations)])), c.denied, c.name)
+    # The first of the nodes that alice lacks access to
+    nodes = [(node=device, operations=["read"]), (node=swauth.USERS, operations=["delete"]), (node=nacm.NACM, operations=["read"])]
+    testing.assertEqual(_denial(checker.denied(None, "alice", nodes)), "stratoweave-users:users default-deny-write")
+    try:
+        checker.denied(None, "alice", [(node=_d("unknown"), operations=["read"])])
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("No KeyError for a node that the schema does not have")
 
 
 def _test_unreadable():
@@ -229,7 +281,7 @@ def _test_start_default():
     default = nacm.start_default(None, empty)
     if default is not None:
         merge_device = _edit(schema, [], ydata.OP_MERGE, r'{"demo:device":[{"name":"a"}]}')
-        testing.assertTrue(nacm.Checker(schema).denied(default.get_opt_cnt(nacm.NACM), "alice", merge_device) is None)
+        testing.assertTrue(nacm.Checker(schema).denied(default.get_opt_cnt(nacm.NACM), "alice", nacm.edit_operations(merge_device)) is None)
 
 
 def _layer() -> ttt.Layer:
