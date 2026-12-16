@@ -100,9 +100,9 @@ This is useful when you need to confirm the live schema seen by the device
 manager.
 
 ### `GET /device/<name>/running?format=<fmt>`
-Returns the running configuration of the device. StratoWeave reads it from
-the device when it does not have it, see
-[Running configuration](devices.md#running-configuration).
+Returns the running configuration that StratoWeave keeps for the device, see
+[Running configuration](devices.md#running-configuration). StratoWeave reads
+the device for `POST /device/<name>/resync`, not for this request.
 
 Supported formats:
 
@@ -117,8 +117,9 @@ Example:
 curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/running?format=xml"
 ```
 
-If the device cannot be read, the endpoint returns a `200` with the
-plain-text message `# No running configuration available: <error>`.
+If StratoWeave keeps no running configuration for the device, the endpoint
+returns a `200` with the plain-text message
+`# No running configuration available`.
 
 ### `GET /device/<name>/target?format=<fmt>`
 Returns StratoWeave's target configuration for the device: the config the
@@ -319,7 +320,12 @@ Each item contains:
 This is the best endpoint for a global approval queue view.
 
 ### `POST /device/<name>/resync`
-Triggers a device resynchronization and returns a JSON acknowledgement.
+Reads the running configuration from the device, and answers when the read is
+finished. `GET /device/<name>/running` then returns what was read.
+
+If the configuration has changed on the device, StratoWeave then sends the
+target configuration again. For a device that requires approval, it goes to
+the queue first.
 
 Example:
 
@@ -330,8 +336,11 @@ curl -u admin:admin -X POST "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/resync"
 Response:
 
 ```json
-{"status":"ok","message":"Resync initiated"}
+{"status":"ok","message":"Resync done"}
 ```
+
+If the device cannot be read, the endpoint returns `502` with the reason in
+`error`.
 
 ## Layer inspection
 
@@ -385,9 +394,9 @@ If the index is out of range, the endpoint returns `404`.
 Use `/layer/<idx>` when you want to inspect StratoWeave's stored state at a
 specific transform layer. Use `/device/<name>/target` and
 `/device/<name>/running` when you want to compare the orchestrator's intended
-southbound device config with the device's current running config. Use
-`/device/<name>/diff` and `/config-queue` when you are diagnosing rollout or
-approval behavior.
+southbound device config with the running config that StratoWeave keeps for
+the device. Use `/device/<name>/diff` and `/config-queue` when you are
+diagnosing rollout or approval behavior.
 
 ## Embedded static assets (web UI)
 
