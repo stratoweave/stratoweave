@@ -26,12 +26,8 @@ always read and fix `/nacm`. RFC 8341 calls this the recovery session.
 Without a bootstrap user, put the first rules in a startup configuration
 file, which is not checked either.
 
-The nodes of the `stratoweave-api` module hold no data. In rules,
-`/stratoweave-api:devices` stands for the device managers,
-`/stratoweave-api:device-logs` for the log files and debug dumps of the
-devices, and `/stratoweave-api:layers` for the layers that
-`GET /layer/<index>` shows. So without a rule, only the bootstrap user reaches
-the device routes and the layers there; see [HTTP API](#http-api).
+Note: The module `stratoweave-api` exists to provide a means of expressing NACM
+rules for the REST API routes that are not yet part of RESTCONF.
 
 ## Rules
 A user is a member of each group in `/nacm/groups` that lists the user's
@@ -99,6 +95,7 @@ nodes. The other routes need at most a login:
 | `/restconf/data` and the paths below it | the nodes of the request | see [Rules](#rules) |
 | `GET /device`, `GET /config-queue`, and `GET` of `/device/<name>/info`, `/capabilities`, `/modules`, `/target`, `/running`, `/diff`, `/log`, `/q` and `/q/<id>` | `/stratoweave-api:devices` | `read` |
 | `POST /device/<name>/resync`, `POST /device/<name>/q/<id>/set_approval` | as for `GET /device` | `read`, `exec` |
+| `GET /device/<name>/log-entries`, `GET /device/<name>/log-file`, `GET /device/<name>/debug-dump` | `/stratoweave-api:device-logs` | `read` |
 | `GET /layer/<index>` | `/stratoweave-api:layers` | `read` |
 | `POST /tmf-api/ServiceActivationAndConfiguration/v4/service` | `/stratoweave-tmf:tmf-store` and the top-level node of the service | `create`, `update` |
 

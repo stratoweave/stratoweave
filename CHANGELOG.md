@@ -484,7 +484,8 @@
   groups, and `viewer` reads what `operator` reads. The web UI asks the top
   what a user may do, `GET /access`, and shows a lock on the pages and
   buttons that the user may not open or use.
-  Only `admin` reaches the device routes and reads the layers over
+  An operator and a viewer read the logs of the fleet devices, and only
+  `admin` reaches the other device routes and reads the layers over
   `GET /layer/<index>`. An operator or a viewer can still upload image
   files. `just demo` starts with the roles and adds the users `operator` and
   `viewer`, each with its name as the password.
@@ -588,10 +589,10 @@
 - The callback of `netconf.Client.list_schemas()` gets the text of the
   YANG library as a third argument, before the error. [#931]
 - Over NETCONF and the HTTP API, only the bootstrap user, or a user that a
-  NACM rule permits, changes `/users` and uses the device routes and
-  `GET /layer/<index>`. Add rules for the users who need them; the Access
-  control page has an example, and how to keep the writes of the other
-  users. [#946] [#958]
+  NACM rule permits, changes `/users` and uses the device routes, the device
+  logs and `GET /layer/<index>`. Add rules for the users who need them; the
+  Access control page has an example, and how to keep the writes of the
+  other users. [#946] [#958]
 - A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
   Set `software/install-protocol` to `netconf` to install over NETCONF.
   [#972]
