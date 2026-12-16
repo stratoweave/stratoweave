@@ -5,6 +5,7 @@ import logging
 import net
 import time
 
+import audit
 import auth as swauth
 import device as swdev
 import device_log_api as swdevlog
@@ -35,6 +36,7 @@ def _parse_bool(value: str, default: bool) -> bool:
 actor HttpServer(
     listen_cap: net.TCPListenCap,
     log_handler: logging.Handler,
+    audit_handler: logging.Handler,
     top_schema: yschema.DRoot,
     top_oper_schema: yschema.DRoot,
     cfs: ttt.Layer,
@@ -65,11 +67,12 @@ actor HttpServer(
     seconds without a request, and at the latest session_max_lifetime
     seconds after the login. user_check tells, at each request of a session,
     whether its user still exists.
-    NACM does not check the RESTCONF requests of recovery_user. GET /access
-    answers what NACM lets the user of a request do.
+    NACM rules do not apply to RESTCONF requests from recovery_user.
+    GET /access answers what NACM lets the user of a request do.
     """
     _ROUTER_CTX_DEVICE_KEY = "dev"
     http_log = logging.Logger(log_handler)
+    _audit_log = logging.Logger(audit_handler)
     _login_page: ?bytes = static_assets.get(swlogin.PAGE_PATH) if static_assets is not None else None
     # The sessions of the logins on the login page, by id
     var _sessions: dict[str, swlogin.Session] = {}
@@ -445,6 +448,10 @@ actor HttpServer(
         g.get("/q/{{id}}", _router_handle_device_queue_get)
         g.post("/q/{{id}}/set_approval", _router_handle_device_queue_set_approval)
 
+    def _end_session(sid: str, s: swlogin.Session, reason: str):
+        del _sessions[sid]
+        audit.session_ended(_audit_log, s.client, reason)
+
     def _session_id(request: std.http.Request) -> ?str:
         """Return the id of the session of the cookie of request, and keep
         the session for session_idle_timeout more. Return None when the
@@ -457,14 +464,14 @@ actor HttpServer(
                 if s.expires > now:
                     _sessions[sid] = swlogin.renewed(s, now, session_idle_timeout, session_max_lifetime)
                     return sid
-                del _sessions[sid]
+                _end_session(sid, s, "expired")
         return None
 
     def _drop_ended(now: int):
         """Forget the sessions that ended before now."""
         for sid, s in list(_sessions.items()):
             if s.expires <= now:
-                del _sessions[sid]
+                _end_session(sid, s, "expired")
 
     def _refuse(request: std.http.Request, respond: proc(int, dict[str, str], bytes) -> None):
         """Answer request, which has no valid login. Without a login page,
@@ -478,21 +485,25 @@ actor HttpServer(
     proc def _pass_session(sid: str, ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None, next_handler: proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None) -> None:
         """Run next_handler as the user of the session sid when the user
         still exists, else end the session."""
-        user = _sessions[sid].user
+        user = _sessions[sid].client.user
         def checked(ok: bool):
             if ok:
-                ctx.set("user", user)
+                ctx.set("client", audit.Client("http", user, ctx.request.remote_address, ctx.request.remote_port))
                 next_handler(ctx, respond)
             else:
-                _sessions.pop(sid)
+                # Another request may have ended the session before
+                # user_check answered
+                s = _sessions.get(sid)
+                if s is not None:
+                    _end_session(sid, s, "user-removed")
                 _refuse(ctx.request, respond)
         user_check(user, checked)
 
     pure def _router_login_middleware(next_handler: proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None) -> proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None:
         """Let a request through with the session cookie of a login, or with
         HTTP Basic credentials that auth_check accepts, and set the context
-        value "user" to the user name. The login page and Log out, when the
-        web UI has a login page, need no login."""
+        value "client" to the request's audit.Client. If the web UI has a
+        login page, the login page and Log out need no login."""
         def wrapped(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
             if _login_page is not None and ctx.path in {swlogin.LOGIN_PATH, swlogin.LOGOUT_PATH}:
                 next_handler(ctx, respond)
@@ -503,17 +514,17 @@ actor HttpServer(
                 return
             credentials = swauth.basic_credentials(ctx.request.headers.get("authorization"))
             if credentials is not None:
-                user = credentials.user
+                client = audit.Client("http", credentials.user, ctx.request.remote_address, ctx.request.remote_port)
                 # auth_check answers through checked, which runs in this
                 # actor, so the handlers run here, inside the recoverer that
                 # follows.
                 def checked(ok: bool):
                     if ok:
-                        ctx.set("user", user)
+                        ctx.set("client", client)
                         next_handler(ctx, respond)
                     else:
                         _refuse(ctx.request, respond)
-                auth_check(user, credentials.password, None, ctx.request.remote_address, ctx.request.remote_port, checked)
+                auth_check(credentials.user, credentials.password, None, ctx.request.remote_address, ctx.request.remote_port, checked)
             else:
                 _refuse(ctx.request, respond)
         return wrapped
@@ -540,13 +551,15 @@ actor HttpServer(
         target = swlogin.next_path(ctx.query_param("next", "/"))
         # Browsers send Origin with a POST
         secure = ctx.request.headers.get_def("origin", "").startswith("https://")
+        client = audit.Client("http", user, ctx.request.remote_address, ctx.request.remote_port)
         def checked(ok: bool):
             if ok:
                 now = time.monotonic_ns() // 1000000000
                 _drop_ended(now)
                 sid = swlogin.new_id(rand)
-                s = swlogin.new_session(user, now, session_idle_timeout, session_max_lifetime, secure)
+                s = swlogin.new_session(client, now, session_idle_timeout, session_max_lifetime, secure)
                 _sessions[sid] = s
+                audit.session_started(_audit_log, client)
                 respond(303, {"Location": target, "Set-Cookie": swlogin.set_cookie(sid, s), "Cache-Control": "no-store"}, b"")
             else:
                 respond(401, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}, swlogin.page(html, True))
@@ -557,9 +570,10 @@ actor HttpServer(
         browser keeps the cookie of the ended session, see login.refusal."""
         sid = swlogin.cookie(ctx.request.headers)
         if sid is not None:
-            s = _sessions.pop(sid)
+            s = _sessions.get(sid)
             if s is not None:
-                http_log.info("Logout", {"user": s.user, "address": ctx.request.remote_address, "port": ctx.request.remote_port})
+                now = time.monotonic_ns() // 1000000000
+                _end_session(sid, s, "logout" if s.expires > now else "expired")
         respond(303, {"Location": swlogin.LOGIN_PATH, "Cache-Control": "no-store"}, b"")
 
     # NACM for GET /access
@@ -567,14 +581,14 @@ actor HttpServer(
 
     def _router_handle_access(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         """Answer what NACM lets the user do."""
-        user = ctx.get("user")
-        if isinstance(user, str):
+        client = ctx.get("client")
+        if isinstance(client, audit.Client):
             nacm = cfs.get_data(ygdata.FNode(swnacm.NACM), ttt.CONTENT_CONFIG)?.get_opt_cnt(swnacm.NACM)
-            access = _nacm_checker.access(nacm, user)
-            body = {"user": user, "full-access": access.full, "nodes": access.nodes}
+            access = _nacm_checker.access(nacm, client.user)
+            body = {"user": client.user, "full-access": access.full, "nodes": access.nodes}
             respond(200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, std.json.encode(body).encode())
         else:
-            respond(500, {}, b"No user in the request")
+            respond(500, {}, b"No client in the request")
 
     http_router_root = http_router.Router()
     def serve(request: std.http.Request, respond: action(int, dict[str, str], bytes) -> None):
@@ -621,7 +635,7 @@ actor HttpServer(
         if enable_tmf_api:
             tmf_http = swtmf_api.TmfHttp(http_router_root, top_schema, cfs)
             await async tmf_http!.ready()
-        restconf = swrestconf.RestconfServer(http_router_root, http_log, top_schema, top_oper_schema, cfs, restconf_root, recovery_user)
+        restconf = swrestconf.RestconfServer(http_router_root, http_log, audit_handler, top_schema, top_oper_schema, cfs, restconf_root, recovery_user)
         await async restconf.ready()
 
         if image_dir is not None:

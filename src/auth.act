@@ -7,7 +7,7 @@ never logs in.
 
 LocalAuth.check has the shape of the auth_check of acton-ssh's
 SshPipeListener. The NETCONF server gives it to SSH. The HTTP server calls
-it for HTTP Basic credentials.
+it for HTTP Basic credentials and for the login form.
 """
 
 import std.base64
@@ -16,6 +16,7 @@ import http_router
 import logging
 import xcrypt
 
+import audit
 import ttt
 import yang.gdata as ygdata
 
@@ -28,7 +29,7 @@ _AUTHORIZED_KEY = ygdata.Id(NS, "authorized-key")
 # The HTTP answer to a request without valid credentials, see RFC 7617
 CHALLENGE = 'Basic realm="StratoWeave", charset="UTF-8"'
 
-actor LocalAuth(cfs: ttt.Layer, log_handler: logging.Handler):
+actor LocalAuth(cfs: ttt.Layer, audit_handler: logging.Handler, server: str):
     """Check logins against the users in cfs.
 
     Each check reads /users, so a change applies to the next login.
@@ -37,10 +38,15 @@ actor LocalAuth(cfs: ttt.Layer, log_handler: logging.Handler):
     does not compute the hash again: HTTP Basic sends the password with each
     request. A kept password does not apply to a changed hash.
     """
-    _log = logging.Logger(log_handler)
+    _audit_log = logging.Logger(audit_handler)
     var _kept: dict[str, (hashed: str, password: str)] = {}
 
-    def _matches(user: str, password: ?str, pubkey: ?bytes) -> bool:
+    def accepts(user: str, password: ?str, pubkey: ?bytes) -> bool:
+        """Return True if user logs in with password or pubkey.
+
+        pubkey is "type base64". SSH gives a key only after the client
+        proves that it has the private key.
+        """
         users = _users(cfs)
         entry: ?ygdata.Node = users?.get_opt_list_entry(ygdata.key_str_part(user))
         if pubkey is not None:
@@ -65,29 +71,14 @@ actor LocalAuth(cfs: ttt.Layer, log_handler: logging.Handler):
             return True
         return False
 
-    def accepts(user: str, password: ?str, pubkey: ?bytes, remote_address: str, remote_port: int) -> bool:
-        """Return True if user logs in with password or pubkey, and log the
-        login with the address and port of the client.
-
-        pubkey is "type base64". SSH gives a key only after the client
-        proves that it has the private key.
-        """
-        method = "password" if password is not None else "publickey"
-        data: dict[str, ?value] = {"user": user, "method": method, "address": remote_address, "port": remote_port}
-        if _matches(user, password, pubkey):
-            _log.info("Login accepted", data)
-            return True
-        if password is not None:
-            _log.warning("Login refused", data)
-        else:
-            # Clients try their keys before a password
-            _log.debug("Login refused", data)
-        return False
-
     def check(user: str, password: ?str, pubkey: ?bytes, remote_address: str, remote_port: int, respond: action(bool) -> None):
         """Answer accepts through respond, in the shape of the auth_check of
         acton-ssh's SshPipeListener."""
-        respond(accepts(user, password, pubkey, remote_address, remote_port))
+        accepted = accepts(user, password, pubkey)
+        # acton-ssh can pass None as the password of a password login
+        method = "publickey" if pubkey is not None else "password"
+        audit.login(_audit_log, audit.Client(server, user, remote_address, remote_port), method, accepted)
+        respond(accepted)
 
     def has_user(user: str, respond: action(bool) -> None):
         """Answer through respond whether /users has user."""

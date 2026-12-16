@@ -86,3 +86,5 @@ the `error-tag` `access-denied` and the same text. A `get` or `get-config`
 leaves out the top-level nodes that the user may not read. NACM does not
 check subscriptions, from `establish-subscription` or
 `create-subscription`, or the notifications that they send.
+
+The [audit log](audit.md) contains records of NACM checks.
