@@ -54,8 +54,8 @@ would be the intermediate layer.
 ## Running configuration
 
 StratoWeave reads the running configuration of a device when it first has
-configuration for the device, or when something asks for it, like
-`GET /device/<name>/running`. From then on it reads it again on every
+configuration for the device, or at a resync, like
+`POST /device/<name>/resync`. From then on it reads it again on every
 connect, on every `netconf-config-change` from the device and after a
 software upgrade. A device that StratoWeave only reads data from or
 subscribes to gets no configuration reads.

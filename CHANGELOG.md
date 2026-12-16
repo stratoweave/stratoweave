@@ -82,6 +82,10 @@
 - `GET /device/<name>/log-file` sends a device's log file as it is,
   without the rotated files. A system that manages the device for another,
   like a Fleet Manager flotilla, gets the request as for `log-entries`.
+- `GET /device/<name>/running` answers with the running configuration that
+  StratoWeave keeps for the device, it no longer triggers a resync. The new
+  `POST /device/<name>/resync` endpoint is an explicit read of the device
+  config.
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each
