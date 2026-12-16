@@ -224,10 +224,23 @@ def check_file(name: str) -> None:
         raise ValueError("invalid file name: " + name + ". Use only letters, digits, dots, underscores and hyphens")
 
 
-def dir_command(file_system: str) -> str:
-    """Return the command that lists the top directory of file_system."""
+def check_path(path: str) -> None:
+    """Raise ValueError if path is not a plain file name, or DIRECTORY/NAME
+    of two plain names."""
+    parts = path.split("/")
+    if len(parts) > 2:
+        raise ValueError("invalid file name: " + path + ". Use NAME or DIRECTORY/NAME")
+    for part in parts:
+        check_file(part)
+
+
+def dir_command(file_system: str, directory: str="") -> str:
+    """Return the command that lists the top directory of file_system, or
+    directory in the top directory."""
     check_file_system(file_system)
-    return "dir " + file_system
+    if directory != "":
+        check_file(directory)
+    return "dir " + file_system + directory
 
 
 def _digest_length(algorithm: str) -> int:
@@ -267,9 +280,10 @@ def copy_command(source: str, file_system: str, file: str) -> str:
 
 
 def delete_command(file_system: str, file: str) -> str:
-    """Return the delete command of file on file_system."""
+    """Return the delete command of file on file_system: a file in the top
+    directory, or DIRECTORY/NAME."""
     check_file_system(file_system)
-    check_file(file)
+    check_path(file)
     return "delete " + file_system + file
 
 
@@ -393,17 +407,19 @@ def _device_error(lines: list[str]) -> ?str:
 
 
 class DirEntry(object):
-    """A regular file in a dir listing."""
+    """A regular file or a directory in a dir listing."""
     name: str
     size: u64
     modified: str
     index: u64
+    directory: bool
 
-    def __init__(self, name: str, size: u64, modified: str, index: u64=u64(0)):
+    def __init__(self, name: str, size: u64, modified: str, index: u64=u64(0), directory: bool=False):
         self.name = name
         self.size = size
         self.modified = modified
         self.index = index
+        self.directory = directory
 
 extension DirEntry(Show):
     def __str__(self) -> str:
@@ -433,7 +449,7 @@ def date_and_time(month: str, day: str, year: str, clock: str, offset: str) -> s
 
 def _dir_line(line: str) -> ?DirEntry:
     """Read one entry line of a dir listing. Return None for an entry that is
-    not a regular file.
+    neither a regular file nor a directory.
 
     An entry line has the inode, the permissions, the size, the date and the
     name, e.g. 55 -rw- 1048576 Nov 7 2026 20:28:04 +00:00 sw.bin.
@@ -445,9 +461,10 @@ def _dir_line(line: str) -> ?DirEntry:
         modified = date_and_time(fields[3], fields[4], fields[5], fields[6], fields[7])
     except ValueError:
         raise CommandError("unexpected dir line: " + line)
-    if not fields[1].startswith("-"):
+    if not fields[1].startswith("-") and not fields[1].startswith("d"):
         return None
-    return DirEntry(" ".join(fields[8:]), u64(int(fields[2])), modified, u64(int(fields[0])))
+    return DirEntry(" ".join(fields[8:]), u64(int(fields[2])), modified, u64(int(fields[0])),
+                    fields[1].startswith("d"))
 
 
 def _total_line(line: str) -> bool:
@@ -471,10 +488,18 @@ def parse_dir_space(output: str) -> ?(total: u64, free: u64):
 
 def parse_dir(output: str, file_system: str) -> list[DirEntry]:
     """Read the regular files from the output of dir_command(file_system).
+    For a listing of a directory, file_system is the file system, a slash
+    and the directory, e.g. bootflash:/tracelogs.
 
     Raise CommandError when the device reports an error, when a listing line
     is not as expected, or when the listing has no total line at the end.
     """
+    return [e for e in parse_dir_entries(output, file_system) if not e.directory]
+
+
+def parse_dir_entries(output: str, file_system: str) -> list[DirEntry]:
+    """Read the regular files and the directories from the output of
+    dir_command(file_system), as parse_dir does."""
     lines = [line.strip() for line in output.splitlines()]
     err = _device_error(lines)
     if err is not None:
@@ -913,6 +938,33 @@ def file_systems_selected(top: gdata.FNode) -> list[str]:
     return selected
 
 
+def directories_selected(top: gdata.FNode) -> list[(file_system: str, directory: str)]:
+    """Return the directories that a filter of file-systems selects by name,
+    each in a file system that it selects by name."""
+    file_system = gdata.Id(xecli_yang.NS, "file-system")
+    directory = gdata.Id(xecli_yang.NS, "directory")
+    key = gdata.Id(xecli_yang.NS, "name")
+    selected: list[(file_system: str, directory: str)] = []
+    for fs in top.children:
+        if fs.name != file_system:
+            continue
+        fs_name = ""
+        for c in fs.children:
+            value = c.value_match
+            if c.name == key and isinstance(value, str):
+                fs_name = value
+        if fs_name == "":
+            continue
+        for c in fs.children:
+            if c.name != directory:
+                continue
+            for k in c.children:
+                value = k.value_match
+                if k.name == key and isinstance(value, str):
+                    selected.append((file_system=fs_name, directory=value))
+    return selected
+
+
 class Read(object):
     """An exec command whose output becomes operational data.
 
@@ -926,17 +978,28 @@ class Read(object):
 
 
 class DirRead(Read):
-    """Read the files of a file system with dir."""
+    """Read the files and the directories of a file system with dir. With a
+    directory, read the files of that directory instead."""
     file_system: str
+    directory: str
 
-    def __init__(self, file_system: str):
-        self.command = dir_command(file_system)
+    def __init__(self, file_system: str, directory: str=""):
+        self.command = dir_command(file_system, directory)
         self.file_system = file_system
+        self.directory = directory
 
     def parse(self, r: xecli_data.root, output: str) -> None:
         fs = r.file_systems.file_system.create(self.file_system)
-        for e in parse_dir(output, self.file_system):
-            fs.file.create(e.name, size=e.size, modified=e.modified, index=e.index)
+        if self.directory != "":
+            d = fs.directory.create(self.directory)
+            for e in parse_dir(output, self.file_system + "/" + self.directory):
+                d.file.create(e.name, size=e.size)
+        else:
+            for e in parse_dir_entries(output, self.file_system):
+                if e.directory:
+                    fs.directory.create(e.name)
+                else:
+                    fs.file.create(e.name, size=e.size, modified=e.modified, index=e.index)
         space = parse_dir_space(output)
         if space is not None:
             fs.total = space.total
@@ -1015,7 +1078,10 @@ def _node_reads(top: gdata.FNode) -> list[Read]:
     """Return the reads for one top-level node of a filter. A node of
     another module gives no reads."""
     if top.name == gdata.Id(xecli_yang.NS, "file-systems"):
-        return [DirRead(name) for name in file_systems_selected(top)]
+        reads: list[Read] = [DirRead(name) for name in file_systems_selected(top)]
+        for d in directories_selected(top):
+            reads.append(DirRead(d.file_system, d.directory))
+        return reads
     if top.name == gdata.Id(xecli_yang.NS, "version"):
         return [VersionRead()]
     if top.name == gdata.Id(xecli_yang.NS, "install-summary"):
@@ -1082,7 +1148,7 @@ def reads(filt: ?gdata.FNode) -> list[Read]:
 
     Each top-level node that filt selects gives its own reads. A get without
     filt reads all top-level nodes of the module. Raise ValueError when filt
-    names a file system that is not valid.
+    names a file system or a directory that is not valid.
     """
     tops: list[gdata.FNode] = []
     if filt is not None:

@@ -172,6 +172,29 @@
   the new `software/install-protocol` set to `netconf`, the adapter runs
   them over NETCONF as before. It deletes an image that the device refused
   to add over the same protocol. [#972]
+- Fixed the IOS XE software adapter aborting the same release on each
+  attempt when the device had no release to go back to. An abort to IOS XE
+  16 fails. An abort after `install remove inactive` deleted the old
+  release reloads the device on the same release. Before, the attempt
+  failed with the device's error, or after 35 minutes with `abort did not
+  finish in time`. Now prepare and install never abort another release
+  that the device runs activated and not committed. While its auto-abort
+  timer runs, they fail for a transient reason and change nothing, so the
+  manager tries again. With no timer, they commit it and go on. A device
+  has the new `software/uncommitted-release`: with `leave`, they fail
+  instead of the commit. A rollback whose abort fails, or that reloads the
+  device on the same release, fails at once. [#973]
+- When `install remove inactive` leaves too little room on bootflash for
+  an IOS XE image, prepare and install delete the log files over the CLI
+  adapter and look again. The log files are the files in the top directory
+  of bootflash whose name ends in `.log`, and the files of a directory
+  there whose name ends in `log` or `logs`, as `tracelogs`. They also
+  delete the image files in the top directory that no boot line names, that
+  the device does not run and that are not the image to install: IOS XE
+  16.8.1 keeps an image of 17.18.05 in a remove, as it cannot mount it.
+  The IOS XE CLI adapter lists the directories of a file system and the
+  files of a directory that a read selects by name, and its delete takes a
+  file in a directory.
 - `adapters.adapter.DeviceAdapter`, `device.SoftwareAdapter` and
   `yp.engine.YangPushBackend` are abstract actors instead of classes. Each
   device adapter, software adapter and YANG-push backend is one actor that

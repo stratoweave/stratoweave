@@ -43,6 +43,7 @@ Set under `stratoweave-rfs:device=<name>/software`:
 | `prepare-attempt` | A number, 0 by default. A new value prepares the target again under a veto with `allow-staging`, also after a prepare that is done or failed. |
 | `allow-staging` | While a veto holds the install, prepare the target once for each `attempt` and `prepare-attempt`: copy its image to the device ahead of the window. |
 | `install-protocol` | `cli` or `netconf`: how the install operations (add, activate, commit, abort, remove) run on a device that has both a CLI adapter and a NETCONF module for them. Absent: over the CLI. |
+| `uncommitted-release` | `commit` or `leave`: what prepare and install do with another release that the device runs activated and not committed, with no auto-abort timer. Absent: commit it. With `leave`, the upgrade fails and the device stays as it is. |
 
 The manager acts when `target-release`, `upgrade-campaign`, `attempt`,
 `prepare-attempt`, `allow-staging` or a veto changes, when the device gets
@@ -313,6 +314,9 @@ IOS XE CLI and SCP adapters are extra adapters of the device.
 | roll back | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `abort` | `install abort`, answered `y` |
 | remove inactive | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-install-rpc`; see `install-protocol` | `remove` with `inactive` true | `install remove inactive`, answered `y` |
 | delete the image | IOS XE CLI, else NETCONF with `Cisco-IOS-XE-rpc`; see `install-protocol` | `delete` of `bootflash:<file>` | `delete bootflash:<file>`, answered Enter to its questions |
+| list a log directory | IOS XE CLI | none | `dir bootflash:<directory>` |
+| read the boot statements | IOS XE CLI | none | `show bootvar` |
+| delete a log file or an unused image | IOS XE CLI | none | `delete bootflash:<path>`, answered Enter to its questions; `<path>` is `<file>` or `<directory>/<file>` |
 | set the boot statements | IOS XE CLI | none | `configure terminal`, `no boot system`, `boot system flash <file>` for each file in order, `end` |
 | reload | IOS XE CLI | none | `reload`, answered `no` to saving the configuration and Enter to confirm |
 
@@ -362,6 +366,19 @@ job waits for the adapters that are not connected, as above.
 #### prepare
 
 1. Read the versions.
+    - Another release runs activated and not committed, as when a person
+      or an earlier run stopped in a commit window:
+        - Its auto-abort timer runs: an upgrade of the device is under way.
+          Prepare fails with a transient error, `the device runs <release>
+          activated and not committed, and goes back to the committed
+          release in <n> min`, and changes nothing. The manager tries
+          again.
+        - No timer runs, as after an abort that failed: commit it, and go
+          on at 1. With `uncommitted-release` `leave`, prepare fails and
+          changes nothing.
+
+      The adapter never aborts another release: the abort can have no
+      release to go back to, as an abort to IOS XE 16 has not.
     - The target is added: prepare is done. Activate needs no image file.
       On a device that runs IOS XE 16, remove inactive once and go on at 2:
       the one command adds the target again from the image file.
@@ -378,8 +395,18 @@ job waits for the adapters that are not connected, as above.
       it. Remove inactive once. Then list bootflash again every 10 seconds,
       up to 6 times, until the room is there: a C1111 frees the space of the
       deleted files up to 30 seconds after the remove ends. Without the
-      room, prepare fails with `bootflash: has <n> bytes free, the image and
-      its packages need <m>`.
+      room, and with the IOS XE CLI adapter, delete the log files and the
+      unused images once, and list bootflash again in the same way. The log
+      files are the files of the top directory whose name ends in `.log`,
+      and the files of each directory there whose name ends in `log` or
+      `logs`, as `tracelogs`, where IOS XE writes its trace logs at a
+      reload. The unused images are the files of the top directory whose
+      name ends in `.bin` that no boot statement names, that the device does
+      not run, and that are not the image to install: IOS XE 16.8.1 keeps
+      an image of 17.18.05 when it removes the inactive software, as it
+      cannot mount it. A delete that fails, as of a file that the device
+      deleted itself, is skipped. Without the room then, prepare fails with
+      `bootflash: has <n> bytes free, the image and its packages need <m>`.
 4. Transfer the image.
 5. Check the image. When it fails, prepare fails.
 
@@ -406,15 +433,16 @@ the listing of bootflash must be `image-size`.
 4. Read the versions.
     - The device runs the target activated and not committed: install is
       done, and the commit follows.
-    - It runs another release activated and not committed: roll that
-      release back, wait for the reload as in 9, and start again at 1. The
-      device adds nothing while one is.
+    - It runs another release activated and not committed: as in step 1
+      of prepare. The device adds nothing while one is.
     - The target is added: go on at 6.
     - Else list bootflash. With less than 1.2 times `image-size` free, for
       the packages, remove inactive once and start again at 1: the remove
-      deleted the image too. When the room is still short then, install
-      fails with `add failed: bootflash: has <n> bytes free, the packages of
-      the image need <m>`. Else add.
+      deleted the image too. When the room is still short then, delete the
+      log files and the unused images once, as in prepare step 3, and look
+      again. When the room is still short then, install fails with `add
+      failed: bootflash: has <n> bytes free, the packages of the image need
+      <m>`. Else add.
 5. Add. Then read the versions for the version that the add gave.
     - Over NETCONF, an add that fails with `install-verify-pkg-fail` or
       `install-status-invalid-image-file`: delete the image, so that the
@@ -448,8 +476,14 @@ device has gone back on its own.
 #### rollback
 
 After the one command or a boot of the image, rollback fails: nothing takes
-the device back. Else roll back. Then read the release every 20 seconds, for
-up to 35 minutes, until the device runs the release that it ran before.
+the device back. Else roll back. Over NETCONF, read the records until the
+abort fails or ends, or until a read fails as the device reloads. Then read
+the release every 20 seconds, for up to 35 minutes, until the device runs
+the release that it ran before. An abort can have no release to go back to,
+as an abort to IOS XE 16 has not. Then rollback fails at once: when the
+abort fails, with its error, and when the device goes down and comes back
+on the same release, with `the device has no release to go back to: it
+reloaded and runs <release> still`.
 
 #### cleanup
 
@@ -477,7 +511,7 @@ over NETCONF goes:
    sends an error in place of the transactions of a record in
    `install-oper-hist`. A failed operation fails the step with the
    `txn-sub-state` of the transaction that failed. Activate goes on as in
-   install step 6, and roll back reads only the release.
+   install step 6, and roll back as in rollback.
 4. When 6 reads find no record with the uuid, the job says `no record of
    <op> on the device yet`. The RPC is not sent again: IOS XE 17.9.3a
    writes no record of an activate while it runs, and runs a second

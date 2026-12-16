@@ -29,6 +29,20 @@
 # add makes of it, prepare and install first do what cleanup does, once. The
 # device frees the space some time after the remove ends, so the adapter
 # lists bootflash again until the room is there, for up to a minute.
+# When the room is still too little, prepare and install delete the log
+# files and the unused images over the CLI adapter, once, and list
+# bootflash again: see log_file, log_directory and unused_images. Then
+# they fail if the room is still too little.
+#
+# Before they stage, prepare and install look for another release that the
+# device runs activated and not committed, as when a person or an earlier
+# run stopped in a commit window. While the auto-abort timer of that release
+# runs, an upgrade of the device is under way: they fail with a
+# TransientError and change nothing, so that the manager tries again. When
+# no timer runs, as after an abort that failed, the release stays until
+# someone commits it: they commit it and go on, unless
+# software/uncommitted-release is leave. They never abort it: the abort
+# can have no release to go back to, as an abort to IOS XE 16 has not.
 #
 # When the device refuses to add the image because it cannot extract it, as
 # IOS XE 17 refuses an image of IOS XE 16, install boots the image in bundle
@@ -425,6 +439,9 @@ FILES_NS = "http://cisco.com/ns/yang/Cisco-IOS-XE-platform-software-oper"
 ## The value of software/install-protocol that runs the install operations
 ## over NETCONF.
 INSTALL_PROTOCOL_NETCONF = "netconf"
+# The software/uncommitted-release that keeps another release that the
+# device runs activated and not committed, with no abort timer.
+UNCOMMITTED_LEAVE = "leave"
 
 
 def upgrade_plan(modules: set[str], vrf: bool=False,
@@ -625,6 +642,80 @@ def package_room(image_size: ?u64) -> ?u64:
     if image_size is not None:
         return image_size * u64(6) // u64(5)
     return None
+
+
+def log_file(name: str) -> bool:
+    """Return True if a file in the top directory of bootflash is a log
+    file, which the adapter deletes to make room: its name ends in .log."""
+    return name.lower().endswith(".log")
+
+
+def log_directory(name: str) -> bool:
+    """Return True if a directory in the top directory of bootflash holds
+    log files, which the adapter deletes to make room: its name ends in log
+    or logs, as tracelogs and license_evlog do. A hidden directory, as
+    .installer, holds the state of the device and is not one."""
+    n = name.lower()
+    return not n.startswith(".") and (n.endswith("log") or n.endswith("logs"))
+
+
+def log_directories_filter(names: list[str]) -> ygdata.FNode:
+    """Select the files of these directories of bootflash: over the CLI."""
+    q = lambda name: ygdata.Id(xecli_yang.NS, name)
+    return ygdata.FNode(children=[ygdata.FNode(q("file-systems"), children=[
+        ygdata.FNode(q("file-system"), children=[ygdata.FNode(q("name"), value_match="bootflash:")] + [
+            ygdata.FNode(q("directory"), children=[ygdata.FNode(q("name"), value_match=n)]) for n in names])])])
+
+
+def log_files(root: ?ygdata.Node) -> list[(path: str, size: u64)]:
+    """Return the log files of bootflash: in a listing over the CLI: the
+    log files of the top directory, and the files of each log directory
+    that the listing read, as DIRECTORY/NAME."""
+    found: list[(path: str, size: u64)] = []
+    fs = xecli_data.root.from_gdata(root).file_systems.file_system.get("bootflash:")
+    if fs is not None:
+        for f in fs.file:
+            if log_file(f.name):
+                size = f.size
+                found.append((path=f.name, size=size if size is not None else u64(0)))
+        for d in fs.directory:
+            if log_directory(d.name):
+                for f in d.file:
+                    size = f.size
+                    found.append((path=d.name + "/" + f.name, size=size if size is not None else u64(0)))
+    return found
+
+
+def _bootflash_name(path: str) -> str:
+    """Return the name in the top directory of bootflash: of path, as
+    bootflash:x.bin or bootflash:/x.bin, or "" for a path elsewhere."""
+    if not path.startswith("bootflash:"):
+        return ""
+    name = path[len("bootflash:"):]
+    return name[1:] if name.startswith("/") else name
+
+
+def unused_images(root: ?ygdata.Node, keep: str) -> list[(path: str, size: u64)]:
+    """Return the unused images of bootflash: in a listing over the CLI
+    with the boot lines and show version: the files of the top directory
+    whose name ends in .bin, unless a boot line names it, the device runs
+    it, or it is keep, the image to install. A remove deletes such a file
+    as a rule, but IOS XE 16.8.1 keeps one of 17.18.05, which it cannot
+    mount. A listing without boot lines or without the running image gives
+    none: with no boot line, ROMMON boots the first image that it finds."""
+    r = xecli_data.root.from_gdata(root)
+    running = r.version.system_image
+    if len(r.bootvar.boot) == 0 or running is None:
+        return []
+    used = set([_bootflash_name(b) for b in r.bootvar.boot] + [_bootflash_name(running!), keep])
+    found: list[(path: str, size: u64)] = []
+    fs = r.file_systems.file_system.get("bootflash:")
+    if fs is not None:
+        for f in fs.file:
+            if f.name.lower().endswith(".bin") and f.name not in used:
+                size = f.size
+                found.append((path=f.name, size=size if size is not None else u64(0)))
+    return found
 
 
 def staged_size(root: ?ygdata.Node, filename: str) -> ?u64:
@@ -1114,9 +1205,12 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     # release unknown: then any release but the aborted one will do.
     var _want: ?str = None
     var _done: ?action(?Exception) -> None = None
-    # Activate has run and the device is reloading, so poll the release now
-    # instead of the operation record.
-    var _activate_booting = False
+    # Activate or abort has run and the device is reloading, so poll the
+    # release now instead of the operation record.
+    var _reloading = False
+    # A read of the device failed since the phase began: the device went
+    # down to reload.
+    var _went_down = False
     # The last poll of the records of the phase got no answer.
     var _unreachable = False
     # Reads of the records since the install RPC of the phase went out that
@@ -1161,13 +1255,16 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     var _bundle_image: ?str = None
     # What a remove goes on with: "stage" lists bootflash again and
     # transfers, "restage" stages again, "cleanup" ends the job.
-    # An abort of another release pending commit, which the install goes
-    # on from, and the release that it leaves.
-    var _abort_then_install = False
-    var _leaving = ""
+    # Another release that the device runs activated and not committed,
+    # with no abort timer, which prepare or install commits before it
+    # stages, or "".
+    var _committing = ""
     # Install removed the inactive software once to make room for the
     # packages of the add.
     var _room_removed = False
+    # Prepare or install deleted the log files and the unused images once
+    # to make room.
+    var _files_deleted = False
     var _after_remove = ""
     # The generation whose xcopy the adapter sent, so that it goes out once.
     var _xcopy_sent = -1
@@ -1178,7 +1275,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         d = _done
         _phase = ""
         _done = None
-        _activate_booting = False
+        _reloading = False
+        _committing = ""
         _gen += 1
         if _watching:
             _watching = False
@@ -1202,7 +1300,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
 
     def _booting() -> None:
         """The device reloads: wait for the release, not the records."""
-        _activate_booting = True
+        _reloading = True
         _step("waiting for the device to boot")
 
     def _new_token() -> str:
@@ -1320,7 +1418,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _polls = 0
         _allow_noop = True
         _want = None
-        _activate_booting = False
+        _reloading = False
+        _went_down = False
         _unreachable = False
         _unseen = 0
         _seen = False
@@ -1426,6 +1525,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         if not _image_source(release):
             return
         _then_add = False
+        _files_deleted = False
         _when_connected(_gen, False, "stage")
 
     def _when_connected(gen: int, waited: bool, then: str) -> None:
@@ -1467,6 +1567,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _commit()
         elif then == "abort":
             _abort()
+        elif then == "kept":
+            _kept()
         else:
             _remove_inactive("cleanup")
 
@@ -1477,10 +1579,16 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         activate is removed first, once: the device cannot add the target
         next to it. A device that runs IOS XE 16 installs with one command
         that adds too, so it needs the image file: a release that it has
-        added is removed first, once, like another one."""
+        added is removed first, once, like another one. Another release
+        that the device runs activated and not committed goes first: see
+        _uncommitted."""
         gen = _gen
         def versions_received(root: ?ygdata.Node, err: ?Exception) -> None:
             if gen != _gen:
+                return
+            pending = pending_other_version(root, _release) if err is None else None
+            if pending is not None:
+                _uncommitted(root, pending!)
                 return
             ver = added_version(root, _release) if err is None else None
             other = other_added_version(root, _release) if err is None else None
@@ -1534,17 +1642,84 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         """Transfer the image when bootflash has room for it and for the
         packages that the add makes of it. Without the room, remove the
         software that the device does not run, once, and look again: the
-        running release stays. Without an image size or a free space, just
-        transfer."""
+        running release stays. When the room is still too little, delete
+        the log files and the unused images, once, and look again. Without
+        an image size or a free space, just transfer."""
         need = room_needed(dev.get_dmc().software.image_size)
         free = free_space(root)
         if _has_room(root):
             _transfer()
-        elif removed:
-            _fail("bootflash: has {free} bytes free, the image and its packages need {need}")
-        else:
+        elif not removed:
             _log.info("software: removing inactive software to make room", {"free": free, "need": need})
             _remove_inactive("stage")
+        elif not _files_deleted and _plan().verify == "cli":
+            _log.info("software: deleting files to make room", {"free": free, "need": need})
+            gen = _gen
+            def deleted() -> None:
+                _list_again(gen, 0)
+            _delete_files(deleted)
+        else:
+            _fail("bootflash: has {free} bytes free, the image and its packages need {need}")
+
+    def _delete_files(then: proc() -> None) -> None:
+        """Delete the log files and the unused images of bootflash over the
+        CLI, to make room, then go on with then. A delete that the device
+        refuses, as of a file that the device deleted itself, is skipped."""
+        _files_deleted = True
+        _step("delete log files and unused images")
+        gen = _gen
+        def listed(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail(swdev.error_text(err!), err)
+                return
+            top = log_files(root) + unused_images(root, _filename)
+            names: list[str] = []
+            fs = xecli_data.root.from_gdata(root).file_systems.file_system.get("bootflash:")
+            if fs is not None:
+                names = [d.name for d in fs.directory if log_directory(d.name)]
+            if len(names) == 0:
+                _delete_each(gen, top, 0, 0, u64(0), then)
+                return
+            def files(dir_root: ?ygdata.Node, dir_err: ?Exception) -> None:
+                if gen != _gen:
+                    return
+                if dir_err is not None:
+                    _fail(swdev.error_text(dir_err!), dir_err)
+                    return
+                paths = set([f.path for f in top])
+                _delete_each(gen, top + [f for f in log_files(dir_root) if f.path not in paths], 0, 0, u64(0), then)
+            dev.get(files, log_directories_filter(names))
+        # With the boot lines and the running image, for unused_images.
+        listing = bootflash_filter("cli")
+        dev.get(listed, ygdata.FNode(children=listing.children + [
+            ygdata.FNode(ygdata.Id(xecli_yang.NS, "bootvar")), ygdata.FNode(ygdata.Id(xecli_yang.NS, "version"))]))
+
+    def _delete_each(gen: int, files: list[(path: str, size: u64)], i: int, count: int, freed: u64,
+                     then: proc() -> None) -> None:
+        """Delete files[i] and the files after it, one at a time, then go on
+        with then. count and freed are the files that the device deleted so
+        far, and their bytes."""
+        if gen != _gen:
+            return
+        if i >= len(files):
+            _log.info("software: deleted files", {"files": count, "bytes": freed})
+            then()
+            return
+        f = files[i]
+        def deleted(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None and isinstance(err!, TransientError):
+                _fail(swdev.error_text(err!), err)
+            elif err is not None:
+                _log.warning("software: could not delete a file",
+                             {"file": "bootflash:" + f.path, "error": swdev.error_text(err!)})
+                _delete_each(gen, files, i + 1, count, freed, then)
+            else:
+                _delete_each(gen, files, i + 1, count + 1, freed + f.size, then)
+        _cli.delete(deleted, xecli_data.stratoweave_iosxe_cli__delete__input("bootflash:", f.path))
 
     def _has_room(root: ?ygdata.Node) -> bool:
         """Return True if bootflash in root has room for the image and the
@@ -1994,9 +2169,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _committed = False
         _booted_image = False
         _bundle_image = None
-        _abort_then_install = False
-        _leaving = ""
         _room_removed = False
+        _files_deleted = False
         _when_connected(_gen, False, "stage")
 
     def _install_mode() -> None:
@@ -2234,7 +2408,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 _log.info("software: release activated already", {"version": v.version})
                 _finish(None)
             elif pending is not None:
-                _abort_pending(pending)
+                _uncommitted(root, pending!)
             elif v is not None and v.state in USABLE_VERSION_STATES:
                 _log.info("software: image added already", {"file": _filename, "version": v.version})
                 _activate(v.version)
@@ -2249,7 +2423,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         aborted stay on bootflash, and the device no longer lists the
         release. Without the room, remove the software that the device does
         not run, once: that removes the staged image too, so stage it again,
-        then add. Without an image size or a listing, just add."""
+        then add. When the room is still too little, delete the log files
+        and the unused images, once, and look again. Without an image size
+        or a listing, just add."""
         need = package_room(dev.get_dmc().software.image_size)
         listing = _plan().listing
         if need is None or listing == "":
@@ -2262,13 +2438,19 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             free = free_space(root) if err is None else None
             if free is None or free! >= need!:
                 _add_or_convert(image)
-            elif _room_removed:
-                _finish(ValueError("add failed: bootflash: has {free} bytes free, the packages of the image need {need}"))
-            else:
+            elif not _room_removed:
                 _room_removed = True
                 _log.info("software: removing inactive software to make room for the packages",
                           {"free": free, "need": need})
                 _remove_inactive("restage")
+            elif not _files_deleted and _plan().verify == "cli":
+                _log.info("software: deleting files to make room for the packages",
+                          {"free": free, "need": need})
+                def deleted() -> None:
+                    _with_room(image)
+                _delete_files(deleted)
+            else:
+                _finish(ValueError("add failed: bootflash: has {free} bytes free, the packages of the image need {need}"))
         dev.get(listed, bootflash_filter(listing))
 
     def _add_or_convert(image: ?str) -> None:
@@ -2279,29 +2461,59 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         else:
             _add()
 
-    def _abort_pending(version: str) -> None:
-        """Abort another release that the device runs activated and not
-        committed: the device adds nothing while one is. The device reloads
-        to the committed release, then the install stages again, which
-        removes the aborted release if it stays added."""
-        _enter("abort")
-        _abort_then_install = True
-        _leaving = _release_of_version(version)
-        _step("abort of " + _leaving)
-        _log.info("software: aborting another release pending commit, device will reload",
-                  {"version": version})
+    def _uncommitted(root: ?ygdata.Node, version: str) -> None:
+        """The device runs version, of another release, activated and not
+        committed, as when a person or an earlier run stopped in a commit
+        window. While its auto-abort timer runs, an upgrade of the device
+        is under way: fail with a TransientError and change nothing, so
+        that the manager tries again. With no timer, the release stays
+        until someone commits it: commit it and stage again, unless
+        software/uncommitted-release is leave. Never abort it: the abort
+        can have no release to go back to."""
+        release = _release_of_version(version)
+        now, ns = time.get_realtime()
+        left = abort_timer_left(root, now)
+        if left is not None:
+            _finish(TransientError("the device runs {release} activated and not committed, and goes back " +
+                                   "to the committed release in {(left! + 59) // 60} min"))
+        elif dev.get_dmc().software.uncommitted_release == UNCOMMITTED_LEAVE:
+            _finish(ValueError("the device runs {release} activated and not committed, with no abort timer, " +
+                               "and software/uncommitted-release is leave"))
+        else:
+            _commit_uncommitted(release)
+
+    def _commit_uncommitted(release: str) -> None:
+        """Commit release, which the device runs activated and not committed
+        with no abort timer, then stage again."""
+        _enter("commit")
+        _committing = release
+        _step("commit of " + release)
+        _log.warning("software: committing another release that the device runs activated and not committed, " +
+                     "with no abort timer", {"release": release})
         if _plan().install == "cli":
             gen = _gen
-            def aborted(err: ?Exception) -> None:
+            def committed(err: ?Exception) -> None:
                 if gen != _gen:
                     return
                 if err is not None:
                     _fail(swdev.error_text(err!), err)
                     return
-                after now reload_poll_period: _poll(gen)
-            _cli_install(aborted, xecli_data.stratoweave_iosxe_cli__install__input(abort=True))
+                _restage()
+            _cli_install(committed, xecli_data.stratoweave_iosxe_cli__install__input(commit=True))
             return
+        _allow_noop = False
         _send_install()
+
+    def _restage() -> None:
+        """Stage again after the commit of another release."""
+        _committing = ""
+        _enter("stage")
+        _stage()
+
+    def _kept() -> None:
+        """The device reloaded after the abort of a rollback and runs the
+        release that the abort leaves: it had no release to go back to."""
+        _fail("the device has no release to go back to: it reloaded and runs {_release} still")
 
     def _add() -> None:
         _enter("add")
@@ -2432,8 +2644,6 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     def rollback(done: action(?Exception) -> None, previous: ?str) -> None:
         if not _start("abort", done, _release):
             return
-        _abort_then_install = False
-        _leaving = ""
         _want = previous
         if _booted_image:
             _fail("the device boots the image of {_release}: nothing to abort")
@@ -2454,6 +2664,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 if err is not None:
                     _fail(swdev.error_text(err!), err)
                     return
+                _booting()
                 after now reload_poll_period: _poll(gen)
             _cli_install(aborted, xecli_data.stratoweave_iosxe_cli__install__input(abort=True))
             return
@@ -2477,23 +2688,21 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _polls += 1
         limit = VERSION_MAX_POLLS if (_phase == "activate" or _phase == "abort") else MAX_POLLS
         if _polls > limit:
-            if _unseen > 0 and not _seen and not _activate_booting:
+            if _unseen > 0 and not _seen and not _reloading:
                 _fail("the device accepted it and wrote no record of it")
             else:
                 _finish(timeout_error(operation_name(_phase), _unreachable))
             return
-        if _phase == "abort":
-            _poll_version(gen)
-        elif _phase == "activate":
-            if _activate_booting:
+        if _phase == "activate" or _phase == "abort":
+            if _reloading:
                 _poll_version(gen)
             else:
-                _poll_activate(gen)
+                _poll_until_reload(gen)
         else:
             _poll_records(gen)
 
-    def _poll_activate(gen: int) -> None:
-        # Watch the activate operation until it fails its prechecks or the
+    def _poll_until_reload(gen: int) -> None:
+        # Watch the activate or abort operation until it fails or the
         # session drops as the device reloads. A read error is the reload, not
         # a failure, so switch to waiting for the release.
         after now poll_period: _poll(gen)
@@ -2501,8 +2710,9 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             if gen != _gen:
                 return
             if err is not None:
-                _log.debug("software: could not read the activate records, the device reloads",
-                           {"error": swdev.error_text(err!)})
+                _log.debug("software: could not read the records, the device reloads",
+                           {"phase": _phase, "error": swdev.error_text(err!)})
+                _went_down = True
                 _booting()
                 return
             _report_record_step(root)
@@ -2512,8 +2722,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 return
             if v.failed:
                 _fail(v.detail)
-                return
-            _booting()
+            else:
+                _booting()
         dev.get(oper_received, records_filter())
 
     def _note_record(detail: str) -> None:
@@ -2636,11 +2846,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         elif _phase == "remove" and _after_remove == "restage":
             _enter("stage")
             _stage(True)
-        elif _phase == "abort" and _abort_then_install:
-            _abort_then_install = False
-            _leaving = ""
-            _enter("stage")
-            _stage()
+        elif _phase == "commit" and _committing != "":
+            _restage()
         else:
             _finish(None)
 
@@ -2648,7 +2855,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         w = _want
         if w is not None:
             return releases_equal(got, w)
-        return not releases_equal(got, _leaving if _leaving != "" else _release)
+        return not releases_equal(got, _release)
 
     def _poll_version(gen: int) -> None:
         after now reload_poll_period: _poll(gen)
@@ -2659,6 +2866,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 # The device is reloading. Not a failure.
                 _log.debug("software: could not read the release, waiting for the device to boot",
                            {"error": swdev.error_text(err!)})
+                _went_down = True
                 _step("waiting for the device to boot")
                 return
             got = running_release(root)
@@ -2670,6 +2878,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 # before the reload come back before the next step.
                 _gen += 1
                 _when_connected(_gen, False, "booted")
+            elif _phase == "abort" and _went_down and releases_equal(got!, _release):
+                # Down and up again on the release that the abort leaves.
+                _log.info("software: device booted, on the release that the abort leaves", {"release": got!})
+                _gen += 1
+                _when_connected(_gen, False, "kept")
             else:
                 _log.debug("software: the device runs another release, reading again",
                            {"release": got!})
