@@ -258,13 +258,12 @@ state is available; its initial dynstate is supplied through
 `TransformActorParams.dynstate`.
 
 Modeled actors inherit `update_dynstate(data)` when the model declares
-`sw:dynstate`, and `update_oper(data, done=None)` when it declares operational
-state. Send these as `async` calls so conversion and publication run as separate
-messages on the transform actor. Passing `None` clears the state and conversion
-cache. An operational update's optional `done` action runs after the transaction
-has processed the update, or after conversion or forwarding fails, so an actor
-can coalesce further changes while a publication is in flight. Configuration and shutdown
-messages remain free to run while that update awaits its transaction.
+`sw:dynstate`, and `update_oper(data)` when it declares operational state.
+Call `update_oper(data)` directly: conversion and cache reuse run in the current
+actor turn, then the gdata tree is sent to the transaction without waiting for
+it. Each publication is converted before the call returns, so typed states do
+not accumulate in a separate conversion queue. Passing `None` clears the state
+and conversion cache.
 
 ### Use the observation to build configuration
 

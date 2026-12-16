@@ -1,0 +1,130 @@
+import testing
+
+import stratoweave.ttt as ttt
+import yang.gdata as gdata
+import fleetmgr.layers.base_0 as base
+import fleetmgr.layers.y_0_oper as oper
+from fleetmgr.layers.y_0 import software__software__upgrade_campaign_entry as Campaign
+from fleetmgr.layers.y_0 import software__software__upgrade_campaign__memory as Memory
+
+
+def q(name: str) -> gdata.Id:
+    return gdata.Id(oper.NS_software, name)
+
+
+def path() -> ttt.Path:
+    software = ttt.PathElem(q("software"), ttt.PathRoot("root"))
+    campaigns = ttt.PathElem(q("upgrade-campaign"), software)
+    return ttt.PathKey("publication", campaigns, {q("name"): gdata.Leaf("publication")})
+
+
+actor Receiver(p: ttt.Path, observed: action(?gdata.Node) -> None) \
+        < ttt.TransformTransactionBase(p, None, None):
+    def compute(tid, merged, _linked, out):
+        return merged, None
+
+    def clear(tid, out):
+        pass
+
+    def finalize(tid):
+        pass
+
+    def update_oper(data: ?gdata.Node):
+        ttt.TransformTransactionBase.update_oper(data)
+        observed(data)
+
+
+actor Producer(p: ttt.Path, transaction: ttt.TransformTransactionBase,
+               completed: action() -> None, failed: action(Exception) -> None) \
+        < base.UpgradeCampaignTransform(transaction):
+    def configured(conf: Campaign, linked: gdata.Node, memory: ?Memory):
+        pass
+
+    def shutdown(memory: ?Memory):
+        pass
+
+    def publish(updates: int, members: int):
+        try:
+            data = base.UpgradeCampaign.new_state(p)
+            for i in range(members):
+                data.state.device_status.create("device-{i}")
+            for n in range(1, updates + 1):
+                data.state.total = u64(n)
+                for member in data.state.device_status:
+                    member.version = "version-{n}"
+                update_oper(data)
+            # A queued conversion would observe this later mutation in every
+            # publication. Inline conversion must preserve each prior value.
+            data.state.total = u64(999999)
+            update_oper(None)
+            completed()
+        except Exception as error:
+            failed(error)
+
+
+actor PublicationCase(t: testing.AsyncT, updates: int, members: int):
+    var totals: list[int] = []
+    var producer_done = False
+    var finished = False
+
+    def failed(error: Exception):
+        if not finished:
+            finished = True
+            t.failure(error)
+
+    def check():
+        if producer_done and len(totals) == updates + 1 and not finished:
+            try:
+                testing.assertEqual(totals, list(range(1, updates + 1)) + [-1])
+                finished = True
+                t.success()
+            except Exception as error:
+                failed(error)
+
+    def received(data: ?gdata.Node):
+        if finished:
+            return
+        try:
+            if data is None:
+                totals.append(-1)
+            elif isinstance(data, gdata.Container):
+                state = data.children[q("state")]
+                testing.assertTrue(isinstance(state, gdata.Container))
+                if isinstance(state, gdata.Container):
+                    n = int(state.get_u64(q("total")))
+                    devices = state.children[q("device-status")]
+                    testing.assertTrue(isinstance(devices, gdata.List))
+                    if isinstance(devices, gdata.List):
+                        testing.assertEqual(len(devices.elements), members)
+                        testing.assertEqual(devices.elements["device-0"].get_str(q("version")), "version-{n}")
+                    totals.append(n)
+            else:
+                raise ValueError("Unexpected operational tree")
+            check()
+        except Exception as error:
+            failed(error)
+
+    def produced():
+        producer_done = True
+        check()
+
+    def timeout():
+        if not finished:
+            failed(ValueError("Received {len(totals)} of {updates + 1} publications"))
+
+    receiver = Receiver(path(), received)
+    producer = Producer(path(), receiver, produced, failed)
+
+    def __startup__():
+        after 20: timeout()
+        producer.publish(updates, members)
+
+
+proc def _test_inline_publication_snapshots(t: testing.AsyncT):
+    PublicationCase(t, updates=4, members=2)
+
+
+proc def _test_inline_publication_burst(t: testing.AsyncT):
+    # The write-barrier checker substantially increases this load case's cost.
+    t.timeout(20.0)
+    PublicationCase(t, updates=64, members=1024)
