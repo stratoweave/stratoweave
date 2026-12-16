@@ -421,6 +421,17 @@
 - The web UI has a Users page, where an admin adds and deletes users and
   sets their role and password. The browser makes the bcrypt hash of a
   password with `bcryptjs`, as `/users` takes no clear text.
+- Back to the web UI's devices page or to a campaign page shows its device
+  list as it was: the filters, the sort order, the page, the selected
+  devices and the scroll position. The filters, the sort order and the page
+  are in the URL, so a shared link has them too. A page opened from a long
+  list opens at its top.
+- The web UI's devices page filters by software version and connection,
+  and searches addresses, serial numbers and descriptions besides names.
+  Any column sorts, and a button next to the filters picks the ones to
+  show. New campaign starts a campaign with the selected devices. The
+  connection, model, version and serial number of each device refresh every
+  10 seconds.
 
 ### Dependencies
 

@@ -8,6 +8,7 @@
     | 'config'
     | 'apply'
     | 'refresh'
+    | 'columns'
     | 'copy'
     | 'download'
     | 'check'
@@ -25,7 +26,7 @@
 
 <script lang="ts">
   // Line icons on a 24 px grid, drawn in the current text colour. Ported from
-  // the sorespo web UI; `campaigns` and `config` are fleetmgr's own.
+  // the sorespo web UI; `campaigns`, `config` and `columns` are fleetmgr's own.
   let { name, size = 18 }: { name: NavIconName; size?: number } = $props();
 </script>
 
@@ -72,6 +73,9 @@
     <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
   {:else if name === 'refresh'}
     <path d="M20 4v5h-5M4 20v-5h5M20 9a8 8 0 0 0-14-3M4 15a8 8 0 0 0 14 3" />
+  {:else if name === 'columns'}
+    <rect x="3" y="4" width="18" height="16" rx="1.5" />
+    <path d="M9 4v16M15 4v16" />
   {:else if name === 'copy'}
     <rect x="9" y="9" width="11" height="11" rx="2" />
     <path d="M5 15V6a2 2 0 0 1 2-2h9" />

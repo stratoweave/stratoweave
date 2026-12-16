@@ -12,7 +12,7 @@ import {
   parseImages,
   parseSchedules
 } from '#lib/software/model.ts';
-import { nameMatcher } from '#lib/software/selection.ts';
+import { nameMatcher, searchTexts } from '#lib/software/selection.ts';
 
 import type { PaletteEntry } from './types';
 
@@ -41,12 +41,13 @@ export interface PaletteSource {
   load: () => Promise<PaletteEntry[]>;
 }
 
-function entries(route: string, items: { name: string; description?: string }[]): PaletteEntry[] {
+function entries(route: string, items: { name: string; description?: string; also?: string[] }[]): PaletteEntry[] {
   return items
     .map((item) => ({
       id: `${route}:${item.name}`,
       label: item.name,
       description: item.description || undefined,
+      also: item.also,
       href: `/${route}/${encodeURIComponent(item.name)}`
     }))
     .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
@@ -73,10 +74,13 @@ export const SOURCES: PaletteSource[] = [
   },
   {
     category: 'Devices',
-    listHref: (query) => (query ? `/devices?name=${encodeURIComponent(query)}` : '/devices'),
+    listHref: (query) => (query ? `/devices?search=${encodeURIComponent(query)}` : '/devices'),
     load: async () => {
       const { devices } = parseFleet(await restconfGetCachedOrNull<unknown>(FLEET_LIST));
-      return entries('devices', devices.map((d) => ({ name: d.name, description: d.address })));
+      return entries(
+        'devices',
+        devices.map((d) => ({ name: d.name, description: d.address, also: searchTexts(d) }))
+      );
     }
   },
   {
@@ -101,9 +105,10 @@ export const SOURCES: PaletteSource[] = [
   }
 ];
 
-/** The first `limit` entries whose label matches the query the way the
- * devices page filters names (substring, or a glob with * and ?), exact
- * and prefix matches first, and the number of matches. */
+/** The first `limit` entries that match the query the way the devices page
+ * searches (substring, or a glob with * and ?), exact and prefix matches of
+ * the label first, and the number of matches. An entry that another text
+ * found shows that text. */
 export function searchEntries(
   all: PaletteEntry[],
   query: string,
@@ -117,11 +122,13 @@ export function searchEntries(
   const rest: PaletteEntry[] = [];
   let total = 0;
   for (const entry of all) {
-    if (!match(entry.label)) continue;
+    const byLabel = match(entry.label);
+    const other = byLabel ? undefined : entry.also?.find(match);
+    if (!byLabel && other === undefined) continue;
     total++;
     const label = entry.label.toLowerCase();
     const bucket = label === needle ? exact : label.startsWith(needle) ? prefix : rest;
-    if (bucket.length < limit) bucket.push(entry);
+    if (bucket.length < limit) bucket.push(other === undefined ? entry : { ...entry, description: other });
   }
   return { entries: [...exact, ...prefix, ...rest].slice(0, limit), total };
 }

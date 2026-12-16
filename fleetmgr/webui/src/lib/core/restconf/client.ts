@@ -142,8 +142,13 @@ export async function restconfGetOrNull<T>(path: string, fetchFn: Fetch = fetch)
 const READ_CACHE_MS = 30_000;
 const readCache = new Map<string, { at: number; value: Promise<unknown> }>();
 
-/** `restconfGetOrNull` served from a short-lived cache shared by every page. */
-export function restconfGetCachedOrNull<T>(path: string, fetchFn: Fetch = fetch): Promise<T | null> {
+/** `restconfGetOrNull` served from a short-lived cache shared by every
+ * page. maxAge is for a page that needs a newer read than READ_CACHE_MS. */
+export function restconfGetCachedOrNull<T>(
+  path: string,
+  fetchFn: Fetch = fetch,
+  maxAge = READ_CACHE_MS
+): Promise<T | null> {
   const key = normalizePath(path);
   const now = Date.now();
   // Drop expired reads, so big ones do not pile up.
@@ -151,7 +156,7 @@ export function restconfGetCachedOrNull<T>(path: string, fetchFn: Fetch = fetch)
     if (now - entry.at >= READ_CACHE_MS) readCache.delete(k);
   }
   const hit = readCache.get(key);
-  if (hit) {
+  if (hit && now - hit.at < maxAge) {
     return hit.value as Promise<T | null>;
   }
   const value = restconfGetOrNull<T>(path, fetchFn);

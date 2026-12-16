@@ -1,26 +1,27 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
+  import type { PageRouteId } from '$app/types';
 
-  import { LOCKED_CHANGE, accessNode, may, type Operation } from '#lib/core/access.svelte.ts';
+  import { LOCKED, LOCKED_CHANGE, accessNode, may, mayOpen, type Operation } from '#lib/core/access.svelte.ts';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
 
-  // A button that does op on node, by default the node of setAccessNode,
-  // locked when the user may not.
+  // A button that does op on node, by default the node of setAccessNode, or
+  // that opens the page of route. It is locked when the user may not.
   let {
     node,
     op,
+    route,
     type = 'button',
     class: className,
     element = $bindable(null),
     children,
     ...rest
   }: HTMLButtonAttributes & {
-    node?: string;
-    op: Exclude<Operation, 'read'>;
     element?: HTMLButtonElement | null;
     children: Snippet;
-  } = $props();
+  } & ({ node?: string; op: Exclude<Operation, 'read'>; route?: never } | { node?: never; op?: never; route: PageRouteId }) =
+    $props();
 
   const pageNode = accessNode();
   // Locked, it keeps its attributes but not its handlers, and is never
@@ -30,7 +31,7 @@
   );
 </script>
 
-{#if may(node ?? pageNode ?? '', op)}
+{#if route ? mayOpen(route) : op && may(node ?? pageNode ?? '', op)}
   <button bind:this={element} {type} class={className} {...rest}>{@render children()}</button>
 {:else}
   <button
@@ -39,7 +40,7 @@
     class={[className, 'locked']}
     {...lockedRest}
     aria-disabled="true"
-    title={LOCKED_CHANGE}
+    title={route ? LOCKED : LOCKED_CHANGE}
   >
     {@render children()}
     <span class="lock"><NavIcon name="lock" size={14} /></span>

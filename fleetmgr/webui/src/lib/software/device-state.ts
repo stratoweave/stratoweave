@@ -115,13 +115,21 @@ export function pendingText(row: DeviceStatusRow): string {
   return row.attempt > 0 ? `not answered attempt ${row.attempt} yet` : 'not answered yet';
 }
 
-type ConnectionState = Connection | 'never';
+export type ConnectionState = Connection | 'never';
 
 export const CONNECTION_TEXT: Record<ConnectionState, string> = {
   connected: 'connected',
   'device-down': 'device not connected',
   'flotilla-down': 'its flotilla is down',
   never: 'has not connected since fleetmgr started'
+};
+
+/** The same in short, for a filter or a column. */
+export const CONNECTION_LABEL: Record<ConnectionState, string> = {
+  connected: 'connected',
+  'device-down': 'device down',
+  'flotilla-down': 'flotilla down',
+  never: 'never connected'
 };
 
 export const CONNECTION_TONE: Record<ConnectionState, StatusTone> = {

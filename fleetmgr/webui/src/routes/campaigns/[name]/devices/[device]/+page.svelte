@@ -13,6 +13,7 @@
   import StageChain from '#lib/software/StageChain.svelte';
   import StatusPill from '#lib/software/StatusPill.svelte';
   import { errorText } from '#lib/core/errors.ts';
+  import { asLeft } from '#lib/core/list-view.svelte.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import { createPoller } from '#lib/core/polling/poller.ts';
@@ -95,7 +96,7 @@
       actionError = '';
       if (action === 'remove') {
         await removeMembers(campaign.name, [data.deviceName]);
-        await goto(campaignHref(campaign.name), { refreshAll: true });
+        await goto(asLeft(campaignHref(campaign.name)), { refreshAll: true });
         return;
       }
       await restconfPatchJson(

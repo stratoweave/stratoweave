@@ -46,9 +46,10 @@ and the logo in the CSS.
   who may only read are disabled. What each page needs is in
   `access.svelte.ts` by route id, and the page's load checks it before it
   reads. A page sets the node that its buttons change once, with
-  `setAccessNode`, and each button names its operation. A page the user
-  may not open says so, and a user who may open no page is told that the
-  user has no role. NACM refuses the rest of RESTCONF anyway.
+  `setAccessNode`, and each button names its operation, or the page that it
+  opens. A page the user may not open says so, and a user who may open no
+  page is told that the user has no role. NACM refuses the rest of RESTCONF
+  anyway.
 - Creates and updates PATCH `/restconf/data` with module-qualified
   wrappers: `"fleetmgr:fleet"` for inventory (devices),
   `"software:software"` for campaigns. The backend rejects a PATCH whose
@@ -59,9 +60,10 @@ and the logo in the CSS.
   references `/fleetmgr:fleet/device`, the image names an entry of the
   image list. A new campaign takes three steps. Devices: the selection
   filters on type, model, version, name, address, description and
-  schedule, or starts from pasted names; devices that another campaign
-  has acquired are left out, so a device that a complete campaign freed
-  can join. Back keeps the filters. Images: one row per
+  schedule, or starts from names: pasted, or of the devices selected on
+  the devices page. Devices that another campaign has acquired are left
+  out, so a device that a complete campaign freed can join. Back keeps the
+  filters. Images: one row per
   model in the selection, offering the images that list the model; the
   family default is preselected when exactly one default image lists the
   model. Devices that have not reported a model are left out, and a model
@@ -85,10 +87,10 @@ and the logo in the CSS.
   field stores the default, 1 Gbit/s.
 - Each fleet device entry carries config-false `state/platform`: `os`,
   `version`, `model` and `serial-number` as the device reports them, absent
-  until it has connected. The devices list shows them and filters by model.
-  `state/connected` is `connected`, `device-down` or `flotilla-down`, absent
-  until the device first connects; the devices and device pages show it as
-  a dot.
+  until it has connected. The devices list shows them and filters by model
+  and version. `state/connected` is `connected`, `device-down` or
+  `flotilla-down`, absent until the device first connects; the devices and
+  device pages show it as a dot, and the devices list filters by it.
 - A redundancy group's entry under `fleetmgr:redundancy-groups` has
   `separation-policy`, `min-separation` and `failure-policy`. A GET omits
   them at their defaults (`spread`, 0 and `continue`), and a group with no
@@ -178,7 +180,8 @@ and the logo in the CSS.
   platform, 14 MB at 100k devices) is cached in the browser for 30 s and
   shared by the devices, groups and new-campaign pages and the search. A
   write through the RESTCONF client drops the cache and Refresh bypasses
-  it; changes made elsewhere show when it expires.
+  it; changes made elsewhere show when it expires. The devices page takes
+  a cached list only up to 10 s old.
 - The campaigns, schedules and groups pages read the campaigns with
   `content=config` (RFC 8040), which leaves out the published state: the
   device rows and the plan, most of the subtree once a campaign has
@@ -201,7 +204,10 @@ and the logo in the CSS.
   than the page's last write, or for another campaign is dropped. The list
   page GETs the counters of up to six running campaigns every 2 s,
   busy ones first, and reloads the list every 30 s; a polled counter shows
-  only while it is newer than the reload. Nothing ever polls
+  only while it is newer than the reload. The devices page GETs
+  `state/connected` and the platform of every device every 10 s, which
+  takes the top about 0.1 s at 10k devices and 0.8 s at 100k, and keeps the
+  rest of its list as loaded. Nothing ever polls
   `GET /restconf/data` — it also hauls the full yang-library.
 - Schedules are the shared `maintenance:schedules` entries: a name, a
   `utc-offset` in minutes and a `window` list keyed by a numeric `id`.
@@ -378,13 +384,24 @@ and the logo in the CSS.
   image. The search field matches folders by name and images as the old
   filter did, in the folder shown and every folder in it, each match with
   the folder it is in.
+- The devices page searches names, addresses, serial numbers and
+  descriptions, and shows the text it found under the name when no column
+  shows it. Any column sorts; devices with nothing in it come last. Which
+  columns show is kept in the browser's `localStorage`.
+- The filters, the sort order and the page of the devices page and of a
+  campaign's device table are in the URL (`list-view.svelte.ts`), so a
+  reload and a shared link show the same rows. A change replaces the
+  history entry and reads nothing. The selection, the open cards and the
+  scroll position are kept with the history entry, as SvelteKit snapshots,
+  for Back, Forward and a reload. A breadcrumb opens the list as it was
+  left, without the selection; the sidebar opens it with no filters.
 - Search (Search in the header, or Ctrl/⌘+K) jumps to a page, campaign,
-  image, device or schedule by name, matched like the devices page
-  filter. It reads the four lists through the 30 s read cache the devices
-  page uses, so at 30k devices a first open takes about 0.4 s and a
-  reopen none. Each group shows at most 8 matches and then a Show all
-  row to its list page; for devices that page opens filtered by the same
-  text (`/devices?name=`).
+  image, device or schedule by name, and to a device also by what the
+  devices page searches. It reads the four lists through the 30 s read
+  cache the devices page uses, so at 30k devices a first open takes about
+  0.4 s and a reopen none. Each group shows at most 8 matches and then a
+  Show all row to its list page; for devices that page opens with the same
+  search (`/devices?search=`).
 - Per-device status values: `pending`, `unknown`, `up-to-date`,
   `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back`.
   The `succeeded` counter includes `up-to-date`, `failed` includes

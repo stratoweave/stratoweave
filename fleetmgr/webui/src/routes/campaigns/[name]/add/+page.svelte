@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
 
   import { errorText } from '#lib/core/errors.ts';
+  import { asLeft } from '#lib/core/list-view.svelte.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import { restconfPatchJson } from '#lib/core/restconf/client.ts';
   import LoadError from '#lib/core/ui/LoadError.svelte';
@@ -101,7 +102,7 @@
       adding = true;
       addError = '';
       await restconfPatchJson(DATA_ROOT, addMembersPatch(data.name, members));
-      await goto(campaignHref(data.name), { refreshAll: true });
+      await goto(asLeft(campaignHref(data.name)), { refreshAll: true });
     } catch (error) {
       addError = errorText(error, 'Failed to add the devices.');
     } finally {
@@ -147,7 +148,7 @@
           />
         {/if}
         <div class="editor-actions">
-          <a class="btn btn-secondary" href={campaignHref(data.name)}>Cancel</a>
+          <a class="btn btn-secondary" href={asLeft(campaignHref(data.name))}>Cancel</a>
           <button
             class="btn btn-primary"
             type="button"
