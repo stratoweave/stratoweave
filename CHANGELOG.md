@@ -82,6 +82,9 @@
 - `GET /device/<name>/log-file` sends a device's log file as it is,
   without the rotated files. A system that manages the device for another,
   like a Fleet Manager flotilla, gets the request as for `log-entries`.
+- `POST /password` changes the password of the user who logs in, without
+  a NACM rule for `/users`. The JSON body has the current password, and
+  the hash of the new one as `password`.
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each

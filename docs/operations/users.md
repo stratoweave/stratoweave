@@ -66,6 +66,23 @@ htpasswd -nBC 12 alice | cut -d: -f2
 
 A password changes when you write a new hash.
 
+Each user can change their own password with `POST /password`, without a
+NACM rule for `/users`. The JSON body has the current password, and the
+hash of the new one as `password`:
+
+```sh
+curl -u alice:old -f -X POST -H "Content-Type: application/json" \
+  -d '{"current-password": "old", "password": "$y$j9T$..."}' \
+  "$STRATOWEAVE_API_ORIGIN/password"
+```
+
+The answer is `204` when the password changed, `403` when the current
+password is wrong, and `400` for a body without the two strings or with a
+hash that `/users` does not take. The change applies to the next login, as
+for any change of `/users`; sessions of the web UI stay logged in. A startup
+file or the bootstrap user gives the old password back at the next start;
+see [The first user](#the-first-user).
+
 A check takes about 9 ms for a yescrypt hash at the default cost of
 `mkpasswd`, 43 ms for bcrypt at cost 10 and 170 ms at cost 12, on an
 M-series Mac. A debug build, made with `acton build` without `--release`,

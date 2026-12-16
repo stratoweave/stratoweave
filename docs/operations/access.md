@@ -12,7 +12,8 @@ When the configuration has no `/nacm`, StratoWeave adds
 except two top-level nodes:
 
 - `/nacm`: only a rule lets a user read or change it
-- `/users`: only a rule lets a user change it
+- `/users`: only a rule lets a user change it, but each user can change
+  their own password; see [Passwords](users.md#passwords)
 
 NACM does not check the bootstrap user, from `auth.bootstrap_user` (see
 [The first user](users.md#the-first-user)), so that user can always read and

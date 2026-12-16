@@ -33,9 +33,10 @@ B12_ABC = "$2y$12$abcdefghijklmnopqrstuux3bSFsSh/HRPR0wMkn1U24m43ky.vw6"
 KEY = devtest.TEST_PUBLIC_KEY.decode()
 OTHER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBXQ7y5yqK5vHhUVw1hY2Jx0G0Cgr1bWEfTHqJ9W5xYw"
 
-# HTTP Basic for alice:abc, alice:abd and admin:admin
+# HTTP Basic for alice:abc, alice:abd, alice:xyz and admin:admin
 ALICE_BASIC = "Basic YWxpY2U6YWJj"
 ALICE_WRONG = "Basic YWxpY2U6YWJk"
+ALICE_XYZ = "Basic YWxpY2U6eHl6"
 ADMIN_BASIC = "Basic YWRtaW46YWRtaW4="
 
 
@@ -337,6 +338,86 @@ actor _HttpLoginActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net
 
     def __startup__():
         doc = users_doc("<user><name>alice</name><password>" + Y_ABC + "</password></user>")
+        layer.edit_config(yxml.from_xml(schema, xml.decode(doc), loose=True), users_added)
+        after 10.0: timed_out()
+
+
+proc def _test_http_password(t: testing.EnvT):
+    """A user changes its own password with the current one and the hash of
+    the new one. Then the new password logs in and the old one does not, and
+    the user keeps its keys. A wrong current password, or a body without a
+    hash that /users takes, changes nothing."""
+    schema = yang.compile([swyang.stratoweave, swyang.users, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
+    layer = users_layer()
+    listen_cap = net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap)))
+    _HttpPasswordActor(t=t, schema=schema, layer=layer, listen_cap=listen_cap)
+
+
+actor _HttpPasswordActor(t: testing.EnvT, schema, layer: ttt.Layer, listen_cap: net.TCPListenCap):
+    checker = swauth.LocalAuth(layer, t.log_handler)
+    change = '{{"current-password": "abc", "password": "' + Y_XYZ + '"}}'
+    # Each step runs after the step before, as some change the password.
+    steps: list[(name: str, method: str, path: str, authorization: ?str, body: str, status: int)] = [
+        (name="no login", method="POST", path="/password", authorization=None, body=change, status=401),
+        (name="not JSON", method="POST", path="/password", authorization=ALICE_BASIC, body="current-password=abc", status=400),
+        (name="no hash", method="POST", path="/password", authorization=ALICE_BASIC, body='{{"current-password": "abc"}}', status=400),
+        (name="clear text", method="POST", path="/password", authorization=ALICE_BASIC, body='{{"current-password": "abc", "password": "xyz"}}', status=400),
+        (name="wrong current password", method="POST", path="/password", authorization=ALICE_BASIC, body=change.replace('"abc"', '"abd"'), status=403),
+        (name="old password before the change", method="GET", path="/device", authorization=ALICE_BASIC, body="", status=200),
+        (name="change", method="POST", path="/password", authorization=ALICE_BASIC, body=change, status=204),
+        (name="old password after the change", method="GET", path="/device", authorization=ALICE_BASIC, body="", status=401),
+        (name="new password", method="GET", path="/device", authorization=ALICE_XYZ, body="", status=200),
+    ]
+    var step = 0
+    var failed = False
+
+    server = swhttp.HttpServer(listen_cap, t.log_handler, schema, schema, layer,
+                               swdev.DeviceRegistry(log_handler=t.log_handler), checker.check,
+                               checker.has_user, lambda i: schema, lambda i: schema,
+                               t.env.random, address="127.0.0.1", port=0)
+
+    def fail(e: Exception):
+        if not failed:
+            failed = True
+            t.failure(e)
+
+    def kept_key():
+        """The change kept the key of alice, and set the new hash."""
+        users = layer.get_data(None, ttt.CONTENT_CONFIG)
+        text = users.to_xmlstr() if users is not None else ""
+        if KEY not in text or Y_XYZ not in text or Y_ABC in text:
+            fail(ValueError("users after the change: {text}"))
+        elif not failed:
+            t.success()
+
+    def send():
+        s = steps[step]
+        def answered(status: int, headers: dict[str, str], body: bytes):
+            if status != s.status:
+                fail(ValueError("{s.name}: status {status}, expected {s.status}, body {body}"))
+                return
+            step += 1
+            if step < len(steps):
+                send()
+            else:
+                kept_key()
+        headers: dict[str, str] = {"content-type": "application/json"}
+        authorization = s.authorization
+        if authorization is not None:
+            headers["authorization"] = authorization
+        server.serve(std.http.Request(s.method, s.path, b"1.1", headers, s.body.encode(), "127.0.0.1", 40000), answered)
+
+    def users_added(r: value):
+        if isinstance(r, Exception):
+            fail(r)
+        else:
+            send()
+
+    def timed_out():
+        fail(ValueError("timed out at step {step}"))
+
+    def __startup__():
+        doc = users_doc("<user><name>alice</name><password>" + Y_ABC + "</password><authorized-key>" + KEY + "</authorized-key></user>")
         layer.edit_config(yxml.from_xml(schema, xml.decode(doc), loose=True), users_added)
         after 10.0: timed_out()
 
