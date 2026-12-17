@@ -8,10 +8,10 @@ two settings.
 The users are configuration in the top layer, from the `stratoweave-users`
 module that StratoWeave adds to every application. Change them like other
 configuration: over NETCONF or RESTCONF, or in a startup configuration file.
-Over RESTCONF, only the bootstrap user, and users that a NACM rule permits,
-can change them; see [Access control](access.md). A change applies to the
-next login. Over HTTP every request logs in; a
-NETCONF session that is open stays open.
+Over NETCONF and RESTCONF, only the bootstrap user, and users that a NACM
+rule permits, can change them; see [Access control](access.md). A change
+applies to the next login. Over HTTP every request logs in; a NETCONF session
+that is open stays open.
 
 Each entry of `/users/user` has:
 
@@ -125,8 +125,12 @@ image files and the web UI, its files included. API clients send the name and
 password of a user with HTTP Basic. With curl, give them with `-u`:
 
 ```sh
-curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device"
+curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/access"
 ```
+
+`GET /access` answers which top-level nodes the user may read and write, and
+needs only a login. For the access that the other routes need, see
+[HTTP API](access.md#http-api).
 
 Without valid credentials the answer is `401`. A browser then shows its own
 login dialog, and sends the credentials with every request until it closes.

@@ -30,8 +30,8 @@ The nodes of the `stratoweave-api` module hold no data. In rules,
 `/stratoweave-api:devices` stands for the device managers,
 `/stratoweave-api:device-logs` for the log files and debug dumps of the
 devices, and `/stratoweave-api:layers` for the layers that
-`GET /layer/<index>` shows. So without a rule, only the bootstrap user reads
-the layers there; see [HTTP API](#http-api).
+`GET /layer/<index>` shows. So without a rule, only the bootstrap user reaches
+the device routes and the layers there; see [HTTP API](#http-api).
 
 ## Rules
 A user is a member of each group in `/nacm/groups` that lists the user's
@@ -47,7 +47,8 @@ denies `create`, `update` and `delete`, as for `/users`. Otherwise
 
 A read needs the `read` operation. A write needs both `create` and `update`,
 because a write can add data or change it. A write that deletes, removes or
-replaces data also needs `delete`.
+replaces data also needs `delete`. An action, such as the resync of a
+device, needs `read` and `exec`; see [HTTP API](#http-api).
 
 A rule matches a top-level node and an operation when:
 
@@ -96,11 +97,41 @@ nodes. The other routes need at most a login:
 | Route | Top-level nodes | Access operations |
 |---|---|---|
 | `/restconf/data` and the paths below it | the nodes of the request | see [Rules](#rules) |
+| `GET /device`, `GET /config-queue`, and `GET` of `/device/<name>/info`, `/capabilities`, `/modules`, `/target`, `/running`, `/diff`, `/log`, `/q` and `/q/<id>` | `/stratoweave-api:devices` | `read` |
+| `POST /device/<name>/resync`, `POST /device/<name>/q/<id>/set_approval` | as for `GET /device` | `read`, `exec` |
 | `GET /layer/<index>` | `/stratoweave-api:layers` | `read` |
 | `POST /tmf-api/ServiceActivationAndConfiguration/v4/service` | `/stratoweave-tmf:tmf-store` and the top-level node of the service | `create`, `update` |
 
-A request is checked before the server looks for its layer. So without
-`read`, an index that has no layer gets `403` too.
+A request is checked before the server looks for its device or layer. So
+without `read`, a name that is no device and an index that has no layer get
+`403` too.
+
+A startup configuration file that lets the group `operators` use the device
+routes, resync and approval included. Other users keep their write access:
+
+```xml title="operators.xml"
+<data>
+    <nacm xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-acm">
+        <write-default>permit</write-default>
+        <groups>
+            <group>
+                <name>operators</name>
+                <user-name>alice</user-name>
+            </group>
+        </groups>
+        <rule-list>
+            <name>operators</name>
+            <group>operators</group>
+            <rule>
+                <name>devices</name>
+                <path>/stratoweave-api:devices</path>
+                <access-operations>read exec</access-operations>
+                <action>permit</action>
+            </rule>
+        </rule-list>
+    </nacm>
+</data>
+```
 
 ## Answers
 When a RESTCONF write is denied, the answer is `403`, with the top-level
@@ -109,7 +140,7 @@ leaves out the top-level nodes that the user may not read, and a `GET` of
 such a node gets `404`.
 
 When another HTTP API request is denied, the answer is `403` with a JSON
-body, such as `{"error":"Access denied to stratoweave-api:layers"}`.
+body, such as `{"error":"Access denied to stratoweave-api:devices"}`.
 
 When a NETCONF `edit-config` is denied, the answer is an `rpc-error` with
 the `error-tag` `access-denied` and the same text as over RESTCONF. A `get`

@@ -99,9 +99,9 @@
 - `SysSpec.compile` adds the `stratoweave-api` module, `swyang.api`, to the
   top layer of every application. Its nodes are for NACM rules on the device
   routes, the device logs and `GET /layer/<index>`.
-- The rules in `/nacm` also decide who may use `GET /layer/<index>`. Other
-  users get `403`. The Access control page has a table of the routes and the
-  access that each needs.
+- The rules in `/nacm` also decide who may use the device routes and
+  `GET /layer/<index>`. Other users get `403`. The Access control page has a
+  table of the routes and the access that each needs.
 
 ### Devices & Adapters
 - A software upgrade that fails or rolls back writes a debug dump,
@@ -484,10 +484,10 @@
   groups, and `viewer` reads what `operator` reads. The web UI asks the top
   what a user may do, `GET /access`, and shows a lock on the pages and
   buttons that the user may not open or use.
-  Only `admin` reads the layers over `GET /layer/<index>`. An operator or a
-  viewer can still upload image files and resync devices. `just demo` starts
-  with the roles and adds the users `operator` and `viewer`, each with its
-  name as the password.
+  Only `admin` reaches the device routes and reads the layers over
+  `GET /layer/<index>`. An operator or a viewer can still upload image
+  files. `just demo` starts with the roles and adds the users `operator` and
+  `viewer`, each with its name as the password.
 - The web UI has a Users page, where an admin adds and deletes users and
   sets their role and password. The browser makes the bcrypt hash of a
   password with `bcryptjs`, as `/users` takes no clear text.
@@ -588,9 +588,10 @@
 - The callback of `netconf.Client.list_schemas()` gets the text of the
   YANG library as a third argument, before the error. [#931]
 - Over NETCONF and the HTTP API, only the bootstrap user, or a user that a
-  NACM rule permits, changes `/users` and uses `GET /layer/<index>`. Add
-  rules for the users who need them; the Access control page has an example,
-  and how to keep the writes of the other users. [#946] [#958]
+  NACM rule permits, changes `/users` and uses the device routes and
+  `GET /layer/<index>`. Add rules for the users who need them; the Access
+  control page has an example, and how to keep the writes of the other
+  users. [#946] [#958]
 - A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
   Set `software/install-protocol` to `netconf` to install over NETCONF.
   [#972]

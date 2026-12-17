@@ -1,0 +1,64 @@
+"""Tests of the HTTP API under NACM: the requests of users with different
+rules."""
+
+import testing
+
+import yang
+import yang.schema as yschema
+
+import device as swdev
+import nacm
+import nacm_config
+import swyang
+import test_http_server
+from test_http_server import Case
+import ttt
+
+DENIED_DEVICES = r'{"error":"Access denied to stratoweave-api:devices"}'
+
+# alice may read the devices, and carol may also resync and approve. bob is
+# in no group. admin is the recovery user.
+RULES = """<nacm xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-acm">
+<read-default>deny</read-default>
+<write-default>deny</write-default>
+<groups>
+  <group><name>read</name><user-name>alice</user-name></group>
+  <group><name>exec</name><user-name>carol</user-name></group>
+</groups>
+<rule-list>
+  <name>read</name>
+  <group>read</group>
+  <rule><name>devices</name><path>/sw-api:devices</path><access-operations>read</access-operations><action>permit</action></rule>
+</rule-list>
+<rule-list>
+  <name>exec</name>
+  <group>exec</group>
+  <rule><name>devices</name><path>/sw-api:devices</path><access-operations>read exec</access-operations><action>permit</action></rule>
+</rule-list>
+</nacm>"""
+
+
+def _schema() -> yschema.DRoot:
+    return yang.compile([swyang.api, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
+
+
+def _layer() -> ttt.Layer:
+    return ttt.Layer("top", ttt.Container({nacm.NACM: ttt.Transform(nacm_config.NacmConfig)}), None)
+
+
+proc def _test_requests(t: testing.EnvT):
+    """A device route needs read, and a resync also exec. The check comes
+    before the device lookup, so an unknown device gets 403 too. The
+    recovery user is not checked."""
+    registry = swdev.DeviceRegistry(log_handler=t.log_handler)
+    registry.get_or_create("rtr1")
+    cases = [
+        Case("bob may not list", "GET", "/device", "bob", 403, DENIED_DEVICES),
+        Case("bob may not read", "GET", "/device/rtr1/running", "bob", 403, DENIED_DEVICES),
+        Case("bob asks for no device", "GET", "/device/nope/running", "bob", 403, DENIED_DEVICES),
+        Case("alice reads", "GET", "/device/rtr1/running", "alice", 200),
+        Case("alice may not resync", "POST", "/device/rtr1/resync", "alice", 403, DENIED_DEVICES),
+        Case("carol resyncs", "POST", "/device/rtr1/resync", "carol", 200),
+        Case("admin resyncs", "POST", "/device/rtr1/resync", "admin", 200),
+    ]
+    test_http_server.Requests(t, _schema(), _layer(), RULES, cases, registry=registry)
