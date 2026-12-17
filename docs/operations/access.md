@@ -97,6 +97,10 @@ nodes. The other routes need at most a login:
 | `POST /device/<name>/resync`, `POST /device/<name>/q/<id>/set_approval` | as for `GET /device` | `read`, `exec` |
 | `GET /device/<name>/log-entries`, `GET /device/<name>/log-file`, `GET /device/<name>/debug-dump` | `/stratoweave-api:device-logs` | `read` |
 | `GET /layer/<index>` | `/stratoweave-api:layers` | `read` |
+| `GET /image-file` | `/stratoweave-images:images` | `read` |
+| `PUT /image-file/<path>`, `PUT /image-folder/<path>` | `/stratoweave-images:images` | `create`, `update` |
+| `DELETE /image-file/<path>`, `DELETE /image-folder/<path>` | `/stratoweave-images:images` | `delete` |
+| `POST /image-move` | `/stratoweave-images:images` | `create`, `update`, `delete` |
 | `POST /tmf-api/ServiceActivationAndConfiguration/v4/service` | `/stratoweave-tmf:tmf-store` and the top-level node of the service | `create`, `update` |
 
 A request is checked before the server looks for its device or layer. So

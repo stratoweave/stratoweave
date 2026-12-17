@@ -626,16 +626,15 @@ of the web UI. The web UI asks the top what the user may do, `GET /access`. It s
 every page and button, with a lock on those that the user may not open or
 use, and tells a user in no group that the user has no role.
 
-The rules apply to the HTTP API, apart from the image files, and to the
-NETCONF `get`, `get-config` and `edit-config`; see
+The rules apply to the HTTP API and to the NETCONF `get`, `get-config` and
+`edit-config`, but not to NETCONF subscriptions; see
 [Access control](../docs/operations/access.md). Operator and viewer read the
 logs and debug dumps of the devices with their read rule on
 `/stratoweave-api:device-logs`. Only admin reaches the other device routes
 and `/layer`. StratoWeave checks top-level nodes only, so a viewer also reads
-the device passwords under `/fleetmgr:fleet/device/credentials`. The image
-files and NETCONF subscriptions let each user in, so an operator or a viewer
-can still upload image files. `just demo` adds the users `operator` and
-`viewer`, each with its name as the password, from `demo-users.xml`.
+the device passwords under `/fleetmgr:fleet/device/credentials`. `just demo`
+adds the users `operator` and `viewer`, each with its name as the password,
+from `demo-users.xml`.
 
 ## Lab with real devices
 

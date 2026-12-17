@@ -99,9 +99,9 @@
 - `SysSpec.compile` adds the `stratoweave-api` module, `swyang.api`, to the
   top layer of every application. Its nodes are for NACM rules on the device
   routes, the device logs and `GET /layer/<index>`.
-- The rules in `/nacm` also decide who may use the device routes and
-  `GET /layer/<index>`. Other users get `403`. The Access control page has a
-  table of the routes and the access that each needs.
+- The rules in `/nacm` also decide who may use the device and image routes
+  and `GET /layer/<index>`. Other users get `403`. The Access control page
+  has a table of the routes and the access that each needs.
 
 ### Devices & Adapters
 - A software upgrade that fails or rolls back writes a debug dump,
@@ -479,16 +479,11 @@
   model and release. Its device table filters by model, and the filter
   chips count within the model picked.
 - `nacm.xml` has three roles as NACM rules, for the top's startup files:
-  `admin` reads and changes everything, `operator` reads and changes the
-  campaigns and the schedules and reads the devices and the redundancy
-  groups, and `viewer` reads what `operator` reads. The web UI asks the top
-  what a user may do, `GET /access`, and shows a lock on the pages and
-  buttons that the user may not open or use.
-  An operator and a viewer read the logs of the fleet devices, and only
-  `admin` reaches the other device routes and reads the layers over
-  `GET /layer/<index>`. An operator or a viewer can still upload image
-  files. `just demo` starts with the roles and adds the users `operator` and
-  `viewer`, each with its name as the password.
+  `admin`, `operator` and `viewer`. The Roles section of the Fleet Manager
+  README says what each may do. The web UI asks the top what a user may do,
+  `GET /access`, and shows a lock on the pages and buttons that the user may
+  not open or use. `just demo` starts with the roles and adds the users
+  `operator` and `viewer`, each with its name as the password.
 - The web UI has a Users page, where an admin adds and deletes users and
   sets their role and password. The browser makes the bcrypt hash of a
   password with `bcryptjs`, as `/users` takes no clear text.
@@ -596,6 +591,9 @@
 - A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
   Set `software/install-protocol` to `netconf` to install over NETCONF.
   [#972]
+- The image routes answer `500` in an app whose top layer has no
+  `/stratoweave-images:images`. Add the `stratoweave-images` module to the
+  top layer to keep them.
 
 ## [26.11] - 2026-11-30
 
