@@ -86,6 +86,10 @@
   StratoWeave keeps for the device, it no longer triggers a resync. The new
   `POST /device/<name>/resync` endpoint is an explicit read of the device
   config.
+- The TMF API reads a stored service only when its id leads to an entry of
+  a `tmf:cfs-service` list, and answers 500 otherwise. Before, a user could
+  store a service with an id that leads to any other node, such as `/users`,
+  and read the password hashes there.
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each
