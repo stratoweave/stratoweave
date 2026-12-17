@@ -1,0 +1,1 @@
+import{n as e}from"../chunks/BLXQ4ufn.js";import{n as t}from"../chunks/BZFiU61v.js";var n=e({load:()=>r}),r=()=>{t(307,`/campaigns`)};export{n as universal};

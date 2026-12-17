@@ -1,1 +1,0 @@
-import{r as e}from"./B33SE4ls.js";var t=[];async function n(n,r=``){t=n;try{await e(r?`/images/new?${new URLSearchParams({folder:r})}`:`/images/new`)}finally{t===n&&(t=[])}}function r(){let e=t;return t=[],e}export{r as n,n as t};

@@ -1,0 +1,1 @@
+import{ot as e}from"./xUAlp0Up.js";var t=e({text:``});export{t};
