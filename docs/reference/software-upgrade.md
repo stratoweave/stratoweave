@@ -312,7 +312,7 @@ How the device gets to the target depends on what it boots and runs:
 | --- | --- | --- | --- |
 | Boots `packages.conf` (install mode) | Adds the image, and activates it with a 30 minute auto-abort timer | Yes | `packages.conf` |
 | Boots `packages.conf` and runs IOS XE 16, over the CLI | Adds, activates and commits the image with one command | No | `packages.conf` |
-| Boots an image file (bundle mode) | Sets the boot statements to `packages.conf` and then the running image, saves them, and adds, activates and commits the image with one command | No | `packages.conf`, else the image it ran before |
+| Boots an image file (bundle mode) | Sets the boot statements to `packages.conf` and then the running image, saves them, and adds, activates and commits the image with one command. If the device rejects the boot statement for `packages.conf`, as IOS XE 17 does before bootflash has it, the boot statements name only the image. If the device then boots that image again, the adapter sets them to `packages.conf` and then the image, saves them, and reloads | No | `packages.conf`, else the image it ran before |
 | Cannot add the image, as a C1111 with 17.15 cannot add 16.8.1 | Sets the boot statements to the image and then what the device boots now, saves them, and reloads | No | The image file, else what it booted before |
 
 With a commit window, the adapter aborts the install when a post-check
@@ -321,8 +321,17 @@ before, and the run ends `rolled-back`. A device that gets no commit within
 30 minutes goes back on its own. Without a commit window, nothing takes the
 device back. A post-check that refuses ends the run `failed`, with the
 device on the target. When the one command of a device in bundle mode fails
-for another reason, the adapter sets the boot statements back to the image
-that the device booted, and saves them.
+for another reason, or the device rejects a boot statement, the adapter sets
+the boot statements back to the image that the device booted, and saves them.
+
+On a device that never ran in install mode, bootflash has no
+`packages.conf` until the one command makes it. IOS XE 17 rejects a boot
+statement that names a file which bootflash does not have, and IOS XE 16.8.1
+keeps it. So the adapter first adds the boot statement for `packages.conf`
+alone, which keeps the others, and names `packages.conf` only when the
+device keeps it. IOS XE 17.15 then points the boot statements at
+`packages.conf` itself, in the one command. A device that does neither
+boots the image again, and a second reload boots the target.
 
 The first row runs over the IOS XE CLI adapter or over NETCONF, as
 [Steps](#steps) says. The other rows run over the IOS XE CLI adapter, and
@@ -517,18 +526,25 @@ the listing of bootflash must be `image-size`.
 6. Activate. Over NETCONF, read the records until the activate fails or
    ends, or until a read fails as the device reloads. Go on at 9.
 7. The one command. List bootflash for the room first, as in 4. In bundle
-   mode, set the boot statements to `bootflash:packages.conf` and then the
-   image that the device booted, and save the configuration. Then run the
-   one command, and go on at 9.
+   mode, add the boot statement for `bootflash:packages.conf` alone. Then set
+   the boot statements to `bootflash:packages.conf`, when the device kept
+   that one, and then the image that the device booted, and save the
+   configuration. Then run the one command, and go on at 9.
     - When it fails as the add in 5 does: go on at 8.
-    - When it fails otherwise in bundle mode: set the boot statements to the
-      image that the device booted, save the configuration, and fail.
+    - When it fails otherwise in bundle mode, or the device rejects a boot
+      statement: set the boot statements to the image that the device
+      booted, save the configuration, and fail.
 8. Boot the image. Set the boot statements to `bootflash:<file>` and then
    what the device boots now: `bootflash:packages.conf`, or the image that
    it booted in bundle mode. Save the configuration, and reload.
 9. Read the release every 20 seconds, for up to 35 minutes, until it is the
    target. Reads fail while the device reloads. Then wait for the adapters
    that the device had before the reload.
+    - When the boot statements of 7 named only the image, and `show version`
+      says that the device booted it again since the one command: list
+      bootflash. With `packages.conf` there, set the boot statements to
+      `bootflash:packages.conf` and then the image, save the configuration,
+      reload, and read the release again. Without it, fail.
 
 #### commit
 

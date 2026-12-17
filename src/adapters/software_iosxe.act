@@ -1111,6 +1111,17 @@ def bundle_image(root: ?ygdata.Node) -> ?str:
     return None
 
 
+def booted_within(root: ?ygdata.Node, elapsed: int) -> bool:
+    """Return True if the uptime that show version in root gives is shorter
+    than elapsed, in nanoseconds: the device booted within that time."""
+    uptime = xecli_data.root.from_gdata(root).version.uptime
+    return uptime is not None and int(uptime) * 1000000000 < elapsed
+
+
+## The boot statement that names packages.conf.
+PACKAGES_BOOT_LINE = "boot system flash bootflash:packages.conf"
+
+
 def boot_lines(files: list[str]) -> list[str]:
     """The boot statements that name files, as bootflash:packages.conf, in
     order. ROMMON boots the first file that it can boot."""
@@ -1390,6 +1401,12 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     # The image file that the device booted in bundle mode, when the
     # install converts it to install mode.
     var _bundle_image: ?str = None
+    # The conversion named only the image in the boot statements, as
+    # bootflash had no packages.conf.
+    var _packages_unnamed = False
+    # Monotonic time, in nanoseconds, when the install command over the CLI
+    # that adds, activates and commits went out.
+    var _install_sent = 0
     # What a remove goes on with: "stage" lists bootflash again and
     # transfers, "restage" stages again, "cleanup" ends the job.
     # Another release that the device runs activated and not committed,
@@ -2306,6 +2323,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         _committed = False
         _booted_image = False
         _bundle_image = None
+        _packages_unnamed = False
         _room_removed = False
         _files_deleted = False
         _when_connected(_gen, False, "stage")
@@ -2397,12 +2415,33 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         after it, save them, then add, activate and commit the image in one
         command: in bundle mode the device takes no other form. The device
         reloads, and the release is committed with the activation, so there
-        is no commit window."""
+        is no commit window. packages.conf can be on bootflash only after
+        the install, and some releases reject a boot statement that names a
+        file which bootflash does not have. So first add the boot statement
+        that names packages.conf alone, which keeps the others. When the
+        device rejects it, the boot statements name only the image, and
+        _boot_packages names packages.conf after the reload if the device
+        boots the image again."""
         _enter("activate")
         _step("converting to install mode")
         _bundle_image = image
         gen = _gen
-        lines = boot_lines(["bootflash:packages.conf", image])
+        def tried(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            _packages_unnamed = err is not None
+            if err is not None:
+                _log.info("software: the device rejects a boot statement that names packages.conf",
+                          {"error": swdev.error_text(err!)})
+            _point_boot(image, gen)
+        _cli.configure(tried, xecli_data.stratoweave_iosxe_cli__configure__input([PACKAGES_BOOT_LINE]))
+
+    def _point_boot(image: str, gen: int) -> None:
+        """Set the boot statements of a conversion and save them, then add,
+        activate and commit. When the device rejects a boot statement, point
+        the boot statements back at image."""
+        files = [image] if _packages_unnamed else ["bootflash:packages.conf", image]
+        lines = boot_lines(files)
         _log.info("software: converting to install mode, device will reload",
                   {"running": image, "file": _filename, "boot": lines})
         def saved(err: ?Exception) -> None:
@@ -2416,7 +2455,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             if gen != _gen:
                 return
             if err is not None:
-                _fail("boot system: " + swdev.error_text(err!), err)
+                _boot_back(image, "boot system: " + swdev.error_text(err!), err!)
                 return
             _cli.write_memory(saved)
         _cli.configure(configured, xecli_data.stratoweave_iosxe_cli__configure__input(lines))
@@ -2451,18 +2490,19 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             after now reload_poll_period: _poll(gen)
         if _one_shot:
             _log.info("software: installing with one command, device will reload", {"file": _filename})
+        _install_sent = time.monotonic_ns()
         _cli_install(activated, xecli_data.stratoweave_iosxe_cli__install__input(
             add=xecli_data.stratoweave_iosxe_cli__install__input__add(
                 "bootflash:" + _filename, activate=True, commit=True, prompt_level="none")))
 
     def _boot_back(image: str, cause: str, err: Exception) -> None:
-        """The one command of a conversion failed with cause, and the saved
-        boot statements name packages.conf first. Point them at image, the
-        image file that the device booted, and save them, so a reload boots
-        the release that the device runs. Then fail with cause."""
+        """A conversion failed with cause after it changed the boot
+        statements. Point them at image, the image file that the device
+        booted, and save them, so a reload boots the release that the device
+        runs. Then fail with cause."""
         gen = _gen
         lines = boot_lines([image])
-        _log.info("software: the install failed, setting the boot statements back",
+        _log.info("software: the conversion failed, setting the boot statements back",
                   {"cause": cause, "boot": lines})
         def saved(e: ?Exception) -> None:
             if gen != _gen:
@@ -3009,6 +3049,7 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             got = running_release(root)
             if got is None:
                 return
+            again = _booted_again(root)
             if _reached(got!):
                 _log.info("software: device booted", {"release": got!})
                 # Stop the polls, then let the adapters that the device had
@@ -3020,10 +3061,71 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
                 _log.info("software: device booted, on the release that the abort leaves", {"release": got!})
                 _gen += 1
                 _when_connected(_gen, False, "kept")
+            elif again is not None:
+                _gen += 1
+                _boot_packages(again, _gen)
             else:
                 _log.debug("software: the device runs another release, reading again",
                            {"release": got!})
-        dev.get(version_received, _release_filter())
+        dev.get(version_received, cli_filter("version") if _packages_unnamed else _release_filter())
+
+    def _booted_again(root: ?ygdata.Node) -> ?str:
+        """Return the image of a conversion whose boot statements named only
+        that image, when show version in root says that the device booted it
+        again after the install command went out. Else return None."""
+        image = _bundle_image
+        booted = bundle_image(root)
+        if _packages_unnamed and image is not None and booted is not None:
+            if booted == image and booted_within(root, time.monotonic_ns() - _install_sent):
+                return image
+        return None
+
+    def _boot_packages(image: str, gen: int) -> None:
+        """The device booted the image of a conversion again: the boot
+        statements named only the image, and the install did not change
+        them. When bootflash has packages.conf, which the install made,
+        point the boot statements at it, with the image after it, save them
+        and reload, then wait for the release. Else fail."""
+        _packages_unnamed = False
+        def reloaded(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail("reload: " + swdev.error_text(err!), err)
+                return
+            _polls = 0
+            _went_down = False
+            _booting()
+            after now reload_poll_period: _poll(gen)
+        def saved(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail("write memory: " + swdev.error_text(err!), err)
+                return
+            _cli.reload(reloaded)
+        def configured(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _boot_back(image, "boot system: " + swdev.error_text(err!), err!)
+                return
+            _cli.write_memory(saved)
+        def listed(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is None and staged_file(root, "packages.conf"):
+                lines = boot_lines(["bootflash:packages.conf", image])
+                _log.info("software: the device booted the image again, naming packages.conf, device will reload",
+                          {"image": image, "boot": lines})
+                _step("booting packages.conf")
+                _cli.configure(configured, xecli_data.stratoweave_iosxe_cli__configure__input(lines))
+            elif err is not None:
+                _fail("the device booted " + image + " again, and listing bootflash failed: "
+                      + swdev.error_text(err!), err)
+            else:
+                _fail("the device booted " + image + " again, and bootflash has no packages.conf")
+        dev.get(listed, bootflash_filter(_plan().listing))
 
     ####################################################################
     # cleanup: remove the software that the device does not run

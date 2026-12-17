@@ -3800,10 +3800,14 @@ actor LiveTransfers(t: testing.EnvT, path: str, url_base: str,
 
 ## The old image that a device in bundle mode boots.
 BUNDLE_IMAGE = "bootflash:c8000v-universalk9.17.18.02.SPA.bin"
+BUNDLE_FILE = BUNDLE_IMAGE[len("bootflash:"):]
 # The boot statements of a conversion from bundle mode, of an image boot
 # from install mode, and of an image boot from bundle mode.
 CONVERSION_LINES = ["no boot system", "boot system flash bootflash:packages.conf",
                     "boot system flash " + BUNDLE_IMAGE]
+# The boot statement that a conversion adds alone first, to see if the device
+# keeps it.
+PACKAGES_LINE = "boot system flash bootflash:packages.conf"
 IMAGE_BOOT_LINES = ["no boot system", "boot system flash bootflash:" + IMAGE_FILE,
                     "boot system flash bootflash:packages.conf"]
 BUNDLE_IMAGE_BOOT_LINES = ["no boot system", "boot system flash bootflash:" + IMAGE_FILE,
@@ -3840,13 +3844,34 @@ def _test_cli_version_reads():
     testing.assertEqual(swxe.bundle_image(r2.to_gdata()), None, "install mode")
 
 
+def _test_booted_within():
+    """The device booted within a time when its uptime is shorter."""
+    def version(uptime: str) -> ?ygdata.Node:
+        r = xecli_data.root()
+        xecli.VersionRead().parse(r, _show_version(OLD_RELEASE, BUNDLE_IMAGE)
+                                  .replace("uptime is 3 hours, 59 minutes", uptime))
+        return r.to_gdata()
+    minute = 60 * 1000000000
+    cases = [
+        ("booted just now", version("uptime is 0 minutes"), 1000000, True),
+        ("booted 2 minutes ago, within 10", version("uptime is 2 minutes"), 10 * minute, True),
+        ("up 3 hours, 59 minutes, within 10", version("uptime is 3 hours, 59 minutes"), 10 * minute, False),
+        ("up as long as the time", version("uptime is 10 minutes"), 10 * minute, False),
+        ("no uptime", version("no uptime"), 10 * minute, False),
+        ("no data", None, 10 * minute, False),
+    ]
+    for name, root, elapsed, want in cases:
+        testing.assertEqual(swxe.booted_within(root, elapsed), want, name)
+
+
 proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
                   settled: action(xecli.CliMock, swdev.DeviceMgr, str) -> None,
                   short: bool=False, unsaved: bool=False, other_added: bool=False,
                   boot_change: bool=False, staged_short: bool=False, old16: bool=False,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
                   add_drops: bool=False, first_failure: ?action(str) -> None=None,
-                  pending: str="", leave: bool=False, logs: str=""):
+                  pending: str="", leave: bool=False, logs: str="", packages_conf: str="",
+                  refused: str="", keeps_missing: bool=False):
     """Drive a mock device whose NETCONF never connects, over the CLI only,
     from a software intent with a sha512 checksum to a settled status. The
     image is not on bootflash. The device runs OLD_RELEASE, in bundle mode
@@ -3878,7 +3903,16 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
     directories .installer and core, and a remove leaves the room too
     little. logs says what the
     deletes of the log files do: with enough, the last one makes the room;
-    with few, the room stays too little."""
+    with few, the room stays too little. When packages_conf is not empty,
+    bootflash has no packages.conf before the one command. With boot, the
+    one command makes it and points the boot statements at it, and the
+    device boots the target. With keep, the one command makes it, the
+    device boots the old image again, and a reload then boots the target.
+    With none, the one command makes no packages.conf, and the device boots
+    the old image again. The device rejects the configuration line refused,
+    when it is not empty, with %Error parsing. A boot statement that names a
+    file which bootflash does not have is rejected, as IOS XE 17 rejects
+    it, or kept with keeps_missing, as IOS XE 16.8 keeps it."""
     schema = yang.compile(swxe_yang.models)
     cli_schema = yang.compile(xecli_yang.models)
     _CliOnlyRunActor(
@@ -3900,6 +3934,9 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
         pending=pending,
         leave=leave,
         logs=logs,
+        packages_conf=packages_conf,
+        refused=refused,
+        keeps_missing=keeps_missing,
         schema=schema,
         cli_schema=cli_schema
     )
@@ -3912,8 +3949,8 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
                   add_drops: bool=False, first_failure: ?action(str) -> None=None,
                   pending: str="", leave: bool=False,
-                  logs: str="",
-                  schema: yschema.DRoot,
+                  logs: str="", packages_conf: str="", refused: str="",
+                  keeps_missing: bool=False, schema: yschema.DRoot,
                   cli_schema: yschema.DRoot):
     var dev_ref: ?swdev.DeviceMgr = None
     var cli: ?xecli.CliMock = None
@@ -3995,14 +4032,18 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
                 summary = summary.replace("Auto abort timer: inactive", "Auto abort timer: active , " +
                                           "time before rollback - 05:11:30")
         c.set_reply("show install summary", summary)
-        listing = DIR_EMPTY
+        # The files on bootflash besides the image to install.
+        files = ([] if packages_conf != "" else ["packages.conf"]) + ([BUNDLE_FILE] if bundle else [])
+        listing = _dir(files)
         if short:
-            listing = _dir(["packages.conf"], 100000000)
+            listing = _dir(files, 100000000)
         elif staged_short:
-            listing = _dir(["packages.conf", IMAGE_FILE], 100000000)
+            listing = _dir(files + [IMAGE_FILE], 100000000)
         c.set_reply("dir bootflash:", listing)
-        c.set_reply_on("install remove inactive", "dir bootflash:", DIR_EMPTY, COPY_COMMAND)
-        c.set_reply_on(COPY_COMMAND, "dir bootflash:", DIR_STAGED)
+        c.set_reply_on("install remove inactive", "dir bootflash:", _dir(files), COPY_COMMAND)
+        c.set_reply_on(COPY_COMMAND, "dir bootflash:", _dir(files + [IMAGE_FILE]))
+        if packages_conf == "boot" or packages_conf == "keep":
+            c.set_reply_on(ONE_SHOT_COMMAND, "dir bootflash:", _dir(["packages.conf"] + files + [IMAGE_FILE]))
         if other_added:
             c.set_reply_on("install remove inactive", "show install summary",
                            _summary(["IMG   C    " + OLD_VERSION]), ADD_COMMAND)
@@ -4019,9 +4060,15 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
         if not extract_fails and not one_shot_fails:
             c.set_reply_on(ONE_SHOT_COMMAND, "show version", booted)
             c.set_reply_on(ONE_SHOT_COMMAND, "show install summary", _summary(["IMG   C    " + NEW_VERSION]))
+        if packages_conf == "keep" or packages_conf == "none":
+            c.set_reply_on(ONE_SHOT_COMMAND, "show version", _show_version(OLD_RELEASE, BUNDLE_IMAGE)
+                           .replace(" uptime is 3 hours, 59 minutes", " uptime is 0 minutes"))
         c.set_reply_on("install commit", "show install summary", _summary(["IMG   C    " + NEW_VERSION]))
         c.set_reply_on("reload", "show version", _show_version(NEW_REQUESTED, "bootflash:" + IMAGE_FILE))
         c.set_reply_on("reload", "show install summary", _summary([]))
+        if packages_conf == "keep":
+            c.set_reply_on("reload", "show version", booted)
+            c.set_reply_on("reload", "show install summary", _summary(["IMG   C    " + NEW_VERSION]))
         c.set_question(COPY_COMMAND, COPY_QUESTION, "", COPY_DONE)
         c.set_reply(VERIFY_COMMAND, VERIFY_EQUAL)
         c.set_reply(ADD_COMMAND, ADD_DONE)
@@ -4036,6 +4083,11 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
             c.set_reply(ONE_SHOT_COMMAND, ONE_SHOT_FAILED)
         c.set_reply("install commit", COMMIT_DONE)
         c.set_reply("write memory", clitest.WRITE_MEMORY)
+        if keeps_missing:
+            c.keep_missing_boot_files()
+        if refused != "":
+            c.set_reply(refused, refused + "\r\n%Error parsing bootflash:/" + refused.split(":")[-1]
+                        + " (No such file or directory)\r\nRouter(config)#")
         c.set_question("install remove inactive", clitest.REMOVE_BEFORE, "y", clitest.REMOVE_AFTER)
         running = clitest.CONFIG_CHANGE_SAVED
         if unsaved:
@@ -4149,22 +4201,138 @@ actor _test_iosxe_cli_add_session_drops(t: testing.EnvT):
 
 
 actor _test_iosxe_cli_only_bundle_mode(t: testing.EnvT):
-    """Without NETCONF, a device in bundle mode is converted: the boot
-    statements name packages.conf and then the old image, the configuration
-    is saved, and one command adds, activates and commits."""
+    """Without NETCONF, a device in bundle mode is converted. The device
+    keeps the boot statement that names packages.conf, which bootflash has,
+    so the boot statements name packages.conf and then the old image, the
+    configuration is saved, and one command adds, activates and commits."""
     def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
         try:
             testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
             steps = [cmd for cmd in c.get_commands()
                      if cmd.startswith("copy ") or cmd.startswith("install ") or cmd == "write memory"]
             testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "install remove inactive"], steps)
-            testing.assertEqual(CONVERSION_LINES, c.get_configured())
+            testing.assertEqual([PACKAGES_LINE] + CONVERSION_LINES, c.get_configured())
             t.success()
         except Exception as e:
             t.failure(e)
 
     def __startup__():
         _CliOnlyRun(t, "d-cli-bundle", True, settled)
+
+
+
+def _conversion_steps(c: xecli.CliMock) -> list[str]:
+    return [cmd for cmd in c.get_commands()
+            if cmd.startswith("copy ") or cmd.startswith("install ") or cmd == "write memory" or cmd == "reload"]
+
+
+## The boot statements of a conversion when bootflash has no packages.conf.
+IMAGE_ONLY_LINES = ["no boot system", "boot system flash " + BUNDLE_IMAGE]
+
+
+actor _test_iosxe_cli_only_bundle_mode_without_packages_conf(t: testing.EnvT):
+    """A device in bundle mode that never ran in install mode has no
+    packages.conf, and the device rejects the boot statement that names it,
+    which changes no other. The boot statements name only the image that
+    the device booted. The install points them at packages.conf, which it
+    makes, and the device boots the target."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "install remove inactive"],
+                                _conversion_steps(c))
+            testing.assertEqual(IMAGE_ONLY_LINES, c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-bundle-no-packages", True, settled, packages_conf="boot")
+
+
+
+actor _test_iosxe_cli_only_bundle_mode_keeps_a_missing_packages_conf(t: testing.EnvT):
+    """A device in bundle mode has no packages.conf, and keeps the boot
+    statement that names it, as IOS XE 16.8 does. The boot statements name
+    packages.conf and then the old image. The install makes packages.conf,
+    and the device boots the target after one reload."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "install remove inactive"],
+                                _conversion_steps(c))
+            testing.assertEqual([PACKAGES_LINE] + CONVERSION_LINES, c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-bundle-keeps-missing", True, settled, packages_conf="boot", keeps_missing=True)
+
+
+
+actor _test_iosxe_cli_only_bundle_mode_boots_the_old_image_again(t: testing.EnvT):
+    """A device in bundle mode has no packages.conf and rejects the boot
+    statement that names it. The install does not change the boot
+    statements, which name only the old image. The
+    device boots the old image again. bootflash now has packages.conf, so
+    the boot statements name it and then the old image, the configuration
+    is saved, and the device reloads to the target."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "write memory", "reload",
+                                 "install remove inactive"], _conversion_steps(c))
+            testing.assertEqual(IMAGE_ONLY_LINES + CONVERSION_LINES, c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-bundle-old-image", True, settled, packages_conf="keep")
+
+
+
+actor _test_iosxe_cli_only_bundle_mode_without_packages_conf_after_install(t: testing.EnvT):
+    """The device boots the old image again after the install, and bootflash
+    still has no packages.conf. The run fails, and the boot statements
+    still name the old image."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("failed", st)
+            testing.assertEqual("activate failed: the device booted " + BUNDLE_IMAGE
+                                + " again, and bootflash has no packages.conf", d.get_swmgr().get_reason())
+            testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND], _conversion_steps(c))
+            testing.assertEqual(IMAGE_ONLY_LINES, c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-bundle-no-packages-made", True, settled, packages_conf="none")
+
+
+
+actor _test_iosxe_cli_only_rejected_boot_statement_fails_before_the_install(t: testing.EnvT):
+    """The device rejects a boot statement of the conversion after no boot
+    system removed the others. The run fails with the error of the device
+    before the install, and nothing is saved."""
+    refused = "boot system flash " + BUNDLE_IMAGE
+    error = refused + ": %Error parsing bootflash:/" + BUNDLE_FILE + " (No such file or directory)"
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("failed", st)
+            testing.assertEqual("activate failed: boot system: " + error + "; boot system: " + error,
+                                d.get_swmgr().get_reason())
+            testing.assertEqual([COPY_COMMAND], _conversion_steps(c))
+            testing.assertEqual([PACKAGES_LINE, "no boot system", PACKAGES_LINE, "no boot system"],
+                                c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-bundle-rejected", True, settled, refused=refused)
 
 
 
@@ -4815,7 +4983,7 @@ actor _test_iosxe_cli_only_bundle_mode_boots_the_image_that_it_cannot_add(t: tes
             steps = [cmd for cmd in c.get_commands()
                      if cmd.startswith("copy ") or cmd.startswith("install ") or cmd == "write memory" or cmd == "reload"]
             testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "write memory", "reload"], steps)
-            testing.assertEqual(CONVERSION_LINES + BUNDLE_IMAGE_BOOT_LINES, c.get_configured())
+            testing.assertEqual([PACKAGES_LINE] + CONVERSION_LINES + BUNDLE_IMAGE_BOOT_LINES, c.get_configured())
             t.success()
         except Exception as e:
             t.failure(e)
@@ -4837,7 +5005,7 @@ actor _test_iosxe_cli_only_failed_conversion_boots_the_image_again(t: testing.En
             steps = [cmd for cmd in c.get_commands()
                      if cmd.startswith("copy ") or cmd.startswith("install ") or cmd == "write memory" or cmd == "reload"]
             testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "write memory"], steps)
-            testing.assertEqual(CONVERSION_LINES + ["no boot system", "boot system flash " + BUNDLE_IMAGE],
+            testing.assertEqual([PACKAGES_LINE] + CONVERSION_LINES + ["no boot system", "boot system flash " + BUNDLE_IMAGE],
                                 c.get_configured())
             t.success()
         except Exception as e:
