@@ -163,6 +163,19 @@
   mode fails for another reason, the adapter sets the boot statements back
   to the image that the device booted. They named `packages.conf` first,
   so a reload could boot another release. [#937]
+- Fixed the IOS XE software adapter failing to convert a device in bundle
+  mode that never ran in install mode, with `activate failed: boot system:
+  boot system flash bootflash:packages.conf: %Error parsing
+  bootflash:/packages.conf (No such file or directory)`. IOS XE 17 rejects
+  a boot statement that names a file which bootflash does not have, and the
+  run left the running configuration with no boot statements. Now the
+  adapter first adds the boot statement for `packages.conf` alone, and
+  names `packages.conf` only when the device keeps it, as IOS XE 16.8.1
+  does. Otherwise the boot statements name only the image that the device
+  booted. When the device boots that image again after the install, the
+  adapter sets them to `packages.conf` and then the image, saves them, and
+  reloads. When the device rejects a boot statement, the adapter sets them
+  back to the image and saves them. [#995]
 - The IOS XE software adapter sends an install RPC over NETCONF only when
   the device runs no other install operation. IOS XE 17.15 replies `<ok/>`
   to an install RPC that arrives while another one runs, and then drops it
