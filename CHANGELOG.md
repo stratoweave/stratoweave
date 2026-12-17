@@ -90,6 +90,9 @@
   a `tmf:cfs-service` list, and answers 500 otherwise. Before, a user could
   store a service with an id that leads to any other node, such as `/users`,
   and read the password hashes there.
+- Implement basic (top-level) NACM for transforms managed via TMF service API.
+  The user needs `create` and `update` on `/stratoweave-tmf:tmf-store` and on
+  the top-level node of the service.
 
 ### Devices & Adapters
 - An empty algorithm list in a device's `ssh` container offers each

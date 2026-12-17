@@ -81,6 +81,11 @@ node in the text, such as `Access denied to stratoweave-users:users`. A read
 leaves out the top-level nodes that the user may not read, and a `GET` of
 such a node gets `404`.
 
+When NACM denies a TMF service `POST`, the answer is `403` with a JSON body,
+such as `{"error":"Access denied to stratoweave-tmf:tmf-store"}`. The user
+needs `create` and `update` on `/stratoweave-tmf:tmf-store` and on the
+top-level node of the service.
+
 When NACM denies a NETCONF `edit-config`, the answer is an `rpc-error` with
 the `error-tag` `access-denied` and the same text. A `get` or `get-config`
 leaves out the top-level nodes that the user may not read. NACM does not
