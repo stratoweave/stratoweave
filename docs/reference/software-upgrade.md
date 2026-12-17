@@ -141,6 +141,16 @@ device itself. A check added during a run counts from the next run.
 `remove_precheck` and `remove_postcheck` take a check out, also during a run.
 An answer that arrives after its round has ended is ignored.
 
+A check that waits for the device, for example for BGP to come back after
+the reload, can say what it sees until it decides:
+
+```acton
+swmgr.check_progress("postcheck", "my-app", "1/2 sessions established")
+```
+
+The text shows in the `running` verdict of the round. It is ignored when
+the check is not waited for.
+
 The device-health checks in `fleetmgr/src/flotilla/rfs.act`, `bgp`,
 `interfaces` and `ospf`, are working examples.
 
@@ -155,7 +165,7 @@ Published under `stratoweave-rfs:device=<name>/software/state`:
 | `attempt/status` | `unknown`, `up-to-date`, `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back` or `not-started` |
 | `attempt/stage` | The step the attempt's run is in, or the step it ended in |
 | `attempt/reason` | Why the run failed or rolled back, why the release could not be read, or what held the install |
-| `attempt/precheck`, `attempt/postcheck` | `verdict` (`not-run`, `pass` or `fail`), `detail`, and `at`, the time of the verdict |
+| `attempt/precheck`, `attempt/postcheck` | `verdict` (`not-run`, `running`, `pass` or `fail`), `detail`, and `at`, the time of the verdict. While the round runs, `detail` has one part per check, `name: text`, with its pass, its last progress or `waiting`, and `at` is when the round started |
 | `attempt/job[prepare]` | The attempt's last prepare: `state` (`running`, `done`, `retrying` or `failed`), `release`, `prepare-attempt`, which is the `prepare-attempt` that it ran for, `started`, `ended` and, when it failed, `message`. While it runs, `message` says what the device does, as the adapter reports it, and an adapter that transfers the image sets `progress` in percent of `image-size` and `message` with the bytes |
 | `attempt/job[install]` | The install of the attempt's run, with the same leaves. While it runs, `message` says what the device does, for example `add: extract` or `waiting for the device to boot`. After the install, until the run commits or rolls back, it says when the commit window ends, for example `commit window ends 23:07 UTC` |
 | `veto[holder]` | The vetoes of the configuration, with their `reason`, so that a campaign sees the vetoes of other holders |

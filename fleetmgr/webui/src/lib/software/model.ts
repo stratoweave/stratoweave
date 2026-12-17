@@ -467,7 +467,9 @@ export interface Device {
   priority: number;
 }
 
-export type Verdict = 'not-run' | 'pass' | 'fail';
+/** running: the round is under way; the detail says what each check sees
+ * now, and at is when the round started. */
+export type Verdict = 'not-run' | 'running' | 'pass' | 'fail';
 
 /** The steps of an upgrade run in order, as software/state/attempt/stage names
  * them. A rollback is not one of them: it follows a failed post-check or
@@ -832,7 +834,8 @@ function parseCounters(state: CampaignStateJson | undefined): CampaignCounters |
 
 /** An absent check has not run. */
 function parseCheck(json: CheckResultJson | undefined): CheckResult {
-  const verdict = json?.verdict === 'pass' || json?.verdict === 'fail' ? json.verdict : 'not-run';
+  const v = json?.verdict;
+  const verdict: Verdict = v === 'running' || v === 'pass' || v === 'fail' ? v : 'not-run';
   const at = json?.at ? Date.parse(json.at) : NaN;
   return { verdict, detail: json?.detail ?? '', at: Number.isFinite(at) ? at / 1000 : null };
 }

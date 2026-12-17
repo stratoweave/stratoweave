@@ -154,7 +154,7 @@
     return formatClock(campaign.start);
   }
 
-  /** The checks of the last run that have a verdict. */
+  /** The checks of the last run that run or have a verdict. */
   function checks(row: DeviceStatusRow): { step: Step; result: CheckResult }[] {
     const all: { step: Step; result: CheckResult }[] = [
       { step: 'precheck', result: row.precheck },
@@ -354,7 +354,12 @@
       {@const verdict = check.result.verdict}
       <div class="check" class:pass={verdict === 'pass'} class:fail={verdict === 'fail'}>
         <span class="check-name">{STEP_LABEL[check.step]}</span>
-        <span class="pill verdict" class:success={verdict === 'pass'} class:danger={verdict === 'fail'}>
+        <span
+          class="pill verdict"
+          class:success={verdict === 'pass'}
+          class:danger={verdict === 'fail'}
+          class:pill-run={verdict === 'running'}
+        >
           {verdict}
         </span>
         <span class="check-detail mono">
@@ -368,7 +373,9 @@
         {#if check.step === 'precheck' && verdict === 'pass'}
           <span class="baseline mono" title="The post-check compares against this.">baseline</span>
         {/if}
-        <span class="at mono">{check.result.at !== null ? formatClock(check.result.at) : ''}</span>
+        <span class="at mono">
+          {#if check.result.at !== null}{verdict === 'running' ? 'since ' : ''}{formatClock(check.result.at)}{/if}
+        </span>
       </div>
     {/each}
   </section>

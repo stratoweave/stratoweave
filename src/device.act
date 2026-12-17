@@ -191,6 +191,7 @@ ST_FINAL = {ST_UP_TO_DATE, ST_SUCCEEDED, ST_FAILED, ST_ROLLED_BACK, ST_NOT_START
 
 # check-result/verdict
 VERDICT_NOT_RUN = "not-run"
+VERDICT_RUNNING = "running"
 VERDICT_PASS = "pass"
 VERDICT_FAIL = "fail"
 
@@ -504,6 +505,10 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
     # Registrants that have not answered yet in the current round.
     var pending: dict[str, bool] = {}
     var passed: dict[str, str] = {}
+    # What the pending checks see now, from check_progress, and when the
+    # round started.
+    var progress: dict[str, str] = {}
+    var checks_started: str = ""
     # Bumped at every decision, so a late check reply or timer from an earlier
     # step is ignored.
     var decision: int = 0
@@ -603,7 +608,8 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         Additive: every registrant keeps its own entry and all of them must
         proceed for the install to start. One that does not answer within
         PRECHECK_TIMEOUT counts as refusing. A check added during a run counts
-        from the next run.
+        from the next run. A check that waits for the device can report what
+        it sees meanwhile with check_progress.
         """
         prechecks[registrant] = cb
 
@@ -624,12 +630,25 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
             del postchecks[registrant]
         _drop_pending("postcheck", registrant)
 
+    def check_progress(kind: str, registrant: str, detail: str) -> None:
+        """What a check of kind, "precheck" or "postcheck", sees before it
+        decides. It shows in the running verdict of its round. Ignored when
+        the check is not waited for."""
+        if checking == "" or checking != kind or registrant not in pending or progress.get_def(registrant, "") == detail:
+            return
+        progress[registrant] = detail
+        _show_checks()
+        _publish()
+
     def _drop_pending(kind: str, registrant: str) -> None:
         """A registrant removed during its round no longer holds it up."""
         if checking == kind and registrant in pending:
             del pending[registrant]
             if len(pending) == 0:
                 _checks_passed()
+            else:
+                _show_checks()
+                _publish()
 
     def set_precheck_timeout(secs: float) -> None:
         """Test hook."""
@@ -1187,8 +1206,12 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         checking = kind
         pending = {}
         passed = {}
+        progress = {}
+        checks_started = _now()
         for n in names:
             pending[n] = True
+        if len(names) > 0:
+            _show_checks()
         _set_stage(kind)
         if len(names) == 0:
             _checks_passed()
@@ -1216,6 +1239,9 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         passed[registrant] = reason
         if len(pending) == 0:
             _checks_passed()
+        else:
+            _show_checks()
+            _publish()
 
     def _check_timed_out(gen: int) -> None:
         if gen != decision:
@@ -1223,13 +1249,34 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         silent = ", ".join(sorted(pending.keys()))
         _checks_failed("did not answer: {silent}")
 
-    def _record_check(kind: str, verdict: str, detail: str) -> None:
+    def _set_check(kind: str, verdict: str, detail: str, at: str) -> None:
         e = _answer()
         if kind == "precheck":
-            e.precheck = PrecheckResult(verdict, detail, _now())
+            e.precheck = PrecheckResult(verdict, detail, at)
         else:
-            e.postcheck = PostcheckResult(verdict, detail, _now())
+            e.postcheck = PostcheckResult(verdict, detail, at)
+
+    def _record_check(kind: str, verdict: str, detail: str) -> None:
+        _set_check(kind, verdict, detail, _now())
         _publish()
+
+    def _show_checks() -> None:
+        """Set the round under way running, with what each check said last:
+        its pass, its progress, or "waiting". At is when the round started.
+        Publishes with the next _publish()."""
+        parts: list[str] = []
+        for r in sorted(list(pending.keys()) + list(passed.keys())):
+            if r in passed:
+                parts.append(_passed_part(r))
+            else:
+                text = progress.get_def(r, "waiting")
+                parts.append("{r}: {text}")
+        _set_check(checking, VERDICT_RUNNING, "; ".join(parts), checks_started)
+
+    def _passed_part(r: str) -> str:
+        """A passed check in a detail: its name, and its reason if it gave one."""
+        reason = passed[r]
+        return "{r}: {reason}" if reason != "" else r
 
     def _checks_passed() -> None:
         kind = checking
@@ -1240,8 +1287,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
             # What each check saw, so the verdict tells the story on its own.
             parts: list[str] = []
             for r in sorted(passed.keys()):
-                reason = passed[r]
-                parts.append("{r}: {reason}" if reason != "" else r)
+                parts.append(_passed_part(r))
             detail = "; ".join(parts)
         _log.info("software: {kind}s passed", {"device": name, "detail": detail})
         _record_check(kind, VERDICT_PASS, detail)
