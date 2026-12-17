@@ -594,8 +594,6 @@
 - A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
   Set `software/install-protocol` to `netconf` to install over NETCONF.
   [#972]
-- An app that commits its generated layers, such as sorespo, regenerates
-  them to get the `stratoweave-api` module.
 
 ## [26.11] - 2026-11-30
 
