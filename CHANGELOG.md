@@ -50,20 +50,12 @@
 - The login lines and the `HTTP response` lines of `http.log` have the
   `address` and `port` of the client. [#903]
 - StratoWeave implements part of NACM, the access control model of NETCONF
-  (RFC 8341), for NETCONF and RESTCONF. NETCONF sessions and RESTCONF
+  (RFC 8341), for NETCONF and the HTTP API, RESTCONF included. Sessions and
   requests read and write as the user who logs in, and the rules in `/nacm`
-  decide what that user may do. StratoWeave adds the `ietf-netconf-acm`
-  module to the top layer of every application. NACM checks reads and
-  writes of data at top-level nodes, with groups, rule lists, `enable-nacm`,
-  `read-default`, `write-default`, the `module-name`, `path` and
-  `access-operations` of a rule, and the `nacm:default-deny-all` and
-  `nacm:default-deny-write` extensions. A rule whose `path` points below a
-  top-level node denies the whole node, and is skipped when it permits.
-  Rules with an `rpc-name` or a `notification-name` are skipped, and
-  subscriptions and their notifications are not checked. A denied write
-  gets `403` over RESTCONF and the error `access-denied` over NETCONF. A
-  read leaves out the top-level nodes that the user may not read. The
-  Access control page of the operations guide has the rules. [#946] [#958]
+  decide which top-level nodes that user may read and change. NETCONF
+  subscriptions are not checked. StratoWeave adds the `ietf-netconf-acm`
+  module to the top layer of every application. The Access control page of
+  the operations guide has the rules. [#946] [#958]
 - When the configuration has no `/nacm`, StratoWeave adds
   `write-default permit` at start. Users then read and write as before,
   apart from a few top-level nodes that need a rule, such as `/users` and
@@ -89,9 +81,6 @@
   a `tmf:cfs-service` list, and answers 500 otherwise. Before, a user could
   store a service with an id that leads to any other node, such as `/users`,
   and read the password hashes there.
-- Implement basic (top-level) NACM for transforms managed via TMF service API.
-  The user needs `create` and `update` on `/stratoweave-tmf:tmf-store` and on
-  the top-level node of the service.
 - `GET /device/<name>/debug-dump` sends the debug dump of a device's last
   failed upgrade, `devices/<name>.debug.txt` in the log directory. A
   system that manages the device for another gets the request as for
@@ -99,9 +88,9 @@
 - `SysSpec.compile` adds the `stratoweave-api` module, `swyang.api`, to the
   top layer of every application. Its nodes are for NACM rules on the device
   routes, the device logs and `GET /layer/<index>`.
-- The rules in `/nacm` also decide who may use the device and image routes
-  and `GET /layer/<index>`. Other users get `403`. The Access control page
-  has a table of the routes and the access that each needs.
+- The rules in `/nacm` also decide who may use the device, image and TMF
+  service routes and `GET /layer/<index>`. Other users get `403`. The Access
+  control page has a table of the routes and the access that each needs.
 
 ### Devices & Adapters
 - A software upgrade that fails or rolls back writes a debug dump,

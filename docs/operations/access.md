@@ -1,10 +1,10 @@
 # Access control
-RESTCONF requests and NETCONF sessions read and write as the user who logs
-in. NACM, the access control model of NETCONF
-([RFC 8341](https://www.rfc-editor.org/rfc/rfc8341)), decides what that user
-may read and write. The rules are configuration in `/nacm`, from the
-`ietf-netconf-acm` module that StratoWeave adds to the top layer of every
-application.
+Requests to the HTTP API, RESTCONF included, and NETCONF sessions read and
+write as the user who logs in. The rules for what that user may read and
+write follow NACM, the access control model of NETCONF
+([RFC 8341](https://www.rfc-editor.org/rfc/rfc8341)). They are configuration
+in `/nacm`, from the `ietf-netconf-acm` module that StratoWeave adds to the
+top layer of every application.
 
 ## Defaults
 When the configuration has no `/nacm`, StratoWeave adds
@@ -19,6 +19,9 @@ except these top-level nodes:
 When `/nacm` has no `write-default`, every write that no rule permits is
 denied. So set `write-default` to `permit` along with your first rules, to
 keep the writes of other users.
+
+To turn the checks off, set `enable-nacm` to `false`. Every user can then
+read and write everything.
 
 The bootstrap user, from `auth.bootstrap_user` (see
 [The first user](users.md#the-first-user)), is not checked, so that user can
@@ -87,11 +90,13 @@ L3VPNs of an application with the `l3vpn` module, but not delete them:
 ```
 
 ## HTTP API
-These routes of the HTTP API need these access operations on these top-level
-nodes. The other routes need at most a login:
+Each route of the HTTP API needs these access operations on these
+top-level nodes:
 
 | Route | Top-level nodes | Access operations |
 |---|---|---|
+| `GET /login`, `POST /login`, `POST /logout` | none, and no login | |
+| `GET /access`, the files of the web UI, `GET /.well-known/host-meta`, `GET /restconf/yang-library-version` | none | |
 | `/restconf/data` and the paths below it | the nodes of the request | see [Rules](#rules) |
 | `GET /device`, `GET /config-queue`, and `GET` of `/device/<name>/info`, `/capabilities`, `/modules`, `/target`, `/running`, `/diff`, `/log`, `/q` and `/q/<id>` | `/stratoweave-api:devices` | `read` |
 | `POST /device/<name>/resync`, `POST /device/<name>/q/<id>/set_approval` | as for `GET /device` | `read`, `exec` |
@@ -101,7 +106,11 @@ nodes. The other routes need at most a login:
 | `PUT /image-file/<path>`, `PUT /image-folder/<path>` | `/stratoweave-images:images` | `create`, `update` |
 | `DELETE /image-file/<path>`, `DELETE /image-folder/<path>` | `/stratoweave-images:images` | `delete` |
 | `POST /image-move` | `/stratoweave-images:images` | `create`, `update`, `delete` |
-| `POST /tmf-api/ServiceActivationAndConfiguration/v4/service` | `/stratoweave-tmf:tmf-store` and the top-level node of the service | `create`, `update` |
+| `GET` and `POST` of `/tmf-api/ServiceActivationAndConfiguration/v4/service`, and `GET .../service/<id>` | `/stratoweave-tmf:tmf-store` and each top-level node that holds a `tmf:cfs-service` or `tmf:rfs-service` node | `read` |
+| Other requests under `/tmf-api`, such as the service catalog under `/tmf-api/serviceCatalogManagement` | none | |
+
+A `POST` of a TMF service is also a write to `tmf-store` and to the
+top-level node of the service.
 
 A request is checked before the server looks for its device or layer. So
 without `read`, a name that is no device and an index that has no layer get
