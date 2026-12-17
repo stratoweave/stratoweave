@@ -280,7 +280,8 @@ export const scheduleLeaves = leafSection({
 // No log level: the log.device.level setting's.
 export const loggingLeaves = leafSection({
   logLevel: { path: ['debug', 'log-level'], kind: 'enum' },
-  connection: { path: ['debug', 'connection'], kind: 'bool', fallback: false }
+  connection: { path: ['debug', 'connection'], kind: 'bool', fallback: false },
+  dump: { path: ['debug', 'dump'], kind: 'bool', fallback: true }
 });
 
 export const mockLeaves = leafSection({

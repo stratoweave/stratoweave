@@ -1,7 +1,8 @@
 """The device log routes. GET /device/<name>/log-entries: the newest
 messages in the log file of a device, older ones a page at a time, and the
 ones written since an earlier answer. GET /device/<name>/log-file: the log
-file as it is, without the rotated files.
+file as it is, without the rotated files. GET /device/<name>/debug-dump:
+the debug dump of the last failed upgrade of the device, see debug_dump.
 
 The routes read the file when they are asked, so a log that nobody looks at
 costs nothing. A device that another StratoWeave system manages, like a
@@ -42,7 +43,9 @@ file, so a cursor follows its lines to <name>.log.1 and on.
 
 log-file answers text/plain with Content-Disposition attachment and the
 file's name, such as rtr1.log. Right after a rotation, before the device
-writes again, it sends the newest rotated file, rtr1.log.1.
+writes again, it sends the newest rotated file, rtr1.log.1. debug-dump
+answers the same way with the dump, rtr1.debug.txt, and 404 when the
+device has none.
 """
 
 import file
@@ -54,6 +57,7 @@ import std.json
 import std.uri
 
 import auth as swauth
+import debug_dump as swdump
 import device as swdev
 import logs as swlogs
 
@@ -189,10 +193,10 @@ actor DeviceLogApi(device_logs: swlogs.DeviceLogs, devices: swdev.DeviceRegistry
     fs = file.FS(device_logs.cap)
     rcap = file.ReadFileCap(device_logs.cap)
 
-    def _files(name: str) -> list[_File]:
+    def _files(name: str, suffix: str=".log") -> list[_File]:
         """The log file of the device and the rotated ones that exist, newest
-        first."""
-        base = file.join_path([device_logs.dir, "devices", swlogs.device_file_name(name)])
+        first; with suffix another file of the device."""
+        base = file.join_path([device_logs.dir, "devices", swlogs.device_file_name(name, suffix)])
         files: list[_File] = []
         for i in range(device_logs.rotate_keep + 1):
             path = base if i == 0 else f"{base}.{i}"
@@ -346,7 +350,13 @@ actor DeviceLogApi(device_logs: swlogs.DeviceLogs, devices: swdev.DeviceRegistry
         if found is not None:
             _send_file(found.0, respond)
 
-    def _send_file(name: str, respond: action(int, dict[str, str], bytes) -> None):
+    def debug_dump(ctx: http_router.Context, respond: action(int, dict[str, str], bytes) -> None):
+        found = _device(ctx, respond)
+        if found is not None:
+            _send_file(found.0, respond, swdump.SUFFIX, "debug dump")
+
+    def _send_file(name: str, respond: action(int, dict[str, str], bytes) -> None,
+                   suffix: str=".log", what: str="log file"):
         if device_logs.dir == "":
             _reply(respond, 404, {"error": NO_LOG_DIR})
             return
@@ -354,9 +364,9 @@ actor DeviceLogApi(device_logs: swlogs.DeviceLogs, devices: swdev.DeviceRegistry
         # writes again; then the newest rotated file has its last lines. A
         # rotation while the file is read moves it; look again.
         for attempt in range(2):
-            files = _files(name)
+            files = _files(name, suffix)
             if len(files) == 0:
-                _reply(respond, 404, {"error": f"Device {name} has no log file"})
+                _reply(respond, 404, {"error": f"Device {name} has no {what}"})
                 return
             f = files[0]
             try:
@@ -367,7 +377,7 @@ actor DeviceLogApi(device_logs: swlogs.DeviceLogs, devices: swdev.DeviceRegistry
                 return
             except _Moved:
                 pass
-        _reply(respond, 500, {"error": f"The log file of device {name} could not be read"})
+        _reply(respond, 500, {"error": f"The {what} of device {name} could not be read"})
 
     def _local(name: str, dev: swdev.DeviceMgr, ctx: http_router.Context,
                respond: action(int, dict[str, str], bytes) -> None):
@@ -474,8 +484,8 @@ actor _Forward(cap: net.TCPConnectCap, host: str, port: int, authorization: str,
 
 
 def install(router: http_router.Router, api: DeviceLogApi, bind_response: (proc(int, dict[str, str], bytes) -> None) -> action(int, dict[str, str], bytes) -> None):
-    """Add GET /device/<name>/log-entries and /device/<name>/log-file to
-    router.
+    """Add GET /device/<name>/log-entries, /device/<name>/log-file and
+    /device/<name>/debug-dump to router.
 
     The handler only sends each request on to api, so the HTTP server does
     not wait while a file is read. bind_response keeps response processing
@@ -487,5 +497,9 @@ def install(router: http_router.Router, api: DeviceLogApi, bind_response: (proc(
     def log_file(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         api.log_file(ctx, bind_response(respond))
 
+    def debug_dump(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        api.debug_dump(ctx, bind_response(respond))
+
     router.get("/device/{{name}}/log-entries", entries)
     router.get("/device/{{name}}/log-file", log_file)
+    router.get("/device/{{name}}/debug-dump", debug_dump)

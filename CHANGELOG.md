@@ -93,8 +93,19 @@
 - Implement basic (top-level) NACM for transforms managed via TMF service API.
   The user needs `create` and `update` on `/stratoweave-tmf:tmf-store` and on
   the top-level node of the service.
+- `GET /device/<name>/debug-dump` sends the debug dump of a device's last
+  failed upgrade, `devices/<name>.debug.txt` in the log directory. A
+  system that manages the device for another gets the request as for
+  `log-entries`.
 
 ### Devices & Adapters
+- A software upgrade that fails or rolls back writes a debug dump,
+  `devices/<name>.debug.txt` in the log folder: what StratoWeave knows of
+  the device, what its software adapter reads in `read_debug` (IOS XE: show
+  commands and NETCONF gets) and the device's log. A device's `debug/dump`
+  leaf, true by default, turns it off.
+- The IOS XE CLI adapter has a `show` RPC: it runs a `show` or `dir`
+  command and returns what the command printed.
 - An empty algorithm list in a device's `ssh` container offers each
   algorithm that the SSH library supports, except `none`. Before, it
   offered the library defaults only. The library defaults come first, so a
@@ -230,6 +241,11 @@
   still sets another level. [#953]
 - The web UI's device log has a Download button that saves the device's
   log file.
+- A fleet device has `debug/dump`, true by default, which the flotilla
+  copies to the device.
+- The web UI's device settings have a Debug dump checkbox for
+  `debug/dump`. The campaign page of a member that failed or rolled back
+  has a Download debug dump button.
 - The web UI removes devices from a campaign: those selected in the
   campaign page's device table, in one write, or one device from its page
   in the campaign. [#934]

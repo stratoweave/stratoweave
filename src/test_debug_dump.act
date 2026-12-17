@@ -1,0 +1,203 @@
+import file
+import logging
+import testing
+import time
+
+import debug_dump as swdump
+import logs as swlogs
+
+
+def _test_file_name():
+    testing.assertEqual(swdump.file_name("rtr1"), "rtr1.debug.txt")
+    testing.assertEqual(swdump.file_name("../x"), "%2E.%2Fx.debug.txt")
+
+
+def _test_cut():
+    testing.assertEqual(swdump.cut("abc", 3), "abc")
+    testing.assertEqual(swdump.cut("abcdef", 4), "abcd\n[2 more characters left out]\n")
+
+
+def _test_log_time():
+    """log_time gives the time as the log writes it."""
+    before, n1 = time.get_realtime()
+    written = swlogs.timestamp(time.now())[:19]
+    later, n2 = time.get_realtime()
+    testing.assertTrue(swdump.log_time(before) <= written and written <= swdump.log_time(later),
+                       written + " is not between " + swdump.log_time(before) + " and " + swdump.log_time(later))
+
+
+def _test_shorten_line():
+    """A line up to LONG_LINE bytes stays whole; a longer one keeps its
+    first and last LINE_KEEP bytes, without splitting a UTF-8 character."""
+    whole = b"x" * swdump.LONG_LINE
+    testing.assertEqual(swdump.shorten_line(whole), whole)
+    line = b"a" * 3000 + b"b" * 3000 + b"\n"
+    testing.assertEqual(swdump.shorten_line(line), b"a" * 1024 + b" [3953 bytes left out] " + b"b" * 1023 + b"\n")
+    split = b"a" * 1023 + "é".encode() + b"c" * 5000
+    testing.assertEqual(swdump.shorten_line(split), b"a" * 1023 + b" [3978 bytes left out] " + b"c" * 1024)
+
+
+def _test_trim_log():
+    """The log starts at the first line logged at the time given or later,
+    and a line without a time goes with the line before it."""
+    log = (b"2026-12-09T09:50:00.100Z DEBUG old\n" + b"more of old\n"
+           + b'{"time":"2026-12-09T09:53:59.900+01:00","level":"info","msg":"just before"}\n'
+           + b"2026-12-09T09:54:00.000Z INFO  at the time\n" + b"more of at the time\n"
+           + b'{"time":"2026-12-09T09:54:30.000+01:00","level":"info","msg":"json"}\n'
+           + b"2026-12-09T09:55:00.000Z INFO  later")
+    testing.assertEqual(swdump.trim_log(log, "2026-12-09T09:54:00"),
+                        b"2026-12-09T09:54:00.000Z INFO  at the time\n" + b"more of at the time\n"
+                        + b'{"time":"2026-12-09T09:54:30.000+01:00","level":"info","msg":"json"}\n'
+                        + b"2026-12-09T09:55:00.000Z INFO  later")
+    testing.assertEqual(swdump.trim_log(log, "2026-12-09T09:53:59"),
+                        b'{"time":"2026-12-09T09:53:59.900+01:00","level":"info","msg":"just before"}\n'
+                        + b"2026-12-09T09:54:00.000Z INFO  at the time\n" + b"more of at the time\n"
+                        + b'{"time":"2026-12-09T09:54:30.000+01:00","level":"info","msg":"json"}\n'
+                        + b"2026-12-09T09:55:00.000Z INFO  later",
+                        "a JSON line has its time in the time field")
+    testing.assertEqual(swdump.trim_log(log, ""), log, "no time keeps the whole log")
+    testing.assertEqual(swdump.trim_log(log, "2026-12-09T10:00:00"), b"", "nothing that late")
+    testing.assertEqual(swdump.trim_log(b"x" * 5000 + b"\nshort\n", ""),
+                        b"x" * 1024 + b" [2953 bytes left out] " + b"x" * 1023 + b"\nshort\n",
+                        "a long line is shortened")
+
+
+def _test_render():
+    snap = swdump.render_snapshot("The run failed: x", "2026-12-09T10:00:00Z", 1.5, "state",
+                                  [swdump.section("show version", "17.18.02")], "")
+    testing.assertEqual(snap, "=== The run failed: x ===\n"
+                              + "Started 2026-12-09T10:00:00Z, took 1.5 s.\n\n"
+                              + "--- StratoWeave ---\nstate\n\n"
+                              + "--- show version ---\n17.18.02\n\n")
+    dump = swdump.render("rtr1", [snap], "rtr1.log", b"line\n")
+    testing.assertEqual(dump, ("StratoWeave debug dump of device rtr1\n\n" + snap
+                               + "=== The end of the log file rtr1.log ===\n").encode() + b"line\n")
+
+
+def _read(fc: file.FileCap, path: str) -> str:
+    text = ""
+    try:
+        f = file.ReadFile(file.ReadFileCap(fc), path)
+        text = f.read().decode()
+        f.close()
+    except OSError:
+        pass
+    return text
+
+
+proc def _test_snapshots(t: testing.EnvT):
+    """A snapshot writes the dump with what StratoWeave knows, the reads
+    without the passwords of URLs, and the end of the log file. A second
+    snapshot of the same dump adds to it; a new dump starts over."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    _Snapshots(t, fc, fs, fs.mktmpdir("test_debug_dump_"))
+
+
+actor _Snapshots(t: testing.EnvT, fc: file.FileCap, fs: file.FS, tmp: str):
+    path = tmp + "/devices/rtr1.debug.txt"
+    log = swlogs.LogFile(fc, tmp + "/devices/rtr1.log")
+    dump = swdump.DebugDump(fc, tmp, "rtr1")
+
+    def read(add: action(str, str) -> None, done: action() -> None, seconds: float) -> None:
+        add("show install log", "install add file scp://admin:secret@10.0.0.1/x.bin")
+        done()
+
+    def fail(msg: str) -> None:
+        fs.rmtree(tmp)
+        t.failure(ValueError(msg))
+
+    def check_new() -> None:
+        text = _read(fc, path)
+        if "=== A new failure ===" not in text or "=== The run failed: x ===" in text:
+            fail("a new dump must start over: " + text)
+            return
+        fs.rmtree(tmp)
+        t.success()
+
+    def check_after() -> None:
+        text = _read(fc, path)
+        first = text.find("=== Before the rollback: x ===")
+        second = text.find("=== After the rollback ===")
+        if first < 0 or second < first:
+            fail("the snapshot after the rollback must follow the one before: " + text)
+            return
+        dump.snapshot("A new failure", "state 3", read, 5.0, True, check_new)
+
+    def check_first() -> None:
+        text = _read(fc, path)
+        for want in ["StratoWeave debug dump of device rtr1", "=== Before the rollback: x ===",
+                     "--- StratoWeave ---\nstate 1\n", "--- show install log (at ",
+                     "scp://***@10.0.0.1/x.bin", "=== The end of the log file rtr1.log ===\nan old line\n"]:
+            if want not in text:
+                fail("no " + want + " in " + text)
+                return
+        if "secret" in text:
+            fail("the password of a URL in the dump: " + text)
+            return
+        dump.snapshot("After the rollback", "state 2", read, 5.0, False, check_after)
+
+    def __startup__():
+        t.timeout(10.0)
+        log.write("an old line\n")
+        await async log.flush()
+        dump.snapshot("Before the rollback: x", "state 1", read, 5.0, True, check_first)
+
+
+proc def _test_log_since_the_run(t: testing.EnvT):
+    """A snapshot with the time the run started keeps the device's log from
+    LOG_BEFORE seconds before it."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    _LogSince(t, fc, fs, fs.mktmpdir("test_debug_dump_"))
+
+
+actor _LogSince(t: testing.EnvT, fc: file.FileCap, fs: file.FS, tmp: str):
+    log = swlogs.LogFile(fc, tmp + "/devices/rtr1.log")
+    dump = swdump.DebugDump(fc, tmp, "rtr1")
+
+    def read(add: action(str, str) -> None, done: action() -> None, seconds: float) -> None:
+        done()
+
+    def check() -> None:
+        text = _read(fc, tmp + "/devices/rtr1.debug.txt")
+        fs.rmtree(tmp)
+        if "during the run" not in text or "long ago" in text:
+            t.failure(ValueError("the dump must keep the log of the run only: " + text))
+            return
+        t.success()
+
+    def __startup__():
+        t.timeout(10.0)
+        secs, nanos = time.get_realtime()
+        log.write("1970-01-01T00:00:01.000Z INFO  rtr1: long ago\n")
+        log.write(swlogs.timestamp(time.now()) + " INFO   rtr1: during the run\n")
+        await async log.flush()
+        dump.snapshot("The run failed: x", "state", read, 5.0, True, check, secs)
+
+
+proc def _test_time_up(t: testing.EnvT):
+    """A read that does not end in its time ends the snapshot with what it
+    read so far, and the dump says so."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    _TimeUp(t, fc, fs, fs.mktmpdir("test_debug_dump_"))
+
+
+actor _TimeUp(t: testing.EnvT, fc: file.FileCap, fs: file.FS, tmp: str):
+    dump = swdump.DebugDump(fc, tmp, "rtr1")
+
+    def read(add: action(str, str) -> None, done: action() -> None, seconds: float) -> None:
+        add("show clock", "10:00:00.000 UTC")
+
+    def ended() -> None:
+        text = _read(fc, tmp + "/devices/rtr1.debug.txt")
+        fs.rmtree(tmp)
+        if "show clock" not in text or "The snapshot stopped after 0 s" not in text:
+            t.failure(ValueError("the dump must keep the read and say it stopped: " + text))
+            return
+        t.success()
+
+    def __startup__():
+        t.timeout(10.0)
+        dump.snapshot("The run failed: x", "state", read, 0.2, True, ended)

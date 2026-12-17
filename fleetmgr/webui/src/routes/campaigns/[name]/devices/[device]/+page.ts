@@ -6,16 +6,22 @@ import { DEVICE_FIELDS, FLEET_DEVICE_LIST_ROOT, parseDeviceEntry } from '#lib/so
 
 import type { PageLoad } from './$types';
 
+/** Whether the device writes debug dumps: its debug/dump, true by default. */
+function dumpOn(entry: unknown): boolean {
+  const devices = (entry as { 'fleetmgr:device'?: { debug?: { dump?: unknown } }[] } | null)?.['fleetmgr:device'];
+  return devices?.[0]?.debug?.dump !== false;
+}
+
 /** device null when the fleet has no such device. */
 async function loadDevice(name: string, fetch: typeof globalThis.fetch) {
   try {
     const entry = await restconfGetOrNull<unknown>(
-      `${getListEntryPath(FLEET_DEVICE_LIST_ROOT, name)}?fields=${DEVICE_FIELDS}`,
+      `${getListEntryPath(FLEET_DEVICE_LIST_ROOT, name)}?fields=${DEVICE_FIELDS};debug/dump`,
       fetch
     );
-    return { device: parseDeviceEntry(entry), loadError: '' };
+    return { device: parseDeviceEntry(entry), dumpOn: dumpOn(entry), loadError: '' };
   } catch (loadError) {
-    return { device: null, loadError: errorText(loadError, 'Failed to load the device.') };
+    return { device: null, dumpOn: false, loadError: errorText(loadError, 'Failed to load the device.') };
   }
 }
 

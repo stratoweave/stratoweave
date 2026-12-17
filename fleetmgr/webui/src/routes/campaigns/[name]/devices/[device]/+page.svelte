@@ -10,10 +10,13 @@
   import DevicePicture from '#lib/software/DevicePicture.svelte';
   import HeldText from '#lib/software/HeldText.svelte';
   import JobProgress from '#lib/software/JobProgress.svelte';
+  import NavIcon from '#lib/core/ui/NavIcon.svelte';
   import StageChain from '#lib/software/StageChain.svelte';
   import StatusPill from '#lib/software/StatusPill.svelte';
   import { errorText } from '#lib/core/errors.ts';
   import { asLeft } from '#lib/core/list-view.svelte.ts';
+  import { fetchDeviceDebugDump } from '#lib/core/log.ts';
+  import { saveFile } from '#lib/core/save-file.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import { createPoller } from '#lib/core/polling/poller.ts';
@@ -110,6 +113,23 @@
       await invalidate('data:campaign-device');
     } catch (error) {
       actionError = errorText(error, 'The action failed.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Whether this run may have left a debug dump. */
+  function mayHaveDump(row: DeviceStatusRow): boolean {
+    return row.status === 'failed' || row.status === 'rolled-back' || row.prepare.state === 'failed';
+  }
+
+  async function downloadDump(): Promise<void> {
+    try {
+      busy = true;
+      actionError = '';
+      saveFile(await fetchDeviceDebugDump(data.deviceName), `${data.deviceName}.debug.txt`);
+    } catch (error) {
+      actionError = errorText(error, 'The debug dump could not be downloaded.');
     } finally {
       busy = false;
     }
@@ -298,6 +318,17 @@
           <span class="mono">{plannedStart(campaign)}</span>
         </span>
       {/if}
+      {#if device !== null && deviceLoad.dumpOn && mayHaveDump(row)}
+        <button
+          class="btn btn-sm dump"
+          type="button"
+          disabled={busy}
+          title="What StratoWeave and the device told when the upgrade failed"
+          onclick={downloadDump}
+        >
+          <NavIcon name="download" size={14} />Download debug dump
+        </button>
+      {/if}
     </div>
     <div class="track"><StageChain {row} large /></div>
     {#if progress !== null}
@@ -412,6 +443,10 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 28px;
+  }
+
+  .dump {
+    margin-left: auto;
   }
 
   .fact {
