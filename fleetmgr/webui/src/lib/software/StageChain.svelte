@@ -35,7 +35,7 @@
     return [
       `${STEP_LABEL[step]}: ${check.verdict}`,
       check.detail,
-      check.at !== null ? formatClock(check.at) : ''
+      check.at === null ? '' : `${check.verdict === 'running' ? 'since ' : ''}${formatClock(check.at)}`
     ]
       .filter((s) => s)
       .join(' · ');

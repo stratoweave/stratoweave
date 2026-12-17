@@ -770,6 +770,8 @@ checks are off.
 Nothing is read from the device between checks and nothing is published
 but the verdicts, under `/device{cpe}/software/state/attempt/precheck` and
 `postcheck`, one part per check: `bgp: ...; interfaces: ...; ospf: ...`.
+While a check waits, the verdict is `running` and its part shows the last
+read that did not pass.
 The top carries both up to the campaign's `device-status`, next to the
 device's status, the step its upgrade is at and why it stopped. The mock IOS
 XE device serves one established BGP neighbor, its interfaces up and two
