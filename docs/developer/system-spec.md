@@ -100,15 +100,19 @@ cfs_layer.models.extend([
     swyang.ietf_inet_types,
     swyang.ietf_yang_types,
     tmf_yang.ietf_yang_tmf_map,
-    tmf_yang.swtmf.replace("TMF640_STORE_TRANSFORM", "sorespo.tmf.Tmf640Store"),
+    tmf_yang.swtmf,
     tmf_yang.swtmf640
 ])
 ```
 
 * `tmf_yang.ietf_yang_tmf_map` includes the TMF mapping schema, which is used
  to annotate YANG with TMF Service/Resource mapping instructions.
-* `tmf_yang.swtmf` and `tmf_yang.swtmf640` include the TMF640 store transform
- and related schema, which are used to store TMF metadata in the system.
+* `tmf_yang.swtmf` and `tmf_yang.swtmf640` define the TMF640 datastore.
+ The `service` and `binding` lists use the shared `Tmf640Store` and
+ `TmfBinding` transforms in `stratoweave.tmf_store`. These retain the service
+ metadata and the mapping from YANG keys to UUIDs in the CFS layer without
+ sending configuration to lower layers. Applications can include these
+ modules directly.
 * `swyang.ietf_yang_types` is in the call because `ietf-l3vpn-svc.yang` of
  SORESPO imports `ietf-yang-types`.
 
@@ -287,6 +291,11 @@ container netinfra {
     }
 ...
 ```
+
+The TMF633 catalog derives a stable UUID from each resource kind and its
+module-qualified schema path. The TMF633 server assigns a random UUID to
+each service, including any inline supporting services. It also assigns a
+UUID to each feature within the service.
 
 ## Deriving the modules of the system
 

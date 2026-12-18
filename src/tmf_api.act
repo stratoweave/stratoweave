@@ -13,29 +13,37 @@ import tmf.tmf640
 import yang.gdata as ygdata
 import yang.schema as yschema
 
-actor TmfHttp(root: http_router.Router, audit_handler: logging.Handler, top_schema: yschema.DRoot, cfs: ttt.Layer, checker: swnacm.Checker):
-    def _router_make_config_done(respond, tmf_id: str = ""):
-        def config_done(result):
+actor TmfHttp(root: http_router.Router, audit_handler: logging.Handler, top_schema: yschema.DRoot, cfs: ttt.Layer, checker: swnacm.Checker, rand: EnvRandom):
+    def _respond_service(layer: ygdata.Node, service_id: str, respond: proc(int, dict[str, str], bytes) -> None):
+        data = tmf.tmf640.get_service_json(layer, top_schema, service_id)
+        if data is not None:
+            respond(200, {"Content-Type": "application/json"}, std.json.encode(data).encode())
+        else:
+            respond(404, {}, b"Not found")
+
+    def _post_service(data: dict[str, ?value], session: northbound.Session, respond: proc(int, dict[str, str], bytes) -> None, retry: bool):
+        layer = cfs.newsession().get()
+        post = tmf.tmf640.prepare_post(data, top_schema, rand, layer)
+        if post.existing:
+            _respond_service(layer, post.id, respond)
+            return
+
+        def config_done(result: value):
             if isinstance(result, swnacm.AccessDenied):
                 respond(403, {"Content-Type": "application/json"}, std.json.encode({"error": result.error_message}).encode())
-                return
-
-            if isinstance(result, Exception):
+            elif retry and isinstance(result, ValueError) and result.error_message.startswith("data-exists:"):
+                # Another POST registered the root or a supporting service
+                # after our read. Resolve against the committed bindings once.
+                try:
+                    _post_service(data, session, respond, False)
+                except Exception as e:
+                    respond(400, {}, "Error creating service: {e}".encode())
+            elif isinstance(result, Exception):
                 respond(400, {}, std.json.encode({"status": "error", "message": str(result)}).encode())
-                return
+            else:
+                _respond_service(cfs.newsession().get(), post.id, respond)
 
-            if tmf_id != "":
-                session: ttt.Session = cfs.newsession()
-                layer_config: ygdata.Node = session.get()
-                service_json = tmf.tmf640.get_service_json(layer_config, top_schema, tmf_id)
-                if service_json is not None:
-                    respond(200, {"Content-Type": "application/json"}, std.json.encode(service_json).encode())
-                else:
-                    respond(404, {}, b"Service not found")
-                return
-
-            respond(200, {}, std.json.encode({"status": "ok"}).encode())
-        return config_done
+        session.edit_config(post.proposed, config_done)
 
     def _router_tmf_bad_request(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         respond(400, {}, b"Bad request")
@@ -46,9 +54,8 @@ actor TmfHttp(root: http_router.Router, audit_handler: logging.Handler, top_sche
     def _router_handle_tmf_service_post(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         try:
             json_data = std.json.decode(ctx.request.body.decode())
-            gd, tmf_id = tmf.tmf640.json_to_gdata(json_data, top_schema)
             session = northbound.Session(cfs, checker, swaccess.client(ctx), audit_handler)
-            session.edit_config(gd, _router_make_config_done(respond, tmf_id))
+            _post_service(json_data, session, respond, True)
         except Exception as e:
             respond(400, {}, "Error creating service: {e}".encode())
 
@@ -59,14 +66,7 @@ actor TmfHttp(root: http_router.Router, audit_handler: logging.Handler, top_sche
         respond(200, {"Content-Type": "application/json"}, std.json.encode_list(data).encode())
 
     def _router_handle_tmf_service_get(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
-        service_id = ctx.param("id")
-        session: ttt.Session = cfs.newsession()
-        layer_config: ygdata.Node = session.get()
-        data = tmf.tmf640.get_service_json(layer_config, top_schema, service_id)
-        if data is not None:
-            respond(200, {"Content-Type": "application/json"}, std.json.encode(data).encode())
-            return
-        respond(404, {}, b"Not found")
+        _respond_service(cfs.newsession().get(), ctx.param("id"), respond)
 
     def _router_handle_service_catalog_list(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
         data = tmf.tmf633.get_service_catalog_list_json()
