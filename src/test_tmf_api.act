@@ -4,12 +4,17 @@ An http_router.Router serves the TmfHttp routes in-process. A middleware puts
 the client in the request context, in place of the login of HttpServer.
 """
 
+import db.lmdb as swlmdb
+import file
 import http_router
+import std.json
 import std.http
 import std.xml as xml
 import testing
 
 import tmf.tmf_yang
+import tmf.tmf640 as service
+import tmf.tmf_ids as ids
 
 import yang
 import yang.gdata as ygdata
@@ -20,6 +25,7 @@ import nacm
 import nacm_config
 import swyang
 import tmf_api as swtmf_api
+import tmf_store
 import ttt
 
 NETINFRA_YANG = r"""module netinfra {
@@ -34,6 +40,13 @@ NETINFRA_YANG = r"""module netinfra {
       key name;
       tmf:cfs-service "Router";
       leaf name { type string; }
+      leaf model { type string; }
+      container interfaces {
+        list interface {
+          key name;
+          leaf name { type string; }
+        }
+      }
     }
   }
 }"""
@@ -62,21 +75,28 @@ pure def _client_from_header(next_handler: proc(http_router.Context, proc(int, d
     return wrapped
 
 
-actor _test_service_nacm(t: testing.AsyncT):
-    """A POST of a service writes as the client in the request context. A
-    denied one gets 403 with a JSON body."""
+actor _test_service_nacm(t: testing.EnvT):
+    """Creating a service requires write access. A repeat POST only reads it."""
     http_root = http_router.Router()
+    var created = ""
 
     def _post(user: str, name: str, on_response: proc(int, dict[str, str], bytes) -> None):
-        body = r'{"serviceCharacteristic":[{"id":"name","name":"name","valueType":"string","value":"' + name + r'"}],"serviceSpecification":{"id":"/netinfra/router"}}'
+        body = r'{"serviceCharacteristic":[{"name":"name","valueType":"string","value":"' + name + r'"}],"serviceSpecification":{"id":"cec6fdb6-cdf9-3c02-a59b-f58fe713808b"}}'
         http_root.serve(std.http.Request("POST", "/tmf-api/ServiceActivationAndConfiguration/v4/service", b"1.1", {"x-user": user}, body.encode(), "127.0.0.1", 40000), on_response)
+
+    def _on_retry(status: int, headers: dict[str, str], data: bytes):
+        if status != 200 or data.decode() != created:
+            t.failure(ValueError("Read-only retry: {status} {data}"))
+        else:
+            t.success()
 
     def _on_dave(status: int, headers: dict[str, str], data: bytes):
         body = data.decode()
         if status != 200 or "ams-core-2" not in body:
             t.failure(ValueError("dave: status {status} {body}"))
         else:
-            t.success()
+            created = body
+            _post("bob", "ams-core-2", _on_retry)
 
     def _on_bob(status: int, headers: dict[str, str], data: bytes):
         body = data.decode()
@@ -93,14 +113,169 @@ actor _test_service_nacm(t: testing.AsyncT):
             _post("bob", "ams-core-1", _on_bob)
 
     def __startup__():
-        schema = yang.compile([swyang.stratoweave, swyang.ietf_netconf_acm, swyang.ietf_yang_types, swyang.ietf_inet_types,
-                               tmf.tmf_yang.ietf_yang_tmf_map, tmf.tmf_yang.swtmf, tmf.tmf_yang.swtmf640, NETINFRA_YANG])
-        layer = ttt.Layer("top", ttt.Container({
-            nacm.NACM: ttt.Transform(nacm_config.NacmConfig),
-            ygdata.Id("http://stratoweave.org/yang/stratoweave-tmf", "tmf-store"): ttt.Transform(ttt.NoOutput),
-            ygdata.Id("http://example.com/netinfra", "netinfra"): ttt.Transform(ttt.NoOutput),
-        }), None)
+        schema = _schema()
+        layer = ttt.Layer("top", _root(), None)
         http_root.use(_client_from_header)
-        tmf_http = swtmf_api.TmfHttp(http_root, t.log_handler, schema, layer, nacm.Checker(schema))
+        tmf_http = swtmf_api.TmfHttp(http_root, t.log_handler, schema, layer, nacm.Checker(schema), t.env.random)
         await async tmf_http.ready()
         layer.edit_config(yxml.from_xml(schema, xml.decode("<data>" + RULES + "</data>"), loose=True), _configured)
+
+
+def _schema():
+    return yang.compile([
+        swyang.stratoweave, swyang.ietf_netconf_acm, swyang.ietf_yang_types, swyang.ietf_inet_types,
+        tmf.tmf_yang.ietf_yang_tmf_map, tmf.tmf_yang.swtmf, tmf.tmf_yang.swtmf640, NETINFRA_YANG
+    ])
+
+
+def _root():
+    # Match the generated per-entry transforms, including the uniqueness index.
+    ns = "http://stratoweave.org/yang/stratoweave-tmf"
+    def q(name):
+        return ygdata.Id(ns, name)
+    return ttt.Container({
+        nacm.NACM: ttt.Transform(nacm_config.NacmConfig),
+        q("tmf-store"): ttt.Container({
+            q("tmf640"): ttt.Container({
+                q("service"): ttt.List(ttt.Transform(tmf_store.Tmf640Store), [q("id")]),
+                q("binding"): ttt.List(ttt.Transform(tmf_store.TmfBinding), [q("instancePath")])
+            })
+        }),
+        ygdata.Id("http://example.com/netinfra", "netinfra"): ttt.Transform(ttt.NoOutput)
+    })
+
+
+_SERVICE = "/tmf-api/ServiceActivationAndConfiguration/v4/service"
+
+
+proc def _test_service_uuid(t: testing.EnvT):
+    """Adopt an existing CFS entry once, even with concurrent requests.
+    Repeat the POST before and after reopening the database."""
+    fc = file.FileCap(t.env.cap)
+    fs = file.FS(fc)
+    path = fs.mktmpdir("tmf_uuid_")
+    cap = file.WriteFileCap(fc)
+    db = swlmdb.LmdbStore(cap, path)
+    layer = ttt.Layer("top", _root(), None, db)
+    _ServiceTest(t, fs, path, cap, db, layer, _schema())
+
+
+actor _ServiceTest(t: testing.EnvT, fs: file.FS, path: str, cap: file.WriteFileCap, db: swlmdb.LmdbStore, layer: ttt.Layer, schema):
+    router = http_router.Router()
+    var spec = ""
+    var created = ""
+    var sid = ""
+    var responses = 0
+
+    def _request(method: str, url: str, body: str, done: proc(int, dict[str, str], bytes) -> None):
+        router.serve(std.http.Request(method, url, b"1.1", {"x-user": "admin"}, body.encode(), "127.0.0.1", 40000), done)
+
+    def payload(model: str) -> dict[str, ?value]:
+        return {"serviceSpecification": {"id": spec},
+                "feature": [
+                    {"name": "interfaces", "featureRelationship": [
+                        {"relationshipType": "composedOf", "name": "interface"}
+                    ]},
+                    {"name": "interface", "featureCharacteristic": [
+                        {"name": "name", "valueType": "string", "value": "xe/0/0"}
+                    ]}
+                ],
+                "serviceCharacteristic": [{"name": "name", "valueType": "string", "value": "ams-core-1"},
+                                          {"name": "model", "valueType": "string", "value": model}]}
+
+    def reopen():
+        await async db.db.close()
+        db2 = swlmdb.LmdbStore(cap, path)
+        restored = ttt.Layer("top", _root(), None, db2)
+
+        def finish(status: int, headers: dict[str, str], body: bytes):
+            try:
+                testing.assertEqual(status, 200)
+                testing.assertEqual(body.decode(), created)
+                actual = service.get_service_json(restored.get(), schema, sid)
+                testing.assertEqual(std.json.encode(actual!), created)
+                testing.assertEqual(len(service.get_service_list_json(restored.get(), schema)), 1)
+            except Exception as e:
+                t.failure(e)
+                return
+            await async db2.db.close()
+            await async fs.rmtree(path)
+            await async fs.rmdir(path)
+            t.success()
+
+        def loaded(error: ?Exception):
+            if error is not None:
+                t.failure(error)
+                return
+            reopened = http_router.Router()
+            reopened.use(_client_from_header)
+            api = swtmf_api.TmfHttp(reopened, t.log_handler, schema, restored, nacm.Checker(schema, "admin"), t.env.random)
+            await async api.ready()
+            body = std.json.encode(payload("changed")).encode()
+            reopened.serve(std.http.Request("POST", _SERVICE, b"1.1", {"x-user": "admin"}, body, "127.0.0.1", 40000), finish)
+        restored.load_from_db(loaded)
+
+    def listed(status: int, headers: dict[str, str], body: bytes):
+        if status != 200 or body.decode() != "[" + created + "]":
+            t.failure(ValueError("List mismatch: {status} {body}"))
+            return
+        reopen()
+
+    def fetched(status: int, headers: dict[str, str], body: bytes):
+        if status != 200 or body.decode() != created:
+            t.failure(ValueError("GET mismatch: {status} {body}"))
+            return
+        _request("GET", _SERVICE, "", listed)
+
+    def answered(status: int, headers: dict[str, str], body: bytes):
+        if status != 200:
+            t.failure(ValueError("Unexpected POST response: {status} {body}"))
+            return
+        if created == "":
+            created = body.decode()
+            obj = std.json.decode(created)
+            sid = ids.canonical(service.get_str(obj, "id"))
+            if sid[14] != "4" or service.get_str(obj, "href") != _SERVICE + "/" + sid or ("first" not in created and "second" not in created):
+                t.failure(ValueError("Bad service: {created}"))
+                return
+            features = {service.get_str(f, "name"): f for f in service.get_list(obj.get("feature"))}
+            target = ids.canonical(service.get_str(features["interface"], "id"))
+            link = service.get_list(features["interfaces"].get("featureRelationship"))[0]
+            if target[14] != "4" or service.get_str(link, "id") != target or service.get_str(link, "name") != "interface":
+                t.failure(ValueError("Bad feature link: {created}"))
+                return
+        elif body.decode() != created:
+            t.failure(ValueError("Retry returned a different service: {body}"))
+            return
+        responses += 1
+        if responses == 2:
+            _request("POST", _SERVICE, std.json.encode(payload("changed")), answered)
+        elif responses == 3:
+            _request("GET", _SERVICE + "/" + sid, "", fetched)
+
+    def rejected(status: int, headers: dict[str, str], body: bytes):
+        if status != 400:
+            t.failure(ValueError("Client supplied service ID: {status} {body}"))
+            return
+        _request("POST", _SERVICE, std.json.encode(payload("first")), answered)
+        _request("POST", _SERVICE, std.json.encode(payload("second")), answered)
+
+    def discovered(status: int, headers: dict[str, str], body: bytes):
+        specs = service.get_list(std.json.decode_list(body.decode()))
+        spec = ids.canonical(service.get_str(specs[0], "id"))
+        bad = payload("invalid")
+        bad["id"] = ids.uuid4(t.env.random)
+        _request("POST", _SERVICE, std.json.encode(bad), rejected)
+
+    def seeded(result: value):
+        if isinstance(result, Exception):
+            t.failure(result)
+            return
+        _request("GET", "/tmf-api/serviceCatalogManagement/v4/serviceSpecification", "", discovered)
+
+    def __startup__():
+        router.use(_client_from_header)
+        api = swtmf_api.TmfHttp(router, t.log_handler, schema, layer, nacm.Checker(schema, "admin"), t.env.random)
+        await async api.ready()
+        cfg = xml.decode('<data><netinfra xmlns="http://example.com/netinfra"><router><name>ams-core-1</name><model>before</model></router></netinfra></data>')
+        layer.edit_config(yxml.from_xml(schema, cfg, loose=True), seeded)
