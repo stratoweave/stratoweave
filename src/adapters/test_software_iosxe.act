@@ -2268,6 +2268,8 @@ OTHER_HASH = "0" * 128
 VERIFY_COMMAND = "verify /sha512 bootflash:" + IMAGE_FILE + " " + HASH
 ## What the CLI reads before an install, to tell whether the configuration is saved.
 CONFIG_CHANGE_COMMANDS = [clitest.RUNNING_CHANGE_COMMAND, clitest.STARTUP_CHANGE_COMMAND]
+# What the cleanup reads to find boot statements that name deleted files.
+BOOT_CHECK_COMMANDS = ["dir bootflash:", "show bootvar"] + CONFIG_CHANGE_COMMANDS
 
 
 def _dir(files: list[str], free: int=1458692096, modified: str="Jun 18 2019 18:22:26",
@@ -2625,6 +2627,7 @@ actor _StagingRun(t: testing.EnvT, name: str, dir_output: str, verify_output: st
         c.set_delay(COPY_COMMAND, 0.1)
         c.set_reply_on(COPY_COMMAND, "dir bootflash:", DIR_STAGED)
         c.set_reply("write memory", clitest.WRITE_MEMORY)
+        c.set_reply("show bootvar", clitest.BOOTVAR_INSTALL)
         c.set_question("reload", xecli.RELOAD_QUESTION, "", "")
         c.set_delay(VERIFY_COMMAND, verify_delay)
         if restamped:
@@ -2727,8 +2730,8 @@ actor _test_iosxe_added_release_needs_no_image(t: testing.EnvT):
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
             testing.assertEqual(["activate", "install-commit", "remove"], m.get_rpcs())
-            testing.assertEqual(CONFIG_CHANGE_COMMANDS, c.get_commands(),
-                                "no listing and no check of the image, only of the configuration")
+            testing.assertEqual(CONFIG_CHANGE_COMMANDS + BOOT_CHECK_COMMANDS, c.get_commands(),
+                                "no listing and no check of the image before the cleanup, only of the configuration")
             t.success()
         except Exception as e:
             t.failure(e)
@@ -2798,7 +2801,8 @@ actor _test_iosxe_missing_image_is_copied_and_verified(t: testing.EnvT):
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
             testing.assertEqual(["xcopy", "install", "activate", "install-commit", "remove"], m.get_rpcs())
-            testing.assertEqual(["dir bootflash:", VERIFY_COMMAND, "dir bootflash:"] + CONFIG_CHANGE_COMMANDS,
+            testing.assertEqual(["dir bootflash:", VERIFY_COMMAND, "dir bootflash:"] + CONFIG_CHANGE_COMMANDS
+                                + BOOT_CHECK_COMMANDS,
                                 c.get_commands(),
                                 "NETCONF lists; the CLI verifies the copy in prepare; install finds it unchanged")
             t.success()
@@ -2968,7 +2972,8 @@ actor _test_iosxe_slow_verify_runs_once(t: testing.EnvT):
     def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
-            testing.assertEqual(["dir bootflash:", VERIFY_COMMAND, "dir bootflash:"] + CONFIG_CHANGE_COMMANDS,
+            testing.assertEqual(["dir bootflash:", VERIFY_COMMAND, "dir bootflash:"] + CONFIG_CHANGE_COMMANDS
+                                + BOOT_CHECK_COMMANDS,
                                 c.get_commands(), "one check after the transfer in prepare, none in install")
             t.success()
         except Exception as e:
@@ -3156,7 +3161,8 @@ actor _test_iosxe_changed_image_is_checked_again(t: testing.EnvT):
     def settled(m: swxemock.IosXeSoftwareMock, c: xecli.CliMock, d: swdev.DeviceMgr, status: str) -> None:
         try:
             testing.assertEqual("succeeded", status, d.get_swmgr().get_reason())
-            testing.assertEqual(["dir bootflash:", VERIFY_COMMAND, "dir bootflash:", VERIFY_COMMAND] + CONFIG_CHANGE_COMMANDS,
+            testing.assertEqual(["dir bootflash:", VERIFY_COMMAND, "dir bootflash:", VERIFY_COMMAND] + CONFIG_CHANGE_COMMANDS
+                                + BOOT_CHECK_COMMANDS,
                                 c.get_commands(), "checked in prepare, and again in install")
             t.success()
         except Exception as e:
@@ -3871,7 +3877,8 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
                   added16: bool=False, extract_fails: bool=False, one_shot_fails: bool=False,
                   add_drops: bool=False, first_failure: ?action(str) -> None=None,
                   pending: str="", leave: bool=False, logs: str="", packages_conf: str="",
-                  refused: str="", keeps_missing: bool=False):
+                  refused: str="", keeps_missing: bool=False, install_boots: bool=False,
+                  unsaved_after: bool=False):
     """Drive a mock device whose NETCONF never connects, over the CLI only,
     from a software intent with a sha512 checksum to a settled status. The
     image is not on bootflash. The device runs OLD_RELEASE, in bundle mode
@@ -3912,7 +3919,12 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
     the old image again. The device rejects the configuration line refused,
     when it is not empty, with %Error parsing. A boot statement that names a
     file which bootflash does not have is rejected, as IOS XE 17 rejects
-    it, or kept with keeps_missing, as IOS XE 16.8 keeps it."""
+    it, or kept with keeps_missing, as IOS XE 16.8 keeps it. When
+    install_boots, the one command points the boot statements at
+    packages.conf and then at the old image, as IOS XE 17.15 does, and the
+    remove of the cleanup deletes the old image. When unsaved_after, the
+    running configuration changes after the one command, and no one saves
+    it."""
     schema = yang.compile(swxe_yang.models)
     cli_schema = yang.compile(xecli_yang.models)
     _CliOnlyRunActor(
@@ -3937,9 +3949,16 @@ proc def _CliOnlyRun(t: testing.EnvT, name: str, bundle: bool,
         packages_conf=packages_conf,
         refused=refused,
         keeps_missing=keeps_missing,
+        install_boots=install_boots,
+        unsaved_after=unsaved_after,
         schema=schema,
         cli_schema=cli_schema
     )
+
+
+def _bootvar(files: list[str]) -> str:
+    """show bootvar of a C1111 whose BOOT variable names files."""
+    return clitest.BOOTVAR_INSTALL.replace("bootflash:packages.conf,1;", "".join([f + ",1;" for f in files]))
 
 
 actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
@@ -3950,7 +3969,8 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
                   add_drops: bool=False, first_failure: ?action(str) -> None=None,
                   pending: str="", leave: bool=False,
                   logs: str="", packages_conf: str="", refused: str="",
-                  keeps_missing: bool=False, schema: yschema.DRoot,
+                  keeps_missing: bool=False, install_boots: bool=False,
+                  unsaved_after: bool=False, schema: yschema.DRoot,
                   cli_schema: yschema.DRoot):
     var dev_ref: ?swdev.DeviceMgr = None
     var cli: ?xecli.CliMock = None
@@ -4096,6 +4116,11 @@ actor _CliOnlyRunActor(t: testing.EnvT, name: str, bundle: bool,
             running = clitest.CONFIG_CHANGED_AT_BOOT
         c.set_reply(clitest.RUNNING_CHANGE_COMMAND, running)
         c.set_reply(clitest.STARTUP_CHANGE_COMMAND, clitest.CONFIG_CHANGE_SAVED)
+        if install_boots:
+            c.set_reply_on(ONE_SHOT_COMMAND, "show bootvar", _bootvar(["bootflash:packages.conf", BUNDLE_IMAGE]))
+            c.set_reply_on("install remove inactive", "dir bootflash:", _dir(["packages.conf"]))
+        if unsaved_after:
+            c.set_reply_on(ONE_SHOT_COMMAND, clitest.RUNNING_CHANGE_COMMAND, clitest.CONFIG_CHANGE_LATER)
         for command in [ADD_COMMAND, ACTIVATE_COMMAND, ONE_SHOT_COMMAND, "install commit", "install remove inactive"]:
             c.set_delay(command, 0.1)
         if add_drops:
@@ -4268,6 +4293,46 @@ actor _test_iosxe_cli_only_bundle_mode_keeps_a_missing_packages_conf(t: testing.
 
     def __startup__():
         _CliOnlyRun(t, "d-cli-bundle-keeps-missing", True, settled, packages_conf="boot", keeps_missing=True)
+
+
+
+actor _test_iosxe_cli_only_cleanup_drops_the_boot_statement_of_a_deleted_image(t: testing.EnvT):
+    """The install of a conversion points the boot statements at
+    packages.conf and then at the old image, and the remove of the cleanup
+    deletes the old image. The cleanup then sets the boot statements to
+    packages.conf alone and saves them."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "install remove inactive",
+                                 "write memory"], _conversion_steps(c))
+            testing.assertEqual(IMAGE_ONLY_LINES + ["no boot system", PACKAGES_LINE], c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-drops-deleted-boot", True, settled, packages_conf="boot", install_boots=True)
+
+
+
+actor _test_iosxe_cli_only_cleanup_keeps_boot_statements_with_unsaved_changes(t: testing.EnvT):
+    """As above, but the running configuration has a change that no one
+    saved. write memory would save that change too, so the cleanup does not
+    change the boot statements."""
+    def settled(c: xecli.CliMock, d: swdev.DeviceMgr, st: str) -> None:
+        try:
+            testing.assertEqual("succeeded", st, d.get_swmgr().get_reason())
+            testing.assertEqual([COPY_COMMAND, "write memory", ONE_SHOT_COMMAND, "install remove inactive"],
+                                _conversion_steps(c))
+            testing.assertEqual(IMAGE_ONLY_LINES, c.get_configured())
+            t.success()
+        except Exception as e:
+            t.failure(e)
+
+    def __startup__():
+        _CliOnlyRun(t, "d-cli-boot-unsaved", True, settled, packages_conf="boot", install_boots=True,
+                    unsaved_after=True)
 
 
 
@@ -4813,6 +4878,34 @@ def _test_unused_images():
         got = [f.path for f in swxe.unused_images(root(boot, running), "keep.bin")]
         testing.assertEqual(want, got, name)
     testing.assertEqual([], swxe.unused_images(None, "keep.bin"), "no listing")
+
+
+def _test_boot_files():
+    def root(boot: list[str], listed: bool) -> ygdata.Node:
+        r = xecli_data.root()
+        if listed:
+            fs = r.file_systems.file_system.create("bootflash:")
+            for name in ["packages.conf", "a.bin"]:
+                fs.file.create(name, size=u64(7))
+        for b in boot:
+            r.bootvar.boot.append(b)
+        return r.to_gdata()
+    conf = "bootflash:packages.conf"
+    cases = [
+        ("all there", [conf, "bootflash:a.bin"], True, [conf, "bootflash:a.bin"], []),
+        ("a deleted image", [conf, "bootflash:old.bin"], True, [conf], ["bootflash:old.bin"]),
+        ("a deleted image first, with a slash", ["bootflash:/old.bin", "bootflash:a.bin"], True,
+         ["bootflash:a.bin"], ["bootflash:/old.bin"]),
+        ("every file deleted", ["bootflash:old.bin"], True, [], ["bootflash:old.bin"]),
+        ("a file in a directory", [conf, "bootflash:d/old.bin"], True, [conf, "bootflash:d/old.bin"], []),
+        ("a file on another file system", [conf, "usb0:old.bin"], True, [conf, "usb0:old.bin"], []),
+        ("no boot statement", [], True, [], []),
+        ("no listing", ["bootflash:old.bin"], False, ["bootflash:old.bin"], []),
+    ]
+    for name, boot, listed, keep, missing in cases:
+        got = swxe.boot_files(root(boot, listed))
+        testing.assertEqual(keep, got.keep, name + ": keep")
+        testing.assertEqual(missing, got.missing, name + ": missing")
 
 
 def _test_log_files():

@@ -568,7 +568,17 @@ reloaded and runs <release> still`.
 #### cleanup
 
 After a boot of the image, cleanup does nothing: ROMMON boots
-`packages.conf` when the image fails. Else remove inactive.
+`packages.conf` when the image fails. Else:
+
+1. Remove inactive.
+2. With the IOS XE CLI adapter, read the boot statements, the files of
+   bootflash and the configuration change lines. A boot statement can name
+   a file that the remove deleted: in a conversion, IOS XE 17.15 names the
+   image that the device ran after `packages.conf`. When a boot statement
+   names a file of the top directory of bootflash that is not there, set
+   the boot statements to the other files, in order, and save them. Leave
+   them when every boot statement names a missing file, when the running
+   configuration has changes that are not saved, or when the read fails.
 
 #### An install RPC over NETCONF
 
