@@ -792,6 +792,32 @@ def unused_images(root: ?ygdata.Node, keep: str) -> list[(path: str, size: u64)]
     return found
 
 
+def boot_files(root: ?ygdata.Node) -> (keep: list[str], missing: list[str]):
+    """Split the files that the boot statements name, from show bootvar, by
+    a listing of bootflash: over the CLI. missing has the files of the top
+    directory of bootflash: that the listing does not have, as an image
+    that a remove deleted. keep has the others, in order. When a boot
+    statement names a file that the listing does not show, in a directory
+    or on another file system, or there is no listing, missing is empty."""
+    r = xecli_data.root.from_gdata(root)
+    boot = [b for b in r.bootvar.boot]
+    fs = r.file_systems.file_system.get("bootflash:")
+    keep: list[str] = []
+    missing: list[str] = []
+    if fs is not None:
+        names = set([f.name for f in fs.file])
+        for b in boot:
+            name = _bootflash_name(b)
+            if name == "" or "/" in name:
+                return (keep=boot, missing=[])
+            if name in names:
+                keep.append(b)
+            else:
+                missing.append(b)
+        return (keep=keep, missing=missing)
+    return (keep=boot, missing=[])
+
+
 def staged_size(root: ?ygdata.Node, filename: str) -> ?u64:
     """Return the size of filename on bootflash: in root, from a listing
     over NETCONF or over the CLI, or None when the listing has no size for
@@ -1408,7 +1434,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
     # that adds, activates and commits went out.
     var _install_sent = 0
     # What a remove goes on with: "stage" lists bootflash again and
-    # transfers, "restage" stages again, "cleanup" ends the job.
+    # transfers, "restage" stages again, "cleanup" drops the boot
+    # statements of deleted files and ends the job.
     # Another release that the device runs activated and not committed,
     # with no abort timer, which prepare or install commits before it
     # stages, or "".
@@ -2433,7 +2460,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             if err is not None:
                 _log.info("software: the device rejects a boot statement that names packages.conf",
                           {"error": swdev.error_text(err!)})
+            else:
+                _log.info("software: the device keeps a boot statement that names packages.conf")
             _point_boot(image, gen)
+        _log.info("software: adding the boot statement that names packages.conf alone, to see if the device keeps it",
+                  {"line": PACKAGES_BOOT_LINE})
         _cli.configure(tried, xecli_data.stratoweave_iosxe_cli__configure__input([PACKAGES_BOOT_LINE]))
 
     def _point_boot(image: str, gen: int) -> None:
@@ -3023,6 +3054,8 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
         elif _phase == "remove" and _after_remove == "restage":
             _enter("stage")
             _stage(True)
+        elif _phase == "remove" and _after_remove == "cleanup":
+            _drop_missing_boot_files()
         elif _phase == "commit" and _committing != "":
             _restage()
         else:
@@ -3133,10 +3166,11 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
 
     def cleanup(done: action(?Exception) -> None) -> None:
         """Remove the software that the device does not run and the image
-        files that it does not use. The manager calls it after the commit,
-        when the release that passed the post-checks is the one to keep,
-        and the next upgrade needs the room. A device that boots the image
-        keeps all: ROMMON boots packages.conf when the image fails."""
+        files that it does not use, then the boot statements that name a
+        file which bootflash no longer has. The manager calls it after the
+        commit, when the release that passed the post-checks is the one to
+        keep, and the next upgrade needs the room. A device that boots the
+        image keeps all: ROMMON boots packages.conf when the image fails."""
         if not _start("cleanup", done, _release):
             return
         if _booted_image:
@@ -3144,6 +3178,70 @@ actor IosXeSoftwareAdapter(dev: swdev.DeviceMgr, dmc: DeviceMetaConfig,
             _finish(None)
             return
         _when_connected(_gen, False, "cleanup")
+
+    def _drop_missing_boot_files() -> None:
+        """After the remove of a cleanup, drop the boot statements that name
+        a file which bootflash no longer has, and save the others. An install
+        can name the image that it converted from after packages.conf, and
+        the remove then deletes that image. Over the CLI only. When every
+        boot statement names a missing file, or the running configuration
+        has changes that are not saved, which write memory would save too,
+        leave them. A read that fails leaves them too: the remove is done,
+        and the cleanup succeeds."""
+        if xecli_yang.MODULE not in _modules():
+            _finish(None)
+            return
+        gen = _gen
+        def listed(root: ?ygdata.Node, err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _log.warning("software: could not read the boot statements, leaving them",
+                             {"error": swdev.error_text(err!)})
+                _finish(None)
+                return
+            files = boot_files(root)
+            why = unsaved_configuration(root)
+            if len(files.missing) == 0:
+                _finish(None)
+            elif len(files.keep) == 0:
+                _log.warning("software: every boot statement names a file that bootflash does not have, leaving them",
+                             {"missing": files.missing})
+                _finish(None)
+            elif why is not None:
+                _log.warning("software: boot statements name files that bootflash does not have, leaving them, "
+                             + "the configuration has changes that are not saved",
+                             {"missing": files.missing, "unsaved": why})
+                _finish(None)
+            else:
+                _set_boot_files(gen, files.keep, files.missing)
+        listing = bootflash_filter("cli")
+        dev.get(listed, ygdata.FNode(children=listing.children + [
+            ygdata.FNode(ygdata.Id(xecli_yang.NS, "bootvar")), ygdata.FNode(ygdata.Id(xecli_yang.NS, "config-change"))]))
+
+    def _set_boot_files(gen: int, keep: list[str], missing: list[str]) -> None:
+        """Point the boot statements at keep, without missing, save them and
+        end the cleanup."""
+        lines = boot_lines(keep)
+        _step("removing boot statements of deleted files")
+        _log.info("software: removing the boot statements of files that bootflash does not have",
+                  {"missing": missing, "boot": lines})
+        def saved(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail("write memory: " + swdev.error_text(err!), err)
+                return
+            _log.info("software: saved the boot statements", {"boot": keep})
+            _finish(None)
+        def configured(err: ?Exception) -> None:
+            if gen != _gen:
+                return
+            if err is not None:
+                _fail("boot system: " + swdev.error_text(err!), err)
+                return
+            _cli.write_memory(saved)
+        _cli.configure(configured, xecli_data.stratoweave_iosxe_cli__configure__input(lines))
 
     def read_debug(add: action(str, str) -> None, done: action() -> None, seconds: float) -> None:
         """Read for the debug dump: how each step runs, then DEBUG_COMMANDS
