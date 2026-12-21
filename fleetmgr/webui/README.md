@@ -63,8 +63,8 @@ and the logo in the CSS.
   - Select devices (`DevicePicker.svelte`) lists the devices to tick, with
     the filters of the devices page, and pasted names. A filter menu counts
     the devices of the list shown: available, selected or in a campaign. At
-    first none is selected, or the devices selected on the devices page when
-    New campaign is opened from there. The filters only narrow the list:
+    first none is selected, or the devices given by the devices page, or by
+    Copy on a complete campaign. The filters only narrow the list:
     what is selected stays selected, and the bar says how many selected
     devices they hide. A tab counts all its devices, whatever the filters,
     so Selected always says what is selected; the filter row says how many
@@ -74,14 +74,16 @@ and the logo in the CSS.
     open in a new tab, so the wizard keeps what it holds.
   - Choose images (`ImagePicker.svelte`) has an image per model, from the
     images that list the model; the family default is preselected when
-    exactly one default image lists the model. Under it is a line for each
-    release that the model's devices last reported, with the release they
-    get and whether that is an upgrade, the same release or a downgrade
-    (`compareVersions`). The last two are left out until their line is
-    ticked. Devices that have not reported a model are left out. A model
-    without an image blocks the step until one is picked or added, or its
-    devices are left out. The step reads the image list again when its tab
-    gets the focus, so it shows an image added in another tab.
+    exactly one default image lists the model. For a copy, it is the default
+    of the family that the copied campaign installed on the model, when
+    there is one. Under it is a line for each release that the model's
+    devices last reported, with the release they get and whether that is an
+    upgrade, the same release or a downgrade (`compareVersions`). The last
+    two are left out until their line is ticked. Devices that have not
+    reported a model are left out. A model without an image blocks the step
+    until one is picked or added, or its devices are left out. The step
+    reads the image list again when its tab gets the focus, so it shows an
+    image added in another tab.
   - Configure and review has the name and the campaign page's form for
     schedule, pace and limits, next to what the campaign will have: the
     upgrades, the devices left out and why, and how many devices each
@@ -183,9 +185,14 @@ and the logo in the CSS.
   shows the plan's `prepare-between-windows` next to an automatic Between
   windows, and its `prepare-max-bandwidth` in an empty Max bandwidth.
 - A campaign's `state/completed` says when it was complete: every member
-  done, and freed for other campaigns. The campaign page and list then
-  show the campaign as complete in place of its `admin-state`, which
-  stays `run`, and the page offers no Pause.
+  done, and freed for other campaigns. The campaign page and list then show
+  the campaign as complete in place of its `admin-state`, which stays `run`.
+  The page offers Copy in place of Pause, and the list on the campaign's
+  row. Copy opens New campaign with the campaign's devices selected, as
+  pasted names, and its schedule, pace and limits; a deadline that has
+  passed is left empty. The images start from the defaults, as on any new
+  campaign. The list has only the members' names, so its Copy reads the
+  campaign's config first.
 - Reads of the fleet and of the campaigns ask with the RFC 8040 `fields`
   parameter for only what the page shows; `src/lib/software/model.ts` has
   one constant per selection. The fleet list (`data/fleetmgr:fleet`

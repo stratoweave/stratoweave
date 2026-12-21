@@ -1,16 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { invalidate } from '$app/navigation';
+  import { goto, invalidate } from '$app/navigation';
 
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import AdminStatePill from '#lib/software/AdminStatePill.svelte';
   import CampaignProgress from '#lib/software/CampaignProgress.svelte';
+  import { errorText } from '#lib/core/errors.ts';
   import { createPoller, nextSeq } from '#lib/core/polling/poller.ts';
   import { withSignal } from '#lib/core/restconf/client.ts';
   import { failureBudget, type FailureBudget } from '#lib/software/budget.ts';
-  import { fetchCounters } from '#lib/software/counters.ts';
+  import { fetchCampaignEntry, fetchCounters } from '#lib/software/counters.ts';
   import { modeLabel, type Campaign, type CampaignCounters } from '#lib/software/model.ts';
+  import { copyState } from '#lib/software/planning-form.ts';
   import { progressOf } from '#lib/software/progress.ts';
   import type { PageProps } from './$types';
 
@@ -30,6 +33,25 @@
 
   function budgetOf(c: Campaign): FailureBudget | null {
     return c.counters === null ? null : failureBudget(c.failureBudget, c.counters.total, c.counters.failed);
+  }
+
+  let copying = $state(false);
+  let copyError = $state('');
+
+  /** New campaign, as Copy on a campaign's page opens it. The list has the
+   * campaign's devices but not its settings, so it reads them first. */
+  async function copyCampaign(name: string): Promise<void> {
+    copying = true;
+    copyError = '';
+    try {
+      const entry = await fetchCampaignEntry(name, true);
+      if (entry === null) throw new Error(`Campaign ${name} was deleted.`);
+      await goto('/campaigns/new', { state: copyState(entry.config), persistState: true });
+    } catch (error) {
+      copyError = errorText(error, `Failed to read ${name}.`);
+    } finally {
+      copying = false;
+    }
   }
 
   /** Devices in flight or still to go. */
@@ -103,6 +125,10 @@
   </div>
 </div>
 
+{#if copyError}
+  <div class="error-state status">{copyError}</div>
+{/if}
+
 {#if data.loadError}
   <LoadError message={data.loadError} />
 {:else}
@@ -124,10 +150,12 @@
               <th class="progress-col">Progress</th>
               <th>Upgraded</th>
               <th>Failed</th>
+              <th class="col-action"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             {#each campaigns as campaign (campaign.name)}
+              {@const complete = (campaign.counters?.completed ?? null) !== null}
               <tr>
                 <td class="name-cell">
                   <a class="campaign-name mono" href={`/campaigns/${encodeURIComponent(campaign.name)}`}>
@@ -180,6 +208,20 @@
                 <td class="tn" class:failed-cell={(campaign.counters?.failed ?? 0) > 0} data-label="Failed">
                   {campaign.counters?.failed.toLocaleString() ?? '—'}
                 </td>
+                <td class="col-action" class:blank={!complete}>
+                  {#if complete}
+                    <AccessButton
+                      route="/campaigns/new"
+                      class="btn btn-secondary btn-sm"
+                      aria-label={`Copy ${campaign.name}`}
+                      title="New campaign with the same devices and settings"
+                      disabled={copying}
+                      onclick={() => copyCampaign(campaign.name)}
+                    >
+                      Copy
+                    </AccessButton>
+                  {/if}
+                </td>
               </tr>
             {/each}
           </tbody>
@@ -197,6 +239,12 @@
 
   .progress-col {
     width: 290px;
+  }
+
+  .col-action {
+    width: 1%;
+    text-align: right;
+    white-space: nowrap;
   }
 
   .campaign-name {
@@ -287,6 +335,14 @@
 
     .progress-col {
       width: auto;
+    }
+
+    .col-action {
+      width: auto;
+    }
+
+    .col-action.blank {
+      display: none;
     }
 
     .progress-col :global(.progress) {

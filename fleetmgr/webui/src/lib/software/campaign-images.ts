@@ -120,23 +120,26 @@ export function imagesFor(model: string, images: CatalogImage[]): CatalogImage[]
     );
 }
 
-/** The image a model starts with: the default image that lists it, when
- * exactly one does; '' otherwise. */
-export function preselected(model: string, images: CatalogImage[]): string {
+/** The image a model starts with: the default image of `family` that lists
+ * it, else the default image that lists it when exactly one does; ''
+ * otherwise. */
+export function preselected(model: string, images: CatalogImage[], family = ''): string {
   const defaults = imagesFor(model, images).filter((i) => i.isDefault);
-  return defaults.length === 1 ? defaults[0].name : '';
+  const ofFamily = family ? defaults.find((i) => i.family === family) : undefined;
+  return ofFamily?.name ?? (defaults.length === 1 ? defaults[0].name : '');
 }
 
-/** Picks for the models that have none, from their defaults; the picks
- * made before stay. */
+/** Picks for the models that have none, from their defaults; `families`
+ * gives the family to take a model's from. The picks made before stay. */
 export function withPreselected(
   groups: { model: string }[],
   picks: Record<string, string>,
-  images: CatalogImage[]
+  images: CatalogImage[],
+  families: Record<string, string> = {}
 ): Record<string, string> {
   const next = { ...picks };
   for (const g of groups) {
-    if (!next[g.model]) next[g.model] = preselected(g.model, images);
+    if (!next[g.model]) next[g.model] = preselected(g.model, images, families[g.model]);
   }
   return next;
 }
@@ -183,6 +186,20 @@ export function upgradeMembers(upgrades: ModelUpgrade[]): { name: string; image:
 export function countDevices(upgrades: ModelUpgrade[], test: (line: ReleaseLine) => boolean): number {
   const lines = upgrades.flatMap((u) => u.lines).filter(test);
   return lines.reduce((n, l) => n + l.devices.length, 0);
+}
+
+/** The family of the image that the campaign's members of each model
+ * install, when they all install the same one: a copy of the campaign
+ * starts with that family's default. */
+export function campaignFamilies(
+  members: string[],
+  images: string[],
+  modelOf: (name: string) => string,
+  catalog: CatalogImage[]
+): Record<string, string> {
+  const familyOf = new Map(catalog.map((i) => [i.name, i.family]));
+  const picks = Object.entries(campaignPicks(members, images, modelOf, catalog));
+  return Object.fromEntries(picks.map(([model, image]) => [model, familyOf.get(image) ?? '']));
 }
 
 export interface UpgradeCount {

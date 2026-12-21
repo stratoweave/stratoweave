@@ -32,6 +32,7 @@
   import { createPoller } from '#lib/core/polling/poller.ts';
   import { Announcer, CampaignLive, FAST_MS, type LiveFacts, type LiveView } from '#lib/software/campaign-live.ts';
   import {
+    copyState,
     paceText,
     planningChanges,
     planningDraft,
@@ -678,6 +679,11 @@
     if (facts !== null) announcer.update(facts);
   });
 
+  /** New campaign, with this one's devices, schedule, pace and limits. */
+  function copyCampaign(): void {
+    if (campaign !== null) void goto('/campaigns/new', { state: copyState(campaign), persistState: true });
+  }
+
   async function handleConfirm(): Promise<void> {
     const action = confirmAction;
     confirmAction = null;
@@ -787,6 +793,17 @@
         Delete
       </AccessButton>
       <AccessLink class="btn btn-secondary" href={`${campaignHref(campaign.name)}/add`} route="/campaigns/[name]/add">Add devices</AccessLink>
+      {#if completed !== null}
+        <AccessButton
+          route="/campaigns/new"
+          class="btn btn-secondary"
+          title="New campaign with the same devices and settings"
+          disabled={busy}
+          onclick={copyCampaign}
+        >
+          Copy
+        </AccessButton>
+      {/if}
       {#if campaign.adminState === 'plan'}
         <AccessButton
           op="update"

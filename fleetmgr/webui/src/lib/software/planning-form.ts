@@ -19,7 +19,7 @@ import {
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_STAGGER,
   DEFAULT_TARGET_CONCURRENCY,
-  type Campaign,
+  type CampaignConfig,
   type CampaignJson,
   type CampaignPlan
 } from './model';
@@ -142,7 +142,7 @@ function noticeDays(text: string): number | null {
   return /^\d+$/.test(t) && Number(t) <= UINT16_MAX ? Number(t) : null;
 }
 
-export function planningOf(c: Campaign): Planning {
+export function planningOf(c: CampaignConfig): Planning {
   return {
     defaultSchedule: c.defaultSchedule,
     deadline: c.deadline,
@@ -181,6 +181,19 @@ export function planningDraft(p: Planning): PlanningDraft {
     prepareDuring: p.prepareDuring,
     prepareMaxBandwidth: p.prepareMaxBandwidth === null ? '' : bandwidthInput(p.prepareMaxBandwidth)
   };
+}
+
+/** The form for a copy of a campaign: as the campaign has it, but a
+ * deadline that has passed is left to fill in. */
+export function copyDraft(p: Planning, now: number): PlanningDraft {
+  const draft = planningDraft(p);
+  return p.deadline !== null && p.deadline <= now ? { ...draft, deadline: '' } : draft;
+}
+
+/** What Copy hands the New campaign page: the campaign's devices, its
+ * schedule, pace and limits, and the image each device installed. */
+export function copyState(c: CampaignConfig): App.PageState {
+  return { devices: c.devices, copy: { campaign: c.name, planning: planningOf(c), images: c.images } };
 }
 
 /** Errors by field: deadline, target-concurrency, max-concurrency,

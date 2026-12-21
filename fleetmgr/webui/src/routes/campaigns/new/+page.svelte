@@ -12,6 +12,7 @@
   import StepBar from '#lib/core/ui/StepBar.svelte';
   import Steps from '#lib/core/ui/Steps.svelte';
   import {
+    campaignFamilies,
     countDevices,
     modelGroups,
     modelUpgrades,
@@ -27,6 +28,7 @@
   import { DATA_ROOT, campaignCreatePatch, campaignNameError } from '#lib/software/model.ts';
   import {
     DEFAULT_PLANNING,
+    copyDraft,
     planningChanges,
     planningDraft,
     planningFromDraft,
@@ -44,9 +46,11 @@
   let body: HTMLElement | undefined = $state();
 
   // What each step holds is kept here, so that going back finds it. The
-  // devices page gives the devices that were selected there: they are
-  // listed as pasted names, and selected. Else none is selected.
+  // devices page gives the devices that were selected there, and Copy the
+  // devices of a campaign: they are listed as pasted names, and selected.
+  // Else none is selected. Copy also gives the campaign's settings.
   const given = page.state.devices ?? [];
+  const copy = page.state.copy;
   let filter = $state<DeviceFilter>({ ...emptyFilter(), names: given.join('\n') });
   let selected = $state.raw(new Set(given));
 
@@ -60,7 +64,7 @@
   let picks = $state<Record<string, string>>({});
   let ticks = $state<Ticks>({});
   let name = $state('');
-  let draft = $state(planningDraft(DEFAULT_PLANNING));
+  let draft = $state(copy ? copyDraft(copy.planning, Date.now() / 1000) : planningDraft(DEFAULT_PLANNING));
 
   let touched = $state(false);
   let creating = $state(false);
@@ -100,8 +104,12 @@
     heading.focus();
   }
 
+  /** Each model starts with its default image; for a copy, the default of
+   * the family that the campaign copied installed on it. */
   function toImages(): void {
-    picks = withPreselected(grouped.groups, picks, images);
+    const models = new Map((inventory?.devices ?? []).map((d) => [d.name, d.model]));
+    const families = copy ? campaignFamilies(given, copy.images, (name) => models.get(name) ?? '', images) : {};
+    picks = withPreselected(grouped.groups, picks, images, families);
     void show(2);
   }
 
@@ -134,6 +142,9 @@
 <div class="page-header">
   <div>
     <h1>New campaign</h1>
+    {#if copy}
+      <p>Copy of {copy.campaign}</p>
+    {/if}
   </div>
 </div>
 
