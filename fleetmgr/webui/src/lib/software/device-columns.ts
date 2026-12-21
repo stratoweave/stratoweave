@@ -1,4 +1,4 @@
-// The columns of the devices page besides the name, and the list's order.
+// The columns of a device table besides the name, and the table's order.
 
 import { CONNECTION_LABEL, connectionState } from '#lib/software/device-state.ts';
 import type { Device } from '#lib/software/model.ts';
@@ -52,4 +52,15 @@ export function sortDevices(devices: Device[], sort: string): Device[] {
       return down ? compareText(b.text, a.text) : compareText(a.text, b.text);
     })
     .map((row) => row.device);
+}
+
+/** How `sort` orders the column `key`, or the name for 'name'. */
+export function sortOrder(sort: string, key: string): 'ascending' | 'descending' | 'none' {
+  return sort === key ? 'ascending' : sort === `-${key}` ? 'descending' : 'none';
+}
+
+/** The sort after a click on the head of the column `key`: up first, then
+ * down. */
+export function nextSort(sort: string, key: string): string {
+  return sortOrder(sort, key) === 'ascending' ? `-${key}` : key;
 }

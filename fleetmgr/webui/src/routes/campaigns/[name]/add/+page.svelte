@@ -6,22 +6,21 @@
   import { asLeft } from '#lib/core/list-view.svelte.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
   import { restconfPatchJson } from '#lib/core/restconf/client.ts';
-  import LoadError from '#lib/core/ui/LoadError.svelte';
-  import Section from '#lib/core/ui/Section.svelte';
   import Steps from '#lib/core/ui/Steps.svelte';
   import {
     campaignPicks,
-    memberImages,
     modelGroups,
-    targetCounts,
-    withPreselected
+    modelUpgrades,
+    upgradeMembers,
+    withPreselected,
+    type Ticks
   } from '#lib/software/campaign-images.ts';
-  import LeaveOutChecks from '#lib/software/LeaveOutChecks.svelte';
+  import DevicePicker from '#lib/software/DevicePicker.svelte';
+  import { devicesText } from '#lib/software/groups.ts';
+  import ImagePicker from '#lib/software/ImagePicker.svelte';
   import { campaignHref } from '#lib/software/links.ts';
-  import { DATA_ROOT, addMembersPatch, type Device } from '#lib/software/model.ts';
-  import ModelImages from '#lib/software/ModelImages.svelte';
-  import SelectionBuilder from '#lib/software/SelectionBuilder.svelte';
-  import { campaignOwners, emptySelection, type Selection } from '#lib/software/selection.ts';
+  import { DATA_ROOT, addMembersPatch } from '#lib/software/model.ts';
+  import { campaignOwners, emptyFilter, type DeviceFilter } from '#lib/software/selection.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -29,24 +28,20 @@
   let inventory = $state.raw<Awaited<typeof data.inventory> | null>(null);
   onLoaded(() => data.inventory, (value) => (inventory = value));
   let campaign = $derived(inventory?.campaign ?? null);
-  let devices = $derived(inventory?.devices ?? []);
   let images = $derived(inventory?.images ?? []);
 
-  const STEPS = ['Devices', 'Images'];
+  const STEPS = ['Select devices', 'Choose images'];
 
   let step = $state(1);
-  /** The first card of the step shown. */
-  let stepCard: HTMLElement | undefined = $state();
-  // Held here, so that Back to the devices finds the filters as they were.
-  let selection = $state<Selection>(emptySelection());
-  let selected = $state<string[]>([]);
-  // model -> image name, kept across Back and Next.
-  let picks = $state<Record<string, string>>({});
-  let leaveOnTarget = $state(true);
-  let leaveNewer = $state(false);
+  let body: HTMLElement | undefined = $state();
 
-  let devicesTouched = $state(false);
-  let touched = $state(false);
+  // What each step holds is kept here, so that going back finds it.
+  let filter = $state<DeviceFilter>(emptyFilter());
+  let selected = $state.raw(new Set<string>());
+  // model -> image name.
+  let picks = $state<Record<string, string>>({});
+  let ticks = $state<Ticks>({});
+
   let adding = $state(false);
   let addError = $state('');
 
@@ -57,28 +52,20 @@
     for (const name of campaign?.devices ?? []) out.set(name, data.name);
     return out;
   });
-  let scheduleNames = $derived((inventory?.schedules ?? []).map((s) => s.name));
-  let byName = $derived(new Map(devices.map((d) => [d.name, d])));
-  let grouped = $derived(
-    modelGroups(selected.map((n) => byName.get(n)).filter((d): d is Device => d !== undefined))
+  let chosen = $derived(
+    (inventory?.devices ?? []).filter((d) => selected.has(d.name) && !owners.has(d.name))
   );
-  let counts = $derived(targetCounts(grouped.groups, picks, images));
-  let members = $derived(
-    memberImages(grouped.groups, picks, images, { onTarget: leaveOnTarget, newer: leaveNewer })
-  );
-  /** Every grouped device is left out: none would be added. */
-  let allLeftOut = $derived(grouped.groups.length > 0 && members.length === 0);
+  let grouped = $derived(modelGroups(chosen));
+  let upgrades = $derived(modelUpgrades(grouped.groups, picks, ticks, images));
+  let members = $derived(upgradeMembers(upgrades));
 
-  function devicesText(n: number): string {
-    return n === 1 ? '1 device' : `${n.toLocaleString()} devices`;
-  }
-
-  /** Next and Back replace the card that had focus: focus goes to the
-   * new step's heading instead of falling back to the page. */
+  /** The step shown before went with the focus: focus goes to the new
+   * step's heading instead of falling back to the page. */
   async function show(next: number): Promise<void> {
     step = next;
+    addError = '';
     await tick();
-    const heading = stepCard?.querySelector<HTMLElement>('h2');
+    const heading = body?.querySelector<HTMLElement>('h2');
     if (!heading) return;
     heading.tabIndex = -1;
     heading.focus();
@@ -87,17 +74,14 @@
   /** Each model starts with the image the campaign's members of it
    * install, else with its default image; picks made before stay. */
   function toImages(): void {
-    devicesTouched = true;
-    if (selected.length === 0 || !campaign) return;
-    const modelOf = (name: string) => byName.get(name)?.model ?? '';
-    const start = campaignPicks(campaign.devices, campaign.images, modelOf, images);
+    if (!campaign) return;
+    const models = new Map((inventory?.devices ?? []).map((d) => [d.name, d.model]));
+    const start = campaignPicks(campaign.devices, campaign.images, (name) => models.get(name) ?? '', images);
     picks = withPreselected(grouped.groups, { ...start, ...picks }, images);
     void show(2);
   }
 
   async function add(): Promise<void> {
-    touched = true;
-    if (members.length === 0 || members.some((m) => !m.image)) return;
     try {
       adding = true;
       addError = '';
@@ -125,77 +109,36 @@
     <div class="empty-state">No campaign named {data.name}.</div>
   </section>
 {:else}
-  <Steps steps={STEPS} current={step} />
+  <Steps steps={STEPS} current={step} onpick={show} />
 
-  {#if step === 1}
-    <section class="card" bind:this={stepCard}>
-      <Section title="Devices">
-        {#if inventory === null}
-          <div class="empty-state" aria-busy="true">Loading devices…</div>
-        {:else if inventory.loadError}
-          <LoadError message={inventory.loadError} />
-        {:else if devices.length === 0}
-          <div class="empty-state">No devices in the inventory.</div>
-        {:else}
-          <SelectionBuilder
-            inventory={devices}
-            {owners}
-            campaign={data.name}
-            schedules={scheduleNames}
-            bind:selection
-            error={devicesTouched && selected.length === 0 ? 'Select at least one device.' : ''}
-            onchange={(names) => (selected = names)}
-          />
-        {/if}
-        <div class="editor-actions">
-          <a class="btn btn-secondary" href={asLeft(campaignHref(data.name))}>Cancel</a>
-          <button
-            class="btn btn-primary"
-            type="button"
-            onclick={toImages}
-            disabled={inventory === null || !!inventory.loadError}
-          >
-            Next: images ({devicesText(selected.length)})
-          </button>
-        </div>
-      </Section>
-    </section>
-  {:else}
-    <section class="card" bind:this={stepCard}>
-      <Section title="Images" yangPath="software:software/upgrade-campaign/device/image">
-        {#if grouped.groups.length === 0}
-          <div class="empty-state">None of the selected devices has reported a model.</div>
-        {:else}
-          <ModelImages
-            groups={grouped.groups}
-            leftOut={grouped.leftOut}
-            {images}
-            {picks}
-            showErrors={touched}
-            onpick={(model, image) => (picks = { ...picks, [model]: image })}
-          />
-          <LeaveOutChecks {counts} bind:leaveOnTarget bind:leaveNewer />
-        {/if}
-        <!-- In place before any message, so that a screen reader reads it. -->
-        <div role="alert">
-          {#if addError}
-            <div class="error-state status">{addError}</div>
-          {/if}
-        </div>
-        <div class="editor-actions">
-          <button class="btn btn-secondary" type="button" onclick={() => void show(1)}>Back</button>
-          <button class="btn btn-primary" type="button" onclick={add} disabled={adding || members.length === 0}>
-            {adding ? 'Adding…' : `Add ${devicesText(members.length)}`}
-          </button>
-        </div>
-        {#if allLeftOut}
-          <p class="field__meta field__meta--error all-left-out">
-            Every selected device is left out above, so none would be added.
-          </p>
-        {/if}
-      </Section>
-    </section>
-  {/if}
+  <div bind:this={body}>
+    {#if step === 1}
+      <DevicePicker
+        devices={inventory?.devices ?? null}
+        loadError={inventory?.loadError}
+        {owners}
+        schedules={(inventory?.schedules ?? []).map((s) => s.name)}
+        bind:filter
+        bind:selected
+        {chosen}
+        cancelHref={asLeft(campaignHref(data.name))}
+        onnext={toImages}
+      />
+    {:else}
+      <ImagePicker
+        {upgrades}
+        noModel={grouped.leftOut}
+        bind:picks
+        bind:ticks
+        nextLabel={adding ? 'Adding…' : `Add ${devicesText(members.length)}`}
+        busy={adding}
+        error={addError}
+        onimages={(next) => (images = next)}
+        onback={() => show(1)}
+        onnext={add}
+      />
+    {/if}
+  </div>
 {/if}
 
 <style>
@@ -203,16 +146,5 @@
     margin: 4px 0 0;
     color: var(--sw-text-secondary);
     font-size: var(--sw-text-md);
-  }
-
-  .all-left-out {
-    text-align: right;
-  }
-
-  .editor-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 16px;
   }
 </style>

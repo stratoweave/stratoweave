@@ -939,21 +939,6 @@
     font-size: var(--sw-text-md);
   }
 
-  /* An upcoming window's time shows its week on the calendar. */
-  .link-button {
-    padding: 0;
-    border: none;
-    background: none;
-    color: var(--sw-accent-bright);
-    font: inherit;
-    text-align: inherit;
-    cursor: pointer;
-  }
-
-  .link-button:hover {
-    text-decoration: underline;
-  }
-
   .upcoming-title {
     margin-top: 16px;
     margin-bottom: 8px;

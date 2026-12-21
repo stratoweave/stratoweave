@@ -6,8 +6,9 @@ import { navigating, page } from '$app/state';
 
 import { scrollToTop } from '#lib/core/scroll.ts';
 
-/** Its fields are the parameters of the URL. */
-type View = Record<string, string | number | null>;
+/** Its fields are the parameters of the URL. A list is the parameter any
+ * number of times; its default is empty. */
+type View = Record<string, string | number | null | string[]>;
 
 /** How long a change waits before it goes into the URL: Safari takes only
  * 100 changes of the URL in 30 s. */
@@ -31,9 +32,13 @@ export function listView<V extends View>(defaults: V): V {
   /** The query in the URL. */
   let written = page.url.search;
 
-  function fromQuery(params: Pick<URLSearchParams, 'get'>): V {
+  function fromQuery(params: Pick<URLSearchParams, 'get' | 'getAll'>): V {
     const out: View = { ...defaults };
     for (const [name, value] of Object.entries(defaults)) {
+      if (Array.isArray(value)) {
+        out[name] = params.getAll(name);
+        continue;
+      }
       const text = params.get(name);
       if (text === null) continue;
       if (typeof value !== 'number') out[name] = text;
@@ -45,7 +50,9 @@ export function listView<V extends View>(defaults: V): V {
   function toQuery(from: V): string {
     const params = new URLSearchParams();
     for (const [name, value] of Object.entries(defaults)) {
-      if (from[name] !== value) params.set(name, String(from[name]));
+      const now = from[name];
+      if (Array.isArray(now)) for (const item of now) params.append(name, item);
+      else if (now !== value) params.set(name, String(now));
     }
     const text = params.toString();
     return text && `?${text}`;

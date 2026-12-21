@@ -78,10 +78,27 @@ export interface Planning {
   prepareMaxBandwidth: number | null;
 }
 
+/** The model's defaults, which a new campaign starts with. */
+export const DEFAULT_PLANNING: Planning = {
+  defaultSchedule: '',
+  deadline: null,
+  targetConcurrency: DEFAULT_TARGET_CONCURRENCY,
+  maxConcurrency: DEFAULT_MAX_CONCURRENCY,
+  notificationPeriod: 0,
+  failureBudget: null,
+  closeMargin: DEFAULT_CLOSE_MARGIN,
+  stagger: DEFAULT_STAGGER,
+  allowStaging: false,
+  prepareFirst: true,
+  prepareBetween: null,
+  prepareDuring: false,
+  prepareMaxBandwidth: null
+};
+
 const UINT32_MAX = 4294967295;
 const UINT16_MAX = 65535;
 
-export const NOTICE_ERROR = `A whole number of days, 0 to ${UINT16_MAX}.`;
+const NOTICE_ERROR = `A whole number of days, 0 to ${UINT16_MAX}.`;
 
 export const BANDWIDTH_ERROR = 'A bandwidth in Mbit/s above 0, with at most six decimals.';
 
@@ -119,7 +136,7 @@ function betweenOf(value: boolean | null): BetweenWindows {
 
 /** Notice as typed -> whole days; '' is 0, no notice. null when it does
  * not parse or does not fit the model's uint16. */
-export function noticeDays(text: string): number | null {
+function noticeDays(text: string): number | null {
   const t = text.trim();
   if (!t) return 0;
   return /^\d+$/.test(t) && Number(t) <= UINT16_MAX ? Number(t) : null;

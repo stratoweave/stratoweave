@@ -58,27 +58,38 @@ and the logo in the CSS.
   `{name, admin-state: run}`.
 - Campaign members are a list of `{name, image}` entries: the name
   references `/fleetmgr:fleet/device`, the image names an entry of the
-  image list. A new campaign takes three steps. Devices: the selection
-  filters on type, model, version, name, address, description and
-  schedule, or starts from names: pasted, or of the devices selected on
-  the devices page. Devices that another campaign has acquired are left
-  out, so a device that a complete campaign freed can join. Back keeps the
-  filters. Images: one row per
-  model in the selection, offering the images that list the model; the
-  family default is preselected when exactly one default image lists the
-  model. Devices that have not reported a model are left out, and a model
-  no image lists blocks the create. Each row counts the devices that need
-  the picked image, already run it or run a newer release, comparing the
-  version each device last reported with the image's (`compareVersions`).
-  The devices that run their image are left out unless the operator
-  unticks that; the newer ones get a downgrade warning and are left out
-  only on request. Plan: Create sends one PATCH with
-  `admin-state: plan`, the notice in days as `notification-period` when it
-  is more than 0, and `allow-staging` when Prepare ahead is ticked, with
-  `prepare-before-first-window`, `prepare-between-windows`,
-  `prepare-during-windows` and `prepare-max-bandwidth` when they differ
-  from their defaults, and opens the campaign page, which shows the plan
-  and sets schedule and pace.
+  image list.
+- A new campaign takes three steps, and Back keeps what each holds.
+  - Select devices (`DevicePicker.svelte`) lists the devices to tick, with
+    the filters of the devices page, and pasted names. A filter menu counts
+    the devices of the list shown: available, selected or in a campaign. At
+    first none is selected, or the devices selected on the devices page when
+    New campaign is opened from there. The filters only narrow the list:
+    what is selected stays selected, and the bar says how many selected
+    devices they hide. A tab counts all its devices, whatever the filters,
+    so Selected always says what is selected; the filter row says how many
+    the filters leave, as on the devices page. Select all takes every device
+    that the filters match. A device that another campaign has acquired
+    cannot be selected; one that a complete campaign freed can. Its links
+    open in a new tab, so the wizard keeps what it holds.
+  - Choose images (`ImagePicker.svelte`) has an image per model, from the
+    images that list the model; the family default is preselected when
+    exactly one default image lists the model. Under it is a line for each
+    release that the model's devices last reported, with the release they
+    get and whether that is an upgrade, the same release or a downgrade
+    (`compareVersions`). The last two are left out until their line is
+    ticked. Devices that have not reported a model are left out. A model
+    without an image blocks the step until one is picked or added, or its
+    devices are left out. The step reads the image list again when its tab
+    gets the focus, so it shows an image added in another tab.
+  - Configure and review has the name and the campaign page's form for
+    schedule, pace and limits, next to what the campaign will have: the
+    upgrades, the devices left out and why, and how many devices each
+    schedule has. The form warns when devices get no window: those with no
+    schedule, when others have one and there is no `default-schedule`.
+    Create plan sends one PATCH with `admin-state: plan` and the settings
+    that differ from their defaults, and opens the campaign page, which
+    shows the plan.
 - The image list's `url-base`, set on the images page, is where devices
   fetch images from: url-base followed by the image's `file`. A device
   with the `scp` extra adapter gets its images sent over SCP instead. The
@@ -106,7 +117,9 @@ and the logo in the CSS.
   has a deadline opens paced by it. The same form sets
   `notification-period` (days, default 0), `failure-budget` (a
   decimal64 percent, sent as a string; absent for none), `close-margin`
-  (percent, default 150) and `stagger` (percent, default 25). The campaign page sets them. A change PATCHes the leaves;
+  (percent, default 150) and `stagger` (percent, default 25), the last two
+  under Advanced. The campaign page and the new-campaign page have the form
+  (`PlanningFields.svelte`). A change on the campaign page PATCHes the leaves;
   clearing the default schedule, the deadline, the failure budget or Max
   bandwidth, or setting Between windows to Automatic, PUTs the entry back
   without the leaf and without `state`, since DELETE on a leaf returns
@@ -386,11 +399,21 @@ and the logo in the CSS.
   the folder it is in.
 - The devices page searches names, addresses, serial numbers and
   descriptions, and shows the text it found under the name when no column
-  shows it. Any column sorts; devices with nothing in it come last. Which
-  columns show is kept in the browser's `localStorage`.
+  shows it. Each of its filters takes any number of values, from a menu
+  that lists the values the devices have and how many have each when the
+  other filters apply (`facetOptions` in `selection.ts`). Any column
+  sorts; devices with nothing in it come last. The new-campaign and Add
+  devices pages have the same filter row (`DeviceFilters.svelte`) and the
+  same table (`DeviceTable.svelte`). Which columns show is one choice for
+  all of them, kept in the browser's `localStorage`
+  (`column-choice.svelte.ts`). The bars under these lists and under a
+  campaign's devices say what is selected in the same words
+  (`SelectionSummary.svelte`).
 - The filters, the sort order and the page of the devices page and of a
   campaign's device table are in the URL (`list-view.svelte.ts`), so a
-  reload and a shared link show the same rows. A change replaces the
+  reload and a shared link show the same rows. A filter with more values
+  repeats its parameter, as in `?model=C8000V&model=ISR4331`, and
+  `?schedule=` lists the devices bound to none. A change replaces the
   history entry and reads nothing. The selection, the open cards and the
   scroll position are kept with the history entry, as SvelteKit snapshots,
   for Back, Forward and a reload. A breadcrumb opens the list as it was

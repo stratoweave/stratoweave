@@ -1,5 +1,6 @@
 // Picking the image each selected device installs: one pick per hardware
-// model, from the images that list the model.
+// model, from the images that list the model, and which of the model's
+// devices are in the campaign, by the release they run.
 
 import { compareVersions, versionFromName, type CatalogImage } from '#lib/software/images.ts';
 import type { Device } from '#lib/software/model.ts';
@@ -37,59 +38,76 @@ export function modelGroups(devices: Device[]): { groups: ModelGroup[]; leftOut:
   return { groups, leftOut: leftOut.sort() };
 }
 
-/** Where the devices of a model stand against an image's release, from
- * the release each last reported: the device itself decides when the
- * campaign reads it. A device that has not reported one needs it. */
-export interface TargetSplit {
-  need: string[];
-  onTarget: string[];
-  /** Run a newer release: the campaign would downgrade them. */
-  newer: string[];
+/** What installing an image does to a device, from the release it last
+ * reported: the device itself decides when the campaign reads it. 'unknown':
+ * it has not reported one. */
+export type Change = 'upgrade' | 'same' | 'downgrade' | 'unknown';
+
+/** The devices of a model that run the same release. */
+export interface ReleaseLine {
+  /** '' when they have not reported one. */
+  version: string;
+  /** Sorted by name. */
+  devices: string[];
+  /** null without an image to compare with. */
+  change: Change | null;
+  /** Whether they are in the campaign. */
+  included: boolean;
 }
 
-export function targetSplit(devices: ModelDevice[], version: string): TargetSplit {
-  const split: TargetSplit = { need: [], onTarget: [], newer: [] };
-  for (const d of devices) {
-    const order = d.version && version ? compareVersions(d.version, version) : -1;
-    if (order === 0) split.onTarget.push(d.name);
-    else if (order > 0) split.newer.push(d.name);
-    else split.need.push(d.name);
-  }
-  return split;
+export interface ModelUpgrade {
+  model: string;
+  /** The images that list the model. */
+  choices: CatalogImage[];
+  /** The one picked; null for none. */
+  image: CatalogImage | null;
+  /** Oldest release first. */
+  lines: ReleaseLine[];
 }
 
-/** Which devices to leave out of the campaign. */
-export interface LeaveOut {
-  /** The devices that already run their image. */
-  onTarget: boolean;
-  /** The devices that run a newer release than their image. */
-  newer: boolean;
+/** model -> release -> whether its devices are in the campaign, where the
+ * operator said so. */
+export type Ticks = Record<string, Record<string, boolean>>;
+
+function changeOf(from: string, to: string): Change {
+  if (!from) return 'unknown';
+  const order = compareVersions(from, to);
+  return order === 0 ? 'same' : order > 0 ? 'downgrade' : 'upgrade';
 }
 
-/** The image picked for model, '' for none: a pick that no image of the
- * model's list has counts as none. */
-function pickFor(model: string, picks: Record<string, string>, images: CatalogImage[]): CatalogImage | null {
-  const pick = picks[model] ?? '';
-  return imagesFor(model, images).find((i) => i.name === pick) ?? null;
-}
-
-/** How many of the grouped devices already run their picked image, and
- * how many run a newer release. */
-export function targetCounts(
+/** Each model's image and what it does to the model's devices. A device
+ * that runs its image already has nothing to install, and a downgrade is
+ * seldom meant: both are out of the campaign until they are ticked. A pick
+ * that no image of the model has counts as none. */
+export function modelUpgrades(
   groups: ModelGroup[],
   picks: Record<string, string>,
+  ticks: Ticks,
   images: CatalogImage[]
-): { onTarget: number; newer: number } {
-  let onTarget = 0;
-  let newer = 0;
-  for (const g of groups) {
-    const image = pickFor(g.model, picks, images);
-    if (image === null) continue;
-    const split = targetSplit(g.devices, image.version);
-    onTarget += split.onTarget.length;
-    newer += split.newer.length;
-  }
-  return { onTarget, newer };
+): ModelUpgrade[] {
+  return groups.map((g) => {
+    const choices = imagesFor(g.model, images);
+    const image = choices.find((i) => i.name === picks[g.model]) ?? null;
+    const byVersion = new Map<string, string[]>();
+    for (const d of g.devices) {
+      const list = byVersion.get(d.version);
+      if (list) list.push(d.name);
+      else byVersion.set(d.version, [d.name]);
+    }
+    const lines = [...byVersion]
+      .sort((a, b) => compareVersions(a[0], b[0]))
+      .map(([version, devices]): ReleaseLine => {
+        const change = image === null ? null : changeOf(version, image.version);
+        const included = ticks[g.model]?.[version] ?? (change !== 'same' && change !== 'downgrade');
+        return { version, devices, change, included };
+      });
+    return { model: g.model, choices, image, lines };
+  });
+}
+
+/** The models with devices in the campaign and no image for them. */
+export function withoutImage(upgrades: ModelUpgrade[]): string[] {
+  return upgrades.filter((u) => u.image === null && u.lines.some((l) => l.included)).map((u) => u.model);
 }
 
 /** The images that list model, by family, newest version first. */
@@ -109,16 +127,16 @@ export function preselected(model: string, images: CatalogImage[]): string {
   return defaults.length === 1 ? defaults[0].name : '';
 }
 
-/** Picks for the models that have none yet, from their defaults; the
- * picks made before stay. */
+/** Picks for the models that have none, from their defaults; the picks
+ * made before stay. */
 export function withPreselected(
-  groups: ModelGroup[],
+  groups: { model: string }[],
   picks: Record<string, string>,
   images: CatalogImage[]
 ): Record<string, string> {
   const next = { ...picks };
   for (const g of groups) {
-    if (!(g.model in next)) next[g.model] = preselected(g.model, images);
+    if (!next[g.model]) next[g.model] = preselected(g.model, images);
   }
   return next;
 }
@@ -150,27 +168,21 @@ export function campaignPicks(
   return picks;
 }
 
-/** The campaign members: each grouped device with the image picked for
- * its model, without the devices that leaveOut leaves out. A pick no image
- * of the model's list has counts as none. */
-export function memberImages(
-  groups: ModelGroup[],
-  picks: Record<string, string>,
-  images: CatalogImage[],
-  leaveOut: LeaveOut = { onTarget: false, newer: false }
-): { name: string; image: string }[] {
-  const members: { name: string; image: string }[] = [];
-  for (const g of groups) {
-    const image = pickFor(g.model, picks, images);
-    let names = g.devices.map((d) => d.name);
-    if (image !== null && (leaveOut.onTarget || leaveOut.newer)) {
-      const split = targetSplit(g.devices, image.version);
-      const out = new Set([...(leaveOut.onTarget ? split.onTarget : []), ...(leaveOut.newer ? split.newer : [])]);
-      names = names.filter((n) => !out.has(n));
-    }
-    for (const name of names) members.push({ name, image: image?.name ?? '' });
-  }
-  return members.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+/** The campaign's members, each with its image, by name. */
+export function upgradeMembers(upgrades: ModelUpgrade[]): { name: string; image: string }[] {
+  return upgrades
+    .flatMap(({ image, lines }) =>
+      image === null
+        ? []
+        : lines.filter((l) => l.included).flatMap((l) => l.devices.map((name) => ({ name, image: image.name })))
+    )
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** How many devices the lines that pass the test have. */
+export function countDevices(upgrades: ModelUpgrade[], test: (line: ReleaseLine) => boolean): number {
+  const lines = upgrades.flatMap((u) => u.lines).filter(test);
+  return lines.reduce((n, l) => n + l.devices.length, 0);
 }
 
 export interface UpgradeCount {

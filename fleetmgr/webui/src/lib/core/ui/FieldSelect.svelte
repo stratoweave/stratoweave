@@ -13,14 +13,26 @@
     options: SelectOption[];
     error?: string;
     help?: string;
+    /** What the choice leads to, when that is seldom wanted: in place of
+     * the help. */
+    warning?: string;
     disabled?: boolean;
     onchange?: (next: string) => void;
   }
 
-  let { label = '', value = '', options, error = '', help = '', disabled = false, onchange }: Props = $props();
+  let {
+    label = '',
+    value = '',
+    options,
+    error = '',
+    help = '',
+    warning = '',
+    disabled = false,
+    onchange
+  }: Props = $props();
 
   const uid = $props.id();
-  let metaText = $derived(error || help || '\u00A0');
+  let metaText = $derived(error || warning || help);
 </script>
 
 <!-- The label holds only the field's name; the help or error under the
@@ -32,7 +44,7 @@
     class="select"
     class:has-error={!!error}
     aria-invalid={error ? 'true' : undefined}
-    aria-describedby={error || help ? `${uid}-meta` : undefined}
+    aria-describedby={metaText ? `${uid}-meta` : undefined}
     {value}
     {disabled}
     onchange={(event) => onchange?.(event.currentTarget.value)}
@@ -41,7 +53,12 @@
       <option value={option.value} disabled={option.disabled}>{option.label}</option>
     {/each}
   </select>
-  <small id={`${uid}-meta`} class:field__meta--error={!!error} class="field__meta">{metaText}</small>
+  <small
+    id={`${uid}-meta`}
+    class="field__meta"
+    class:field__meta--error={!!error}
+    class:field__meta--warning={!error && !!warning}>{metaText || '\u00A0'}</small
+  >
 </div>
 
 <style>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { ClassValue } from 'svelte/elements';
+  import type { ClassValue, HTMLAnchorAttributes } from 'svelte/elements';
   import type { PageRouteId } from '$app/types';
 
   import { LOCKED, access, mayOpen } from '#lib/core/access.svelte.ts';
@@ -12,12 +12,13 @@
     href,
     route,
     class: className,
-    children
-  }: { href: string; route?: PageRouteId; class?: ClassValue; children: Snippet } = $props();
+    children,
+    ...rest
+  }: { href: string; route?: PageRouteId; class?: ClassValue; children: Snippet } & HTMLAnchorAttributes = $props();
 </script>
 
 {#if !access.loaded || mayOpen(route ?? href)}
-  <a {href} class={className}>{@render children()}</a>
+  <a {...rest} {href} class={className}>{@render children()}</a>
 {:else}
   <span class={[className, 'locked']} aria-disabled="true" title={LOCKED}>
     {@render children()}
