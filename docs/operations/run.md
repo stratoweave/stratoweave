@@ -34,7 +34,7 @@ StratoWeave writes one log file for each part of the system, in the directory
 | `devices/<name>.log` | One file per device: connection, configuration, software upgrades |
 
 At the default levels a healthy system writes little, except to
-`audit.log`, which has a line for each login, session, read and write.
+`audit.log`, which has a line for each login, session, read, write and action.
 Startup messages are always written, at `info`, to `core.log` and to
 `stdout`: the log directory, the NETCONF listener and the startup
 configuration. So is the exit code when StratoWeave ends by itself, for
