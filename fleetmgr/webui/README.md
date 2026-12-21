@@ -408,7 +408,9 @@ and the logo in the CSS.
   all of them, kept in the browser's `localStorage`
   (`column-choice.svelte.ts`). The bars under these lists and under a
   campaign's devices say what is selected in the same words
-  (`SelectionSummary.svelte`).
+  (`SelectionSummary.svelte`). In these tables, the box in the head selects
+  every device that the filters match, on every page, not only the page
+  shown.
 - The filters, the sort order and the page of the devices page and of a
   campaign's device table are in the URL (`list-view.svelte.ts`), so a
   reload and a shared link show the same rows. A filter with more values

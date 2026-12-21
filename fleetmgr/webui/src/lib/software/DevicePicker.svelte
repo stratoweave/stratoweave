@@ -213,7 +213,8 @@
         {schedules}
         selected={view === 'taken' ? null : selected}
         ontoggle={(device, shift) => toggle(device.name, shift)}
-        ontogglepage={() => (selected = withRowsToggled(selected, names))}
+        listed={rows}
+        ontoggleall={() => (selected = withRowsToggled(selected, rows.map((d) => d.name)))}
         links={false}
         newTab
         extra={view === 'taken' ? { label: 'Campaign', cell: campaignCell } : undefined}

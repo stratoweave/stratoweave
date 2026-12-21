@@ -26,7 +26,10 @@
     /** null for rows without a check box. */
     selected: Set<string> | null;
     ontoggle?: (device: Device, shift: boolean) => void;
-    ontogglepage?: () => void;
+    /** Every row, on every page: the head's box selects them all, or none
+     * when they all are. The rows shown by default. */
+    listed?: Device[];
+    ontoggleall?: () => void;
     disabled?: boolean;
     /** The names link to the device pages; else they are the labels of the
      * check boxes. */
@@ -49,7 +52,8 @@
     schedules,
     selected,
     ontoggle,
-    ontogglepage,
+    listed,
+    ontoggleall,
     disabled = false,
     links = true,
     newTab = false,
@@ -62,8 +66,10 @@
 
   let known = $derived(new Set(schedules));
   let colors = $derived(scheduleColors(schedules));
-  let pageTicked = $derived(selected ? devices.filter((d) => selected.has(d.name)).length : 0);
-  let pageAll = $derived(devices.length > 0 && pageTicked === devices.length);
+  let all = $derived(listed ?? devices);
+  let ticked = $derived(selected ? all.filter((d) => selected.has(d.name)).length : 0);
+  let allTicked = $derived(all.length > 0 && ticked === all.length);
+  let allText = $derived(`Select all ${all.length.toLocaleString()} devices`);
   let target = $derived(newTab ? '_blank' : undefined);
 </script>
 
@@ -118,11 +124,12 @@
           <th class="col-check">
             <input
               type="checkbox"
-              aria-label="Select the devices on this page"
-              checked={pageAll}
-              indeterminate={pageTicked > 0 && !pageAll}
-              disabled={disabled || devices.length === 0}
-              onchange={() => ontogglepage?.()}
+              aria-label={allText}
+              title={allText}
+              checked={allTicked}
+              indeterminate={ticked > 0 && !allTicked}
+              disabled={disabled || all.length === 0}
+              onchange={() => ontoggleall?.()}
             />
           </th>
         {/if}

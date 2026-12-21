@@ -343,6 +343,10 @@
   takes any number of values, from a menu that says how many devices have
   each; before, a filter of the devices page took one. The new-campaign
   page also filters by connection and redundancy group.
+- The box in the head of the web UI's device tables selects every device
+  that the filters match, on every page; before, it selected the page
+  shown. This holds for the devices page, the new-campaign and Add devices
+  pages, and a campaign's devices.
 - The web UI's form for a campaign's schedule, pace and limits has Close
   margin and Stagger under Advanced, with what each does.
 - The new-campaign page says why Next does nothing when a model has no

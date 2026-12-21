@@ -180,8 +180,8 @@
     anchor = device.name;
   }
 
-  function togglePage(): void {
-    selected = withRowsToggled(selected, pageNames);
+  function toggleAll(): void {
+    selected = withRowsToggled(selected, filtered.map((d) => d.name));
   }
 
   function selectAllMatching(): void {
@@ -651,7 +651,8 @@
         schedules={scheduleNames}
         {selected}
         ontoggle={toggleRow}
-        ontogglepage={togglePage}
+        listed={filtered}
+        ontoggleall={toggleAll}
         disabled={applying}
       >
         {#snippet action(device: Device)}

@@ -550,8 +550,8 @@
     anchor = device;
   }
 
-  function togglePage(): void {
-    selected = withRowsToggled(selected, pageMembers);
+  function toggleAll(): void {
+    selected = withRowsToggled(selected, shownMembers);
   }
 
   function clearSelection(): void {
@@ -563,7 +563,8 @@
     selected,
     can: (device) => memberSet.has(device),
     toggle: toggleRow,
-    togglePage,
+    listed: shownMembers,
+    toggleAll,
     disabled: busy
   });
 
