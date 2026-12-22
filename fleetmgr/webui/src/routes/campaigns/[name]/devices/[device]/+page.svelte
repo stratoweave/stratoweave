@@ -32,6 +32,7 @@
     mayTryAgain,
     modeLabel,
     prepareAgainPatch,
+    skipPostcheckPatch,
     tryAgainPatch,
     type CheckResult,
     type DeviceCampaign,
@@ -75,10 +76,17 @@
     );
   }
 
-  type Action = 'prepare' | 'try' | 'remove';
+  /** Whether an operator may skip the post-check: it runs, and the device
+   * waits for its checks. */
+  function maySkipPostcheck(row: DeviceStatusRow): boolean {
+    return row.status === 'in-progress' && row.stage === 'postcheck' && row.postcheck.verdict === 'running';
+  }
+
+  type Action = 'prepare' | 'try' | 'skip' | 'remove';
   const ACTION_LABEL: Record<Action, string> = {
     prepare: 'Prepare again',
     try: 'Try again',
+    skip: 'Skip post-check',
     remove: 'Remove from campaign'
   };
   let confirmAction = $state<Action | null>(null);
@@ -87,8 +95,9 @@
 
   /** Prepare again raises the member's prepare-attempt: the campaign lets it
    * prepare again at once, as its bandwidth cap allows. Try again raises its
-   * attempt: the campaign takes it as a new member. Remove goes back to the
-   * campaign, as the device is no longer in it. */
+   * attempt: the campaign takes it as a new member. Skip post-check sets its
+   * skip-postcheck to the attempt of the run: the device commits. Remove
+   * goes back to the campaign, as the device is no longer in it. */
   async function act(): Promise<void> {
     const action = confirmAction;
     confirmAction = null;
@@ -102,12 +111,7 @@
         await goto(asLeft(campaignHref(campaign.name)), { refreshAll: true });
         return;
       }
-      await restconfPatchJson(
-        DATA_ROOT,
-        action === 'prepare'
-          ? prepareAgainPatch(campaign.name, data.deviceName, campaign.prepareAttempt)
-          : tryAgainPatch(campaign.name, [{ name: data.deviceName, attempt: campaign.attempt }])
-      );
+      await restconfPatchJson(DATA_ROOT, patchFor(action, campaign));
       // The next read must see the new attempt.
       dropReadCache();
       await invalidate('data:campaign-device');
@@ -116,6 +120,13 @@
     } finally {
       busy = false;
     }
+  }
+
+  /** The PATCH of an action that changes the member. */
+  function patchFor(action: Exclude<Action, 'remove'>, campaign: DeviceCampaign) {
+    if (action === 'prepare') return prepareAgainPatch(campaign.name, data.deviceName, campaign.prepareAttempt);
+    if (action === 'skip') return skipPostcheckPatch(campaign.name, data.deviceName, campaign.row.attempt);
+    return tryAgainPatch(campaign.name, [{ name: data.deviceName, attempt: campaign.attempt }]);
   }
 
   /** Whether this run may have left a debug dump. */
@@ -141,6 +152,9 @@
     }
     if (action === 'prepare') {
       return `Prepare ${data.deviceName} again? ${campaign.name} lets it copy its image at once, as its bandwidth cap allows, until its window opens, but not in a time in which no member may prepare.`;
+    }
+    if (action === 'skip') {
+      return `Skip the post-check of ${data.deviceName}? It commits ${campaign.row.install.release || 'the new release'} now, also when a check fails.`;
     }
     return `Try ${data.deviceName} again? ${campaign.name} takes it as a new member: it reads its release again and upgrades it in a window.`;
   }
@@ -177,7 +191,7 @@
     const doing = jobDetail(row, prepareAttempt);
     if (doing) return doing;
     const view = stageView(row);
-    if (view.steps[0].state === 'skipped') return 'already on the target release';
+    if (view.steps[0].state === 'not-needed') return 'already on the target release';
     if (!view.steps.some((s) => s.state === 'failed')) return '';
     // A refusing check says why in its own row.
     const refused = row.precheck.verdict === 'fail' || row.postcheck.verdict === 'fail';
@@ -262,6 +276,11 @@
               Prepare again
             </AccessButton>
           {/if}
+          {#if maySkipPostcheck(row)}
+            <AccessButton op="update" class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'skip')}>
+              Skip post-check
+            </AccessButton>
+          {/if}
           {#if mayTryAgain(row, campaign.attempt)}
             <AccessButton op="update" class="btn btn-secondary" disabled={busy} onclick={() => (confirmAction = 'try')}>
               Try again
@@ -281,7 +300,7 @@
     title={confirmAction ? ACTION_LABEL[confirmAction] : ''}
     message={confirmAction ? confirmText(confirmAction, campaign) : ''}
     confirmLabel={confirmAction === 'remove' ? 'Remove' : confirmAction ? ACTION_LABEL[confirmAction] : ''}
-    confirmClass={confirmAction === 'remove' ? 'btn-danger' : 'btn-primary'}
+    confirmClass={confirmAction === 'remove' || confirmAction === 'skip' ? 'btn-danger' : 'btn-primary'}
     oncancel={() => (confirmAction = null)}
     onconfirm={act}
   />
@@ -353,12 +372,13 @@
     {/if}
     {#each checks(row) as check (check.step)}
       {@const verdict = check.result.verdict}
-      <div class="check" class:pass={verdict === 'pass'} class:fail={verdict === 'fail'}>
+      <div class="check" class:pass={verdict === 'pass'} class:fail={verdict === 'fail'} class:skipped={verdict === 'skipped'}>
         <span class="check-name">{STEP_LABEL[check.step]}</span>
         <span
           class="pill verdict"
           class:success={verdict === 'pass'}
           class:danger={verdict === 'fail'}
+          class:warning={verdict === 'skipped'}
           class:pill-run={verdict === 'running'}
         >
           {verdict}
@@ -527,6 +547,10 @@
 
   .check.fail {
     border-color: rgb(var(--sw-danger-rgb) / 0.3);
+  }
+
+  .check.skipped {
+    border-color: rgb(var(--sw-warning-rgb) / 0.3);
   }
 
   .check-name {

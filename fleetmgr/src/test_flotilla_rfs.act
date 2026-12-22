@@ -268,14 +268,16 @@ actor TestDirectDeviceConfigActor(t: testing.AsyncT, root, tr):
 
 
 
-proc def MockUpgrade(t: testing.AsyncT, failure: str, status: str, release: str, stage: str, pre: str, post: str, pre_detail: str="", post_detail: str="", running_post: str=""):
+proc def MockUpgrade(t: testing.AsyncT, failure: str, status: str, release: str, stage: str, pre: str, post: str, pre_detail: str="", post_detail: str="", running_post: str="", skip: bool=False):
     """Upgrade a flotilla mock IOS XE device that reproduces failure, with the
     device-health checks gating it and waiting a second, and check where it
     ends: the status, the stage, both check verdicts and how their details
     start, a reason unless it succeeded, and the version the device
     reports. With running_post, the running post-check must have shown a
-    detail that starts with it. The checks take a few seconds, so t has
-    10 s."""
+    detail that starts with it. With skip, skip-postcheck names the
+    attempt once the running post-check has shown that, and the
+    post-checks wait 5 s so that the skip comes first. The checks take a
+    few seconds, so t has 10 s."""
     t.timeout(10.0)
     root = rfs.root()
     dev = root.device.create(
@@ -290,16 +292,17 @@ proc def MockUpgrade(t: testing.AsyncT, failure: str, status: str, release: str,
     health_conf = root.rfs.create("xe-1").device_health
     health_conf.poll_period = u64(1)
     health_conf.precheck_wait = u64(1)
-    health_conf.postcheck_wait = u64(1)
+    health_conf.postcheck_wait = u64(5) if skip else u64(1)
 
     tr = stratoweave.test_main(sysspec.SYSSPEC, t.log_handler)
-    MockUpgradeActor(t=t, failure=failure, status=status, release=release, stage=stage, pre=pre, post=post, pre_detail=pre_detail, post_detail=post_detail, running_post=running_post, root=root, dev=dev, tr=tr)
+    MockUpgradeActor(t=t, failure=failure, status=status, release=release, stage=stage, pre=pre, post=post, pre_detail=pre_detail, post_detail=post_detail, running_post=running_post, skip=skip, root=root, dev=dev, tr=tr)
 
 
-actor MockUpgradeActor(t: testing.AsyncT, failure: str, status: str, release: str, stage: str, pre: str, post: str, root, dev, tr, pre_detail: str="", post_detail: str="", running_post: str=""):
+actor MockUpgradeActor(t: testing.AsyncT, failure: str, status: str, release: str, stage: str, pre: str, post: str, root, dev, tr, pre_detail: str="", post_detail: str="", running_post: str="", skip: bool=False):
     var attempts = 0
     var saw_in_progress = False
     var saw_running_post = False
+    var skipped = False
     var version_polls = 0
     var finished = False
 
@@ -323,6 +326,9 @@ actor MockUpgradeActor(t: testing.AsyncT, failure: str, status: str, release: st
                 saw_in_progress = True
                 if state.postcheck.verdict == "running" and starts(state.postcheck.detail, running_post):
                     saw_running_post = True
+                    if skip and not skipped:
+                        skipped = True
+                        skip_postchecks()
             elif now == "succeeded" or now == "failed" or now == "rolled-back":
                 pre_check = state.precheck
                 post_check = state.postcheck
@@ -352,6 +358,15 @@ actor MockUpgradeActor(t: testing.AsyncT, failure: str, status: str, release: st
                     t.success()
                 return
         after 0.01: poll_status()
+
+    def skip_postchecks() -> None:
+        dev.software.skip_postcheck = u64(0)
+
+        def on_skip(result):
+            if isinstance(result, Exception):
+                fail("failed to skip the post-checks: {result}")
+
+        tr.edit_config(root.to_gdata(), on_skip)
 
     def start_upgrade() -> None:
         dev.software.upgrade_campaign = "xe-upgrade"
@@ -427,6 +442,18 @@ actor _test_iosxe_bgp_lost_rolls_back(t: testing.AsyncT):
                 pre="pass", post="fail", pre_detail=MOCK_PRECHECK,
                 post_detail="bgp: not back to the baseline: 0/1 sessions, 0/3 routes, down: 10.0.0.1 fsm-idle",
                 running_post="bgp: not back to the baseline: 0/1 sessions")
+
+
+actor _test_iosxe_bgp_lost_skipped_postchecks_commit(t: testing.AsyncT):
+    """With the session idle on the new release, skip-postcheck set while
+    the post-check shows it commits the release, and the post-check verdict
+    is skipped with what the checks saw."""
+
+    def __startup__():
+        MockUpgrade(t, "bgp-lost", status="succeeded", release="17.18.3a", stage="commit",
+                    pre="pass", post="skipped", pre_detail=MOCK_PRECHECK,
+                    post_detail="bgp: not back to the baseline: 0/1 sessions",
+                    running_post="bgp: not back to the baseline: 0/1 sessions", skip=True)
 
 
 actor _test_iosxe_interface_lost_rolls_back(t: testing.AsyncT):

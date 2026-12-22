@@ -314,6 +314,10 @@
   failed, it changes nothing.
 
 ### Fleet Manager
+- A campaign member has `skip-postcheck`, which the campaign gives to the
+  member's device. The member page of the web UI has a Skip post-check
+  button while the device's post-check runs: the device commits the new
+  release, also when a check fails.
 - A fleet device has `software/install-protocol`, which fleetmgr gives to
   its flotilla. `netconf` makes the device install over NETCONF when it
   also has the IOS XE CLI adapter. Absent, it installs over the CLI. The

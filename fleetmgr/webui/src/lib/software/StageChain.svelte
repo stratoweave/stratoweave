@@ -18,9 +18,15 @@
     running: 'running',
     failed: 'failed',
     todo: 'not reached',
-    skipped: 'not needed',
+    'not-needed': 'not needed',
+    skipped: 'skipped',
     unknown: 'not known'
   };
+
+  /** A step the run went past: the links on either side of it are done. */
+  function passed(state: StepState): boolean {
+    return state === 'done' || state === 'skipped';
+  }
 
   const ROLLBACK_TEXT: Record<RollbackState, string> = {
     running: 'rolling back',
@@ -64,8 +70,8 @@
         class="cell line"
         class:first={i === 0}
         class:last={i === view.steps.length - 1}
-        class:from-done={i > 0 && view.steps[i - 1].state === 'done'}
-        class:to-done={s.state === 'done'}
+        class:from-done={i > 0 && passed(view.steps[i - 1].state)}
+        class:to-done={passed(s.state)}
         title={title(row!, s.step, s.state)}
       >
         <span class="pin">
@@ -222,6 +228,10 @@
     color: var(--sw-danger-text);
   }
 
+  .name.skipped {
+    color: var(--sw-warning);
+  }
+
   /* Five names do not fit side by side on a phone: they shrink and break
      at their hyphens. A rollback takes a share like a step, so its name
      breaks at its space, not letter by letter. */
@@ -263,9 +273,14 @@
     background: var(--sw-success);
   }
 
-  .dot.skipped {
+  .dot.not-needed {
     border-color: var(--sw-bar-rest);
     background: var(--sw-bar-rest);
+  }
+
+  .dot.skipped {
+    border-color: var(--sw-warning);
+    background: var(--sw-warning);
   }
 
   .dot.unknown {

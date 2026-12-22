@@ -62,6 +62,21 @@ sensitive operational data.
    and confirm **prepared**. For a final **failed** upgrade, use
    [Try again](#try-again) and check that the prepare step passes.
 
+## Skip a post-check
+
+While the post-check of a device runs, you can keep the new version even
+if a check does not pass. For example, a BGP peer is down for a reason
+that has nothing to do with the upgrade.
+
+1. Open the device from the campaign. Read what each check last saw and
+   verify the service yourself.
+2. Click **Skip post-check** and confirm. The device commits the new
+   version, and the verdict of the post-check is **skipped**.
+
+After a post-check failed, you cannot skip it: the device rolls back. In
+RESTCONF, set `skip-postcheck` of the campaign's device to the `attempt`
+that runs.
+
 ## Recover from a failed post-check
 
 ### BGP sessions or prefixes missing
