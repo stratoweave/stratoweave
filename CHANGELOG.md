@@ -176,6 +176,13 @@
   adapter sets them to `packages.conf` and then the image, saves them, and
   reloads. When the device rejects a boot statement, the adapter sets them
   back to the image and saves them. [#995]
+- The cleanup of the IOS XE software adapter removes the boot statements
+  that name a file which bootflash does not have, and saves the others. In
+  a conversion, IOS XE 17.15 names the image that the device ran after
+  `packages.conf`, and the remove of the cleanup deletes that image. The
+  cleanup leaves the boot statements when the running configuration has
+  changes that are not saved. The adapter logs each change that it makes
+  to the boot statements.
 - The IOS XE software adapter sends an install RPC over NETCONF only when
   the device runs no other install operation. IOS XE 17.15 replies `<ok/>`
   to an install RPC that arrives while another one runs, and then drops it
