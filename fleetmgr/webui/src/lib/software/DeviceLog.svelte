@@ -2,9 +2,11 @@
   // The log of a fleet device, and in its header the level the device
   // records at. The device's settings set that level; it applies to what the
   // device logs from then on.
+  import { DEVICE_LOGS, LOCKED, may } from '#lib/core/access.svelte.ts';
   import { fetchDeviceLog, fetchDeviceLogFile, type LogPage, type LogQuery } from '#lib/core/log.ts';
   import { saveFile } from '#lib/core/save-file.ts';
   import LogView from '#lib/core/ui/LogView.svelte';
+  import NavIcon from '#lib/core/ui/NavIcon.svelte';
 
   let { name }: { name: string } = $props();
 
@@ -36,7 +38,14 @@
     {/if}
   </div>
 
-  <LogView {load} {download} onpage={(page) => (recording = page.level)} logsAt={recording || undefined} />
+  {#if may(DEVICE_LOGS, 'read')}
+    <LogView {load} {download} onpage={(page) => (recording = page.level)} logsAt={recording || undefined} />
+  {:else}
+    <div class="empty-state">
+      <span class="lock"><NavIcon name="lock" size={14} /></span>
+      {LOCKED}
+    </div>
+  {/if}
 </section>
 
 <style>
