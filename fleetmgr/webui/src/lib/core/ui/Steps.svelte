@@ -3,17 +3,27 @@
     steps: string[];
     /** The step shown now, from 1. */
     current: number;
+    /** With it, a step that is done goes back to it. */
+    onpick?: (step: number) => void;
   }
 
-  let { steps, current }: Props = $props();
+  let { steps, current, onpick }: Props = $props();
 </script>
+
+{#snippet step(n: number, label: string)}
+  <span class="num tn">{n}</span>
+  <span class="label">{label}</span>
+{/snippet}
 
 <ol class="steps">
   {#each steps as label, i (label)}
     {@const n = i + 1}
     <li class="step" class:done={n < current} class:now={n === current} aria-current={n === current ? 'step' : undefined}>
-      <span class="num tn">{n}</span>
-      <span class="label">{label}</span>
+      {#if onpick && n < current}
+        <button class="back" type="button" onclick={() => onpick(n)}>{@render step(n, label)}</button>
+      {:else}
+        {@render step(n, label)}
+      {/if}
     </li>
   {/each}
 </ol>
@@ -29,12 +39,27 @@
     list-style: none;
   }
 
-  .step {
+  .step,
+  .back {
     display: inline-flex;
     align-items: center;
     gap: 8px;
     font-size: var(--sw-text-sm);
     color: var(--sw-text-muted);
+  }
+
+  .back {
+    padding: 0;
+    border: none;
+    border-radius: var(--sw-radius-sm);
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .back:hover .label {
+    color: var(--sw-text-primary);
+    text-decoration: underline;
   }
 
   .num {

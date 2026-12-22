@@ -19,7 +19,7 @@ import {
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_STAGGER,
   DEFAULT_TARGET_CONCURRENCY,
-  type Campaign,
+  type CampaignConfig,
   type CampaignJson,
   type CampaignPlan
 } from './model';
@@ -78,10 +78,27 @@ export interface Planning {
   prepareMaxBandwidth: number | null;
 }
 
+/** The model's defaults, which a new campaign starts with. */
+export const DEFAULT_PLANNING: Planning = {
+  defaultSchedule: '',
+  deadline: null,
+  targetConcurrency: DEFAULT_TARGET_CONCURRENCY,
+  maxConcurrency: DEFAULT_MAX_CONCURRENCY,
+  notificationPeriod: 0,
+  failureBudget: null,
+  closeMargin: DEFAULT_CLOSE_MARGIN,
+  stagger: DEFAULT_STAGGER,
+  allowStaging: false,
+  prepareFirst: true,
+  prepareBetween: null,
+  prepareDuring: false,
+  prepareMaxBandwidth: null
+};
+
 const UINT32_MAX = 4294967295;
 const UINT16_MAX = 65535;
 
-export const NOTICE_ERROR = `A whole number of days, 0 to ${UINT16_MAX}.`;
+const NOTICE_ERROR = `A whole number of days, 0 to ${UINT16_MAX}.`;
 
 export const BANDWIDTH_ERROR = 'A bandwidth in Mbit/s above 0, with at most six decimals.';
 
@@ -119,13 +136,13 @@ function betweenOf(value: boolean | null): BetweenWindows {
 
 /** Notice as typed -> whole days; '' is 0, no notice. null when it does
  * not parse or does not fit the model's uint16. */
-export function noticeDays(text: string): number | null {
+function noticeDays(text: string): number | null {
   const t = text.trim();
   if (!t) return 0;
   return /^\d+$/.test(t) && Number(t) <= UINT16_MAX ? Number(t) : null;
 }
 
-export function planningOf(c: Campaign): Planning {
+export function planningOf(c: CampaignConfig): Planning {
   return {
     defaultSchedule: c.defaultSchedule,
     deadline: c.deadline,
@@ -164,6 +181,19 @@ export function planningDraft(p: Planning): PlanningDraft {
     prepareDuring: p.prepareDuring,
     prepareMaxBandwidth: p.prepareMaxBandwidth === null ? '' : bandwidthInput(p.prepareMaxBandwidth)
   };
+}
+
+/** The form for a copy of a campaign: as the campaign has it, but a
+ * deadline that has passed is left to fill in. */
+export function copyDraft(p: Planning, now: number): PlanningDraft {
+  const draft = planningDraft(p);
+  return p.deadline !== null && p.deadline <= now ? { ...draft, deadline: '' } : draft;
+}
+
+/** What Copy hands the New campaign page: the campaign's devices, its
+ * schedule, pace and limits, and the image each device installed. */
+export function copyState(c: CampaignConfig): App.PageState {
+  return { devices: c.devices, copy: { campaign: c.name, planning: planningOf(c), images: c.images } };
 }
 
 /** Errors by field: deadline, target-concurrency, max-concurrency,

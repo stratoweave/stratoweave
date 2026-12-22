@@ -7,12 +7,14 @@
   import { errorText } from '#lib/core/errors.ts';
   import { listView } from '#lib/core/list-view.svelte.ts';
   import { onLoaded } from '#lib/core/loading.svelte.ts';
+  import { withRowToggled, withRowsToggled } from '#lib/core/row-selection.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import AccessLink from '#lib/core/ui/AccessLink.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import NavIcon, { type NavIconName } from '#lib/core/ui/NavIcon.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
+  import SelectionSummary from '#lib/core/ui/SelectionSummary.svelte';
   import AdminStatePill from '#lib/software/AdminStatePill.svelte';
   import CampaignGroups from '#lib/software/CampaignGroups.svelte';
   import AlarmsPill from '#lib/software/AlarmsPill.svelte';
@@ -30,6 +32,7 @@
   import { createPoller } from '#lib/core/polling/poller.ts';
   import { Announcer, CampaignLive, FAST_MS, type LiveFacts, type LiveView } from '#lib/software/campaign-live.ts';
   import {
+    copyState,
     paceText,
     planningChanges,
     planningDraft,
@@ -541,30 +544,15 @@
   let shownMembers = $derived(filteredRows.filter((r) => memberSet.has(r.device)).map((r) => r.device));
   let chosenShown = $derived(shownMembers.filter((d) => selected.has(d)).length);
 
+  let pageMembers = $derived(paged.rows.filter((r) => memberSet.has(r.device)).map((r) => r.device));
+
   function toggleRow(device: string, shift: boolean): void {
-    const on = !selected.has(device);
-    const next = new Set(selected);
-    const rows = paged.rows.filter((r) => memberSet.has(r.device));
-    const from = shift && anchor ? rows.findIndex((r) => r.device === anchor) : -1;
-    const to = rows.findIndex((r) => r.device === device);
-    const range = from >= 0 && to >= 0 ? rows.slice(Math.min(from, to), Math.max(from, to) + 1) : [{ device }];
-    for (const r of range) {
-      if (on) next.add(r.device);
-      else next.delete(r.device);
-    }
+    selected = withRowToggled(selected, pageMembers, device, shift ? anchor : '');
     anchor = device;
-    selected = next;
   }
 
-  function togglePage(): void {
-    const rows = paged.rows.filter((r) => memberSet.has(r.device));
-    const all = rows.every((r) => selected.has(r.device));
-    const next = new Set(selected);
-    for (const r of rows) {
-      if (all) next.delete(r.device);
-      else next.add(r.device);
-    }
-    selected = next;
+  function toggleAll(): void {
+    selected = withRowsToggled(selected, shownMembers);
   }
 
   function clearSelection(): void {
@@ -576,7 +564,8 @@
     selected,
     can: (device) => memberSet.has(device),
     toggle: toggleRow,
-    togglePage,
+    listed: shownMembers,
+    toggleAll,
     disabled: busy
   });
 
@@ -690,6 +679,11 @@
     if (facts !== null) announcer.update(facts);
   });
 
+  /** New campaign, with this one's devices, schedule, pace and limits. */
+  function copyCampaign(): void {
+    if (campaign !== null) void goto('/campaigns/new', { state: copyState(campaign), persistState: true });
+  }
+
   async function handleConfirm(): Promise<void> {
     const action = confirmAction;
     confirmAction = null;
@@ -799,6 +793,17 @@
         Delete
       </AccessButton>
       <AccessLink class="btn btn-secondary" href={`${campaignHref(campaign.name)}/add`} route="/campaigns/[name]/add">Add devices</AccessLink>
+      {#if completed !== null}
+        <AccessButton
+          route="/campaigns/new"
+          class="btn btn-secondary"
+          title="New campaign with the same devices and settings"
+          disabled={busy}
+          onclick={copyCampaign}
+        >
+          Copy
+        </AccessButton>
+      {/if}
       {#if campaign.adminState === 'plan'}
         <AccessButton
           op="update"
@@ -1143,21 +1148,15 @@
         <Pager page={paged.page} pageCount={paged.pageCount} onchange={(p) => (table.page = p)} />
         {#if chosen.length > 0}
           <div class="selection-bar">
-            <span class="tn"><strong>{chosen.length.toLocaleString()}</strong> selected</span>
-            {#if chosen.length > chosenShown}
-              <span class="dim tn">{(chosen.length - chosenShown).toLocaleString()} hidden by the filter</span>
-            {/if}
-            {#if chosenShown < shownMembers.length}
-              <button
-                class="link-button tn"
-                type="button"
-                disabled={busy}
-                onclick={() => (selected = new Set([...selected, ...shownMembers]))}
-              >
-                Select all {shownMembers.length.toLocaleString()}{shownMembers.length < memberSet.size ? ' matching' : ''}
-              </button>
-            {/if}
-            <button class="link-button" type="button" disabled={busy} onclick={clearSelection}>Clear</button>
+            <SelectionSummary
+              count={chosen.length}
+              hidden={chosen.length - chosenShown}
+              matching={shownMembers.length}
+              filtering={shownMembers.length < memberSet.size}
+              disabled={busy}
+              onselectall={() => (selected = new Set([...selected, ...shownMembers]))}
+              onclear={clearSelection}
+            />
             <span class="spacer"></span>
             <AccessButton
               op="delete"
@@ -1469,25 +1468,6 @@
 
   .spacer {
     flex: 1;
-  }
-
-  .link-button {
-    background: none;
-    border: none;
-    padding: 0;
-    color: var(--sw-accent-bright);
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .link-button:hover:not(:disabled) {
-    color: var(--sw-accent);
-    text-decoration: underline;
-  }
-
-  .link-button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
   }
 
   @media (max-width: 720px) {

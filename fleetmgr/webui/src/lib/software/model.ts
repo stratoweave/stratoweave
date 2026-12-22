@@ -1,4 +1,3 @@
-import type { ValidationResult } from '#lib/core/validation/types.ts';
 import type { CatalogImage, Checksum } from '#lib/software/images.ts';
 import { sizeText } from '#lib/software/image-tree.ts';
 
@@ -1228,34 +1227,18 @@ export interface NewCampaign {
   name: string;
   /** Each member with the image it installs. */
   devices: { name: string; image: string }[];
-  allowStaging?: boolean;
-  /** Only with allowStaging; absent leaves the model defaults: before
-   * the first window, between windows as the plan decides, not during
-   * windows, and the image list's cap. */
-  prepareFirst?: boolean;
-  prepareBetween?: boolean | null;
-  prepareDuring?: boolean;
-  /** Bits/s. */
-  prepareMaxBandwidth?: number | null;
-  /** Days; 0 or absent leaves the model default, no notice. */
-  notificationPeriod?: number;
+  /** Its schedule, pace and limits, where they are not the defaults. */
+  settings: Partial<CampaignJson>;
 }
 
-/** A new campaign, in plan: schedule and pace are set on its page. */
+/** A new campaign, in plan. */
 export function campaignCreatePatch(input: NewCampaign): SoftwarePatchJson {
   const entry: Partial<CampaignJson> & { name: string } = {
+    ...input.settings,
     name: input.name.trim(),
     device: input.devices.map((d) => ({ name: d.name, image: d.image })),
     'admin-state': 'plan'
   };
-  if (input.allowStaging) {
-    entry['allow-staging'] = true;
-    if (input.prepareFirst === false) entry['prepare-before-first-window'] = false;
-    if (input.prepareBetween != null) entry['prepare-between-windows'] = input.prepareBetween;
-    if (input.prepareDuring) entry['prepare-during-windows'] = true;
-    if (input.prepareMaxBandwidth != null) entry['prepare-max-bandwidth'] = String(input.prepareMaxBandwidth);
-  }
-  if (input.notificationPeriod) entry['notification-period'] = input.notificationPeriod;
   return { 'software:software': { 'upgrade-campaign': [entry] } };
 }
 
@@ -1333,18 +1316,9 @@ export function imageFilesPatch(moved: { name: string; file: string }[]): Images
 
 // ── Validation ──
 
-export function validateNewCampaign(input: NewCampaign, existingNames: string[]): ValidationResult {
-  const errors: Record<string, string> = {};
-  const name = input.name.trim();
-  if (!name) {
-    errors['name'] = 'A name is required.';
-  } else if (existingNames.includes(name)) {
-    errors['name'] = `Campaign ${name} already exists.`;
-  }
-  if (input.devices.length === 0) {
-    errors['device'] = 'Select at least one device.';
-  } else if (input.devices.some((d) => !d.image)) {
-    errors['image'] = 'Pick an image for every model.';
-  }
-  return { ok: Object.keys(errors).length === 0, errors };
+/** Why a new campaign cannot have the name; '' when it can. */
+export function campaignNameError(name: string, existing: string[]): string {
+  const t = name.trim();
+  if (!t) return 'A name is required.';
+  return existing.includes(t) ? `Campaign ${t} already exists.` : '';
 }

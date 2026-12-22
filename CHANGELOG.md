@@ -327,10 +327,40 @@
   state about once a second, faster than one state of 80,000 members could
   be converted. A campaign now publishes its next state only after the last
   one has arrived. [#951]
-- The new-campaign page says why Create plan does nothing when a model has
-  no image picked, or no device is left, next to the button, and takes the
+- The web UI's new-campaign page has three steps: select devices, choose
+  images, and configure and review. Devices are ticked in a filtered list;
+  the filters only narrow the list, where before they picked the devices. A
+  bar that stays in view has what is selected and the buttons. Each model's
+  image shows the release that its devices go from and to. Devices on a
+  newer release are left out until they are ticked; before, they were
+  downgraded unless they were left out. The last step also sets the
+  schedule, the pace and the failure budget, next to a summary of the
+  campaign. Add devices, on the campaign page, has the same first two steps.
+- The web UI's new-campaign and Add devices pages list devices with the
+  same filters and in the same table as the devices page: the same columns
+  and column menu, sorting by any column, and what the search found under
+  the name. Which columns show is one choice for these pages. Each filter
+  takes any number of values, from a menu that says how many devices have
+  each; before, a filter of the devices page took one. The new-campaign
+  page also filters by connection and redundancy group.
+- The box in the head of the web UI's device tables selects every device
+  that the filters match, on every page; before, it selected the page
+  shown. This holds for the devices page, the new-campaign and Add devices
+  pages, and a campaign's devices.
+- In the web UI, a complete campaign has Copy, on its page and on its
+  row in the campaigns list: it opens the new-campaign page with the
+  campaign's devices selected and its schedule, pace and limits. Each
+  model starts with its default image, from the family that the campaign
+  installed when the defaults of several families list the model. A
+  deadline that has passed is left empty.
+- The web UI's form for a campaign's schedule, pace and limits has Close
+  margin and Stagger under Advanced, with what each does.
+- The new-campaign page says why Next does nothing when a model has no
+  image picked, or no device is left, next to the button, and takes the
   focus to the image to pick, or to Add an image for a model no image
   lists. Before, the click seemed to do nothing.
+- Fixed the web UI's header scrolling out of view when the focus moved to
+  something far down a page.
 - A campaign's page says when fleetmgr stops answering its reads: after
   three in a row, it shows the time of the last answer, and that the page
   shows what fleetmgr last said. Before, it went on looking live.

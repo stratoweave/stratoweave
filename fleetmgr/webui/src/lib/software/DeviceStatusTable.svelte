@@ -7,8 +7,11 @@
     can: (device: string) => boolean;
     /** A row's box was clicked, with shift held or not. */
     toggle: (device: string, shift: boolean) => void;
+    /** The rows that can be selected, on every page: the head's box selects
+     * them all, or none when they all are. */
+    listed: string[];
     /** The head's box was clicked. */
-    togglePage: () => void;
+    toggleAll: () => void;
     disabled: boolean;
   }
 </script>
@@ -31,7 +34,7 @@
     campaign: string;
     rows: DeviceStatusRow[];
     /** With it, a check box before each row that can be selected, and one
-     * in the head for the rows shown. */
+     * in the head for all of them, on every page. */
     select?: RowSelection | null;
     /** With it, a Prepare column after the status: when the device
      * prepares ahead, how far it is, or how it went. It then carries the
@@ -46,9 +49,10 @@
 
   let { campaign, rows, select = null, prepare = null, now = Date.now() / 1000, times = null }: Props = $props();
 
-  let selectable = $derived(select === null ? [] : rows.filter((r) => select.can(r.device)));
-  let pageChosen = $derived(selectable.filter((r) => select?.selected.has(r.device)).length);
-  let pageAll = $derived(selectable.length > 0 && pageChosen === selectable.length);
+  let listed = $derived(select?.listed ?? []);
+  let ticked = $derived(listed.filter((d) => select?.selected.has(d)).length);
+  let allTicked = $derived(listed.length > 0 && ticked === listed.length);
+  let allText = $derived(`Select all ${listed.length.toLocaleString()} devices`);
 
   /** Whether the Prepare column tells the row's prepare. */
   function inPrepareColumn(row: DeviceStatusRow): boolean {
@@ -78,11 +82,12 @@
           <th class="check">
             <input
               type="checkbox"
-              aria-label="Select the devices on this page"
-              checked={pageAll}
-              indeterminate={pageChosen > 0 && !pageAll}
-              disabled={select.disabled || selectable.length === 0}
-              onchange={select.togglePage}
+              aria-label={allText}
+              title={allText}
+              checked={allTicked}
+              indeterminate={ticked > 0 && !allTicked}
+              disabled={select.disabled || listed.length === 0}
+              onchange={select.toggleAll}
             />
           </th>
         {/if}
