@@ -2,6 +2,125 @@
 
 ## Unreleased
 
+## [26.12] - 2026-12-24
+
+### Release summary
+
+Hello again, world! This release irons out the wrinkles in Fleet Manager
+campaigns. They are easier to set up, the campaign page shows at a glance how
+the upgrades are going, and results survive a restart. Maintenance windows can
+repeat monthly, and campaigns are planned up to two years ahead. Software
+install on IOS XE works on more devices in bundle mode, and frees up space when
+bootflash is full. You can also decide who gets to pull the strings, with access
+rules for users and an audit log of who did what.
+
+#### Fleet Manager
+
+Creating a campaign now takes three steps: select the devices, choose an image
+for each model, then set the schedule, pace and failure budget. The last step
+also shows a summary of the campaign before you create it. Devices that already
+run a newer release are left out by default, to avoid accidental downgrades.
+Once a campaign is complete, you can copy it to start the next one. [#1010]
+
+![The last step of a new campaign: schedule, pace and failure budget next to a review of the upgrades and the devices left out](docs/images/releases/26.12/new-campaign.png)
+
+The campaign page is easier to read. Progress is a single bar, and next to it
+you see the failures so far against the failure budget. Alarms are one click
+away, and failed devices are listed right below the plan, where you can retry
+them. You can also add devices to a campaign or remove them. [#900] [#934]
+[#975] [#977]
+
+![A running campaign with its progress, allowed failures and plan, and the failed devices below](docs/images/releases/26.12/campaign-page.png)
+
+On the devices page, you can filter by software version and connection, and
+search by serial number or address. The filters are part of the URL, so you can
+share a link to a filtered list. [#994]
+
+Maintenance windows can repeat monthly, for example on the second Tuesday.
+Campaigns are planned up to two years ahead instead of nine days. If you freeze
+a window, its devices move to the first window after the freeze.
+[#963] [#976]
+
+![A schedule with a maintenance window on the second Tuesday of each month](docs/images/releases/26.12/monthly-window.png)
+
+Campaign results are kept when Fleet Manager or one of its flotillas restarts.
+A failed device stays failed and counts against the failure budget. A device
+that is being upgraded keeps its slot, even if its status is lost for a while.
+If a device in a redundancy group reboots for some other reason, the rest of the
+group waits for the configured time before upgrading. [#960] [#965]
+
+While the pre- and post-checks are running, you can see what they are waiting
+for, such as BGP sessions that haven't come back yet. If an install fails or
+rolls back, StratoWeave saves a debug dump that you can download from the web
+UI. [#998] [#1003]
+
+![A device that is waiting for its BGP sessions to come back after the upgrade](docs/images/releases/26.12/campaign-member.png)
+
+#### Software install
+
+Software install on IOS XE now works on devices in bundle mode that have never
+run in install mode. If a device runs a release that was activated but never
+committed, that release is committed first and the install continues. When
+bootflash is full, old logs and unused images are deleted to make room for the
+new image. [#936] [#937] [#991] [#1005]
+
+On devices with the IOS XE CLI adapter, software is now installed over the CLI,
+which also tells you why an install failed. Installs over NETCONF no longer get
+stuck on IOS XE 17.9 and 17.15. [#941] [#967] [#970] [#972]
+
+StratoWeave now picks the software adapter by the OS that the device reports, so
+software install also works on IOS XE devices that you added as generic NETCONF
+devices. There are basic software adapters for IOS XR, Junos, SR Linux, SR OS
+and ArcOS. They only read the version, but you can build on them to add the
+install itself. [#906] [#913] [#939]
+
+Devices that you add in the web UI get their images over SCP by default, and you
+can follow the transfer on a progress bar. Older devices that only support
+legacy SSH algorithms connect without extra SSH settings. [#900] [#930]
+
+#### Access control and audit log
+
+You can now limit what each user may do, with NACM rules (RFC 8341) in
+`/ietf-netconf-acm:nacm`. In this release, the rules only apply to top-level
+nodes. They cover all model-driven northbound interfaces (NETCONF, RESTCONF,
+TMF), as well as the REST API via a placeholder `stratoweave-api` YANG module.
+[#946] [#958] [#999] [#1013]
+
+Logins, sessions and requests, including denied ones, are recorded in
+`audit.log` with the user name and the address they came from. [#990] [#1013]
+
+Fleet Manager comes with three roles: `admin`, `operator` and `viewer`. Pages
+and buttons that you don't have access to are shown with a lock. [#986]
+
+#### APIs and tools
+
+`ncurl cli` caches the YANG modules it downloads, so connecting to another
+device with the same modules takes less time. You can also see what it is doing
+while it starts, and output is indented instead of wrapped in curly braces.
+[#916] [#929] [#931] [#935]
+
+The TMF APIs now support resource-facing services. When you read a service, you
+get its complete configuration. When you create one, the supporting services in
+the request are created too. [actmf#88] [actmf#90] [#1012]
+
+#### Before you upgrade
+
+Read the Compatibility Notes below.
+
+- Start with an empty TTT database. This release can't read a persistent
+  database written by an earlier version.
+- Only the bootstrap user can change `/users` and use the device, device log and
+  layer routes. Add NACM rules for other users who need access.
+- Add `software_types = swsoft.SOFTWARE_TYPES` to your application's
+  `device_types.act`, and import `stratoweave.software_types as swsoft`. It sets
+  the software adapter for each device OS. Change it if you have your own
+  adapter.
+- On IOS XE devices with the IOS XE CLI adapter, software is installed over the
+  CLI. To keep using NETCONF, set `software/install-protocol` to `netconf`.
+- Logins and sessions are logged to `audit.log` instead of `netconf.log` and
+  `http.log`.
+- StratoWeave requires Acton 0.33.0.
+
 ### Core
 - StratoWeave's classes now define `__str__` and `__repr__` in an `extension`
   of `Show`, for Acton's new `Show` and `Bool` protocols [acton#3449].
@@ -98,6 +217,10 @@
   elements and deletes those of removed elements. Before, each value was one
   record, and changing one element meant writing the whole value again,
   hundreds of MB for a list of 100,000 elements. [#978]
+- Restoring TTT from etcd is faster. Restarting Fleet Manager with 45,000
+  devices in etcd takes 57 s instead of 758 s. Long ranges are read in pages
+  that grow from 64 keys to 4096 keys, or until a page has 8 MB of data, and
+  etcd is no longer asked to sort the keys. [#1024]
 
 ### Northbound APIs
 - The `HTTP response` lines in `http.log` include the client's `address` and
@@ -622,14 +745,13 @@
 ### Dependencies
 
 #### Acton
-- Requires Acton newer than 0.32.0, for the `Show` and `Bool` protocols
-  [acton#3449], the client address and port of `http.Request` [acton#3495], the
-  `cptr` type used by acton-ssh and acton-lmdb [acton#3509], `None` for stdin
-  handlers at the end of stdin [acton#3508], the generators that build the
-  Fleet Manager web UI [acton#3510] [acton#3516], `""` as any address in
-  listeners [acton#3522], and the `str` and `bytes` values made of blocks,
-  views and nodes, used by acton-ssh, acton-lmdb, actsnmp and actxcrypt
-  [acton#3589].
+- Requires Acton 0.33.0, for the `Show` and `Bool` protocols [acton#3449],
+  the client address and port of `http.Request` [acton#3495], the `cptr` type
+  used by acton-ssh and acton-lmdb [acton#3509], `None` for stdin handlers at
+  the end of stdin [acton#3508], the generators that build the Fleet Manager
+  web UI [acton#3510] [acton#3516], `""` as any address in listeners
+  [acton#3522], and the `str` and `bytes` values made of blocks, views and
+  nodes, used by acton-ssh, acton-lmdb, actsnmp and actxcrypt [acton#3589].
 
 #### acton-yang
 - Fixed `Statement.pryang()` printing an empty argument without quotes, as
@@ -761,7 +883,7 @@
   `--db` value. [#1011]
 
 ### Compatibility Notes
-- Requires Acton newer than 0.32.0. [#899]
+- Requires Acton 0.33.0. [#899]
 - An app's `device_types.act` must define `software_types`. See
   `stratoweave.build.device_types_source()` for an example. [#913]
 - `ncurl cli` shows text output nested by indentation. Pass `--format curly`
@@ -788,11 +910,6 @@
   start of a NETCONF session is logged there as `Session started`, instead of
   `NETCONF session accepted` in `netconf.log`. If you monitor the logs for
   logins and sessions, use `audit.log`. [#990]
-- A Transform Actor inherits the actor of the same name in its layer's
-  `base_<N>` module, passing it `transaction`, which it takes in place of
-  its `update_dynstate`, `update_oper` and `write_output` parameters. Call
-  the inherited `update_dynstate()` with `async` and `update_oper()`
-  directly, and rename `on_conf` to `configured`. [#983] [#987] [#993]
 - Device adapters must call `adapter_connected()` and
   `adapter_disconnected()` of `device.DeviceMgr` instead of `on_connect()`
   and `on_disconnect()`. [#980]
@@ -2575,6 +2692,7 @@ together quickly, and we think it’s ready for people to pick up and try. This
 release is an invitation to explore, experiment, and help shape what comes
 next. Give it a spin. We’d love to hear what you think.
 
+[26.12]: https://github.com/stratoweave/stratoweave/releases/tag/v26.12
 [26.11]: https://github.com/stratoweave/stratoweave/releases/tag/v26.11
 [26.10]: https://github.com/stratoweave/stratoweave/releases/tag/v26.10
 [#667]: https://github.com/stratoweave/stratoweave/pull/667
@@ -2833,6 +2951,7 @@ next. Give it a spin. We’d love to hear what you think.
 [#1019]: https://github.com/stratoweave/stratoweave/pull/1019
 [#1020]: https://github.com/stratoweave/stratoweave/pull/1020
 [#1022]: https://github.com/stratoweave/stratoweave/pull/1022
+[#1024]: https://github.com/stratoweave/stratoweave/pull/1024
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
