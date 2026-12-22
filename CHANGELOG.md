@@ -577,6 +577,10 @@
   show. New campaign starts a campaign with the selected devices. The
   connection, model, version and serial number of each device refresh
   while the page is open. [#994]
+- A complete campaign keeps the `model` and `version` of each device in its
+  `device-status`, with `started` and `previous-version`, the release
+  before the install. `previous-version` also shows while a device
+  upgrades.
 
 ### Dependencies
 
