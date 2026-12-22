@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
 
+  import { IMAGES, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { nameError, pathError } from '#lib/core/image-file.ts';
   import { leaveNotice } from '#lib/core/notice.ts';
@@ -12,6 +13,7 @@
     restconfPutJson,
     wrapListEntryBody
   } from '#lib/core/restconf/client.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import FieldText from '#lib/core/ui/FieldText.svelte';
   import FileDrop from '#lib/core/ui/FileDrop.svelte';
@@ -88,6 +90,8 @@
 
   const uid = $props.id();
   const isNew = untrack(() => image === null);
+  const op = isNew ? 'create' : 'update';
+  setAccessNode(IMAGES);
   const stored = untrack(() => image?.name ?? null);
   // The file a new image already has; '' when its name places it.
   const given = untrack(() => (image ? image.file : file));
@@ -263,22 +267,22 @@
   </div>
   <div class="page-actions">
     {#if !isNew}
-      <button
+      <AccessButton
+        op="delete"
         class="btn btn-secondary btn-danger-ghost"
-        type="button"
         disabled={saving || deleting}
         onclick={() => (confirmDelete = true)}
       >
         Delete
-      </button>
+      </AccessButton>
     {/if}
     {#if isNew && onfiles}
-      <FileDrop onfiles={takeFiles} disabled={saving} accept={IMAGE_FILE_TYPES} />
+      <FileDrop onfiles={takeFiles} route="/images/new" disabled={saving} accept={IMAGE_FILE_TYPES} />
     {/if}
     <a class="btn btn-secondary" href={back}>Cancel</a>
-    <button class="btn btn-primary" type="button" disabled={saving || deleting} onclick={save}>
+    <AccessButton {op} class="btn btn-primary" disabled={saving || deleting} onclick={save}>
       {saving ? 'Saving…' : isNew ? 'Add image' : 'Save'}
-    </button>
+    </AccessButton>
   </div>
 </div>
 
@@ -293,7 +297,7 @@
   <LoadError message={loadError} />
 {/if}
 
-<section bind:this={form} class="card form">
+<fieldset bind:this={form} class="card form" disabled={!may(IMAGES, op)}>
   <FieldText
     label="Name"
     required={isNew}
@@ -410,7 +414,7 @@
       <span class="size">{sizeText(size)}</span>
     </div>
   {/if}
-</section>
+</fieldset>
 
 <ConfirmDialog
   open={confirmDelete}

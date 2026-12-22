@@ -91,6 +91,10 @@ modules that are shipped with StratoWeave:
  NETCONF and HTTP servers; see [Users and logins](../operations/users.md).
  StratoWeave adds it to the top layer of every application itself, so the
  layer definitions need not list it.
+* `swyang.api` adds `/stratoweave-api:devices`,
+ `/stratoweave-api:device-logs` and `/stratoweave-api:layers` for NACM
+ rules; see [Access control](../operations/access.md#defaults).
+ StratoWeave adds it to the top layer of every application too.
 
 SORESPO also adds YANG modules of the `tmf` package to its CFS layer. This is
 its call, where `tmf_yang` is the module `tmf.tmf_yang`:

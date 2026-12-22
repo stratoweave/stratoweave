@@ -16,20 +16,23 @@ export const SCHEDULES = 'maintenance:schedules';
 export const SOFTWARE = 'software:software';
 export const USERS = 'stratoweave-users:users';
 export const NACM = 'ietf-netconf-acm:nacm';
+export const DEVICE_LOGS = 'stratoweave-api:device-logs';
+export const LAYERS = 'stratoweave-api:layers';
 
 /** The NACM operations, as GET /access names them. */
 export type Operation = 'read' | 'create' | 'update' | 'delete';
 
 // The top-level nodes of the pages
-const PAGE_NODES = [FLEET, GROUPS, IMAGES, SCHEDULES, SOFTWARE];
+const PAGE_NODES = [FLEET, GROUPS, IMAGES, LAYERS, SCHEDULES, SOFTWARE];
 
 export const LOCKED = 'Your role cannot open this.';
 export const LOCKED_PAGE = 'Your role cannot open this page.';
 export const LOCKED_CHANGE = 'Your role cannot change this.';
 export const NO_ROLE = 'You have no role. Ask an admin to add you to a group.';
 
-/** `full`: the user may do everything. `none`: the user may open no page.
- * `nodes`: the operations by module:name. */
+/** `full`: the user may do everything, except on nodes such as LAYERS that
+ * need a rule. `none`: the user may open no page. `nodes`: the operations by
+ * module:name. */
 export const access = $state({
   loaded: false,
   error: '',
@@ -83,7 +86,7 @@ async function loadAccess(fetchFn: Fetch): Promise<void> {
 }
 
 export function may(node: string, operation: Operation): boolean {
-  return access.full || (access.nodes[node]?.includes(operation) ?? false);
+  return access.nodes[node]?.includes(operation) ?? false;
 }
 
 // Picking a campaign's devices needs the fleet and the images.
@@ -100,7 +103,7 @@ const PAGES: Record<PageRouteId, () => boolean> = {
   '/campaigns/[name]/add': mayPickDevices,
   '/campaigns/[name]/devices/[device]': () => may(SOFTWARE, 'read'),
   '/campaigns/new': mayPickDevices,
-  '/config': () => access.full,
+  '/config': () => may(LAYERS, 'read'),
   '/devices': () => may(FLEET, 'read'),
   '/devices/[name]': () => may(FLEET, 'read'),
   '/groups': () => may(GROUPS, 'read'),

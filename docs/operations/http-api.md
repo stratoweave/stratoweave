@@ -17,7 +17,9 @@ curl -u admin:admin "$STRATOWEAVE_API_ORIGIN/device/AMS-CORE-1/running?format=xm
 !!! note "Login"
     Every request needs the name and password of a user, which `curl -u`
     sends. The examples log in as `admin` with the password `admin`; see
-    [Users and logins](users.md) for how to give a user.
+    [Users and logins](users.md) for how to give a user. The user also
+    needs the access that [HTTP API](access.md#http-api) lists for the
+    route.
 
 A few conventions matter when you call these endpoints directly:
 

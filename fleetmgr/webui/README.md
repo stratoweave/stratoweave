@@ -48,8 +48,9 @@ and the logo in the CSS.
   reads. A page sets the node that its buttons change once, with
   `setAccessNode`, and each button names its operation, or the page that it
   opens. A page the user may not open says so, and a user who may open no
-  page is told that the user has no role. NACM refuses the rest of RESTCONF
-  anyway.
+  page is told that the user has no role. The top also refuses the requests
+  that the user's rules do not permit, those for image files and device logs
+  included.
 - Creates and updates PATCH `/restconf/data` with module-qualified
   wrappers: `"fleetmgr:fleet"` for inventory (devices),
   `"software:software"` for campaigns. The backend rejects a PATCH whose

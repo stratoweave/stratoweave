@@ -1,0 +1,127 @@
+"""Tests of the HTTP API under NACM: the requests of users with different
+rules."""
+
+import file
+import logging
+import testing
+
+import yang
+import yang.gdata as ygdata
+import yang.schema as yschema
+
+import audit
+import device as swdev
+import device_log_api as swdevlog
+import http_access
+import image_file_api
+import logs as swlogs
+import nacm
+import nacm_config
+import northbound
+import swyang
+import test_auth
+import test_http_server
+from test_http_server import Case
+import ttt
+
+DENIED_DEVICES = r'{"error":"Access denied to stratoweave-api:devices"}'
+DENIED_LOGS = r'{"error":"Access denied to stratoweave-api:device-logs"}'
+
+# alice may read the devices, and carol may also resync and approve. dave may
+# read the logs of the devices. bob is in no group. admin is the recovery
+# user.
+RULES = """<nacm xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-acm">
+<read-default>deny</read-default>
+<write-default>deny</write-default>
+<groups>
+  <group><name>read</name><user-name>alice</user-name></group>
+  <group><name>exec</name><user-name>carol</user-name></group>
+  <group><name>logs</name><user-name>dave</user-name></group>
+</groups>
+<rule-list>
+  <name>read</name>
+  <group>read</group>
+  <rule><name>devices</name><path>/sw-api:devices</path><access-operations>read</access-operations><action>permit</action></rule>
+</rule-list>
+<rule-list>
+  <name>exec</name>
+  <group>exec</group>
+  <rule><name>devices</name><path>/sw-api:devices</path><access-operations>read exec</access-operations><action>permit</action></rule>
+</rule-list>
+<rule-list>
+  <name>logs</name>
+  <group>logs</group>
+  <rule><name>logs</name><path>/sw-api:device-logs</path><access-operations>read</access-operations><action>permit</action></rule>
+</rule-list>
+</nacm>"""
+
+
+def _schema() -> yschema.DRoot:
+    return yang.compile([swyang.api, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
+
+
+def _layer() -> ttt.Layer:
+    return ttt.Layer("top", ttt.Container({nacm.NACM: ttt.Transform(nacm_config.NacmConfig)}), None)
+
+
+actor _test_access_records(t: testing.EnvT):
+    """The access record of a check has the operation read, write or exec,
+    and the names of the nodes. A denied check has the reason. Without /nacm
+    the defaults decide. An edit with only an empty container needs no
+    operations, and is a write."""
+    layer = _layer()
+    images = image_file_api.IMAGES
+    devices = http_access.DEVICES
+    checks: list[(user: str, nodes: list[(node: ygdata.Id, operations: list[str])])] = [
+        (user="alice", nodes=[(node=images, operations=["read"])]),
+        (user="alice", nodes=[(node=images, operations=["create", "update"])]),
+        (user="alice", nodes=[(node=images, operations=["read"]), (node=devices, operations=["read"])]),
+        (user="admin", nodes=[(node=images, operations=["delete"])]),
+        (user="admin", nodes=[(node=devices, operations=["read", nacm.EXEC])]),
+        (user="admin", nodes=[(node=images, operations=[])]),
+    ]
+    log: test_auth.AuditLog = test_auth.AuditLog()
+
+    def __startup__():
+        schema = yang.compile([swyang.stratoweave, swyang.api, swyang.images, swyang.ietf_netconf_acm, swyang.ietf_yang_types])
+        checker = nacm.Checker(schema, "admin")
+        for c in checks:
+            northbound.check_access(logging.Logger(log), checker, layer, audit.Client("http", c.user, "127.0.0.1", 40000), c.nodes)
+        t.success("\n".join(log.take()))
+
+
+proc def _test_requests(t: testing.EnvT):
+    """A device route needs read, and a resync also exec. The check comes
+    before the device lookup, so an unknown device gets 403 too. The
+    recovery user is not checked."""
+    registry = swdev.DeviceRegistry(log_handler=t.log_handler)
+    registry.get_or_create("rtr1")
+    cases = [
+        Case("bob may not list", "GET", "/device", "bob", 403, DENIED_DEVICES),
+        Case("bob may not read", "GET", "/device/rtr1/running", "bob", 403, DENIED_DEVICES),
+        Case("bob asks for no device", "GET", "/device/nope/running", "bob", 403, DENIED_DEVICES),
+        Case("alice reads", "GET", "/device/rtr1/running", "alice", 200),
+        Case("alice may not resync", "POST", "/device/rtr1/resync", "alice", 403, DENIED_DEVICES),
+        Case("carol resyncs", "POST", "/device/rtr1/resync", "carol", 200),
+        Case("admin resyncs", "POST", "/device/rtr1/resync", "admin", 200),
+    ]
+    test_http_server.Requests(t, _schema(), _layer(), RULES, cases, registry=registry)
+
+
+proc def _test_device_logs(t: testing.EnvT):
+    """The log routes of a device need read on device-logs, which read on
+    devices does not give. The check comes before the device lookup."""
+    registry = swdev.DeviceRegistry(log_handler=t.log_handler)
+    registry.get_or_create("rtr1")
+    api = swdevlog.DeviceLogApi(swlogs.DeviceLogs(file.FileCap(t.env.cap), "logs", "text", 0, 0, logging.INFO), registry)
+    cases = [
+        Case("alice may not read the entries", "GET", "/device/rtr1/log-entries", "alice", 403, DENIED_LOGS),
+        Case("alice may not get the file", "GET", "/device/rtr1/log-file", "alice", 403, DENIED_LOGS),
+        Case("alice may not get the debug dump", "GET", "/device/rtr1/debug-dump", "alice", 403, DENIED_LOGS),
+        Case("alice asks for no device", "GET", "/device/nope/log-entries", "alice", 403, DENIED_LOGS),
+        Case("dave reads the entries", "GET", "/device/rtr1/log-entries", "dave", 200),
+        Case("dave asks for no device", "GET", "/device/nope/log-entries", "dave", 404, r'{"error":"No device named nope"}'),
+        Case("dave may not read the device", "GET", "/device/rtr1/running", "dave", 403, DENIED_DEVICES),
+        Case("admin reads the entries", "GET", "/device/rtr1/log-entries", "admin", 200),
+    ]
+    test_http_server.Requests(t, _schema(), _layer(), RULES, cases, registry=registry, device_log_api=api)

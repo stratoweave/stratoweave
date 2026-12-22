@@ -9,6 +9,10 @@ skips a permit rule.
 A read needs the read operation. A write needs both create and update,
 because a write can add data or change it. A write that deletes, removes or
 replaces data also needs delete.
+
+When no rule matches, default-deny-all denies every operation, exec
+included. default-deny-write denies create, update and delete. Otherwise
+read-default, exec-default or write-default decides.
 """
 
 import yang.gdata as ygdata
@@ -17,10 +21,13 @@ import yang.schema as yschema
 NS ="urn:ietf:params:xml:ns:yang:ietf-netconf-acm"
 # The operations on data that NACM checks
 OPERATIONS = ["read", "create", "update", "delete"]
+# The operation for invoking an action
+EXEC = "exec"
 NACM = ygdata.Id(NS, "nacm")
 _ENABLE = ygdata.Id(NS, "enable-nacm")
 _READ_DEFAULT = ygdata.Id(NS, "read-default")
 _WRITE_DEFAULT = ygdata.Id(NS, "write-default")
+_EXEC_DEFAULT = ygdata.Id(NS, "exec-default")
 _GROUPS = ygdata.Id(NS, "groups")
 _GROUP = ygdata.Id(NS, "group")
 _NAME = ygdata.Id(NS, "name")
@@ -129,6 +136,21 @@ def _children_access(children: dict[ygdata.Id, ygdata.Node]) -> (write: bool, de
         if access.delete:
             delete = True
     return (write=write, delete=delete)
+
+
+def edit_operations(edit: ygdata.Node) -> list[(node: ygdata.Id, operations: list[str])]:
+    """Return the top-level nodes of edit, each with the access operations
+    that the edit needs on it."""
+    nodes: list[(node: ygdata.Id, operations: list[str])] = []
+    for node, child in edit.children.items():
+        access = _edit_access(child)
+        operations = []
+        if access.write:
+            operations.extend(["create", "update"])
+        if access.delete:
+            operations.append("delete")
+        nodes.append((node=node, operations=operations))
+    return nodes
 
 
 class _Node(object):
@@ -258,6 +280,7 @@ class _Config(object):
     enabled: bool
     read_default: bool
     write_default: bool
+    exec_default: bool
     groups: dict[str, list[str]]
     rule_lists: list[_RuleList]
 
@@ -265,6 +288,7 @@ class _Config(object):
         self.enabled = _enabled(nacm)
         self.read_default = True
         self.write_default = False
+        self.exec_default = True
         self.groups = {}
         self.rule_lists = []
         if nacm is not None:
@@ -274,6 +298,9 @@ class _Config(object):
             write_default = nacm.get_opt_str(_WRITE_DEFAULT)
             if write_default is not None:
                 self.write_default = write_default == "permit"
+            exec_default = nacm.get_opt_str(_EXEC_DEFAULT)
+            if exec_default is not None:
+                self.exec_default = exec_default == "permit"
             groups = nacm.get_opt_cnt(_GROUPS)?.get_opt_list(_GROUP)
             if groups is not None:
                 for g in groups.entries():
@@ -286,7 +313,7 @@ class _Config(object):
     def denial(self, user: str, node: ygdata.Id, info: _Node, operation: str) -> ?Denial:
         """Return a Denial if user may not do operation on the top-level node,
         following RFC 8341 section 3.4.5, or None if it is permitted.
-        operation is read, create, update or delete."""
+        operation is read, create, update, delete or exec."""
         if not self.enabled:
             return None
         groups = [name for name, users in self.groups.items() if user in users]
@@ -300,12 +327,16 @@ class _Config(object):
                             return Denial(info.name, operation, rule_list=rl.name, rule=rule.name)
         if info.deny_all:
             return Denial(info.name, operation, default="default-deny-all")
-        if operation != "read" and info.deny_write:
+        if info.deny_write and operation in ["create", "update", "delete"]:
             return Denial(info.name, operation, default="default-deny-write")
         if operation == "read":
             if self.read_default:
                 return None
             return Denial(info.name, operation, default="read-default")
+        if operation == EXEC:
+            if self.exec_default:
+                return None
+            return Denial(info.name, operation, default="exec-default")
         if self.write_default:
             return None
         return Denial(info.name, operation, default="write-default")
@@ -335,21 +366,16 @@ class Checker(object):
     def name(self, node: ygdata.Id) -> str:
         return self.nodes[node].name
 
-    def denied(self, nacm: ?ygdata.Node, user: str, edit: ygdata.Node) -> ?Denial:
-        """Return a Denial for the first top-level node in edit that user may
-        not change, or None if user may make the edit. nacm is the /nacm
-        container, or None."""
+    def denied(self, nacm: ?ygdata.Node, user: str, nodes: list[(node: ygdata.Id, operations: list[str])]) -> ?Denial:
+        """Return a Denial for the first of nodes that user lacks an access
+        operation on, or None. Each of nodes is a top-level node with the
+        access operations that a request needs on it. nacm is the /nacm
+        container, or None. Raise KeyError if the schema has no such node."""
         config = _Config(nacm)
-        for node, child in edit.children.items():
-            access = _edit_access(child)
-            operations = []
-            if access.write:
-                operations.extend(["create", "update"])
-            if access.delete:
-                operations.append("delete")
-            info = self.nodes[node]
-            for operation in operations:
-                d = config.denial(user, node, info, operation)
+        for n in nodes:
+            info = self.nodes[n.node]
+            for operation in n.operations:
+                d = config.denial(user, n.node, info, operation)
                 if d is not None:
                     return d
         return None

@@ -48,12 +48,41 @@ proc def read_data(cfs: ttt.Layer, monitoring_gdata: dict[str, ygdata.Node], fil
     return data
 
 
+proc def read_nacm(cfs: ttt.Layer) -> ?ygdata.Node:
+    """Return the /nacm container of cfs, or None."""
+    return cfs.get_data(ygdata.FNode(nacm.NACM), ttt.CONTENT_CONFIG)?.get_opt_cnt(nacm.NACM)
+
+
 def _without(data: ygdata.Node, nodes: list[ygdata.Id]) -> ygdata.Node:
     children = {}
     for node, child in data.children.items():
         if node not in nodes:
             children[node] = child
     return ygdata.Container(children, ns=data.ns, module=data.module, txid=data.txid)
+
+
+pure def _operation(nodes: list[(node: ygdata.Id, operations: list[str])]) -> str:
+    """Return the operation of an access record: exec, write or read."""
+    operations = {operation for n in nodes for operation in n.operations}
+    if nacm.EXEC in operations:
+        return "exec"
+    return "read" if operations == {"read"} else "write"
+
+
+proc def check_access(audit_log: logging.Logger, checker: nacm.Checker, cfs: ttt.Layer, client: audit.Client, nodes: list[(node: ygdata.Id, operations: list[str])]) -> ?str:
+    """Return the first of nodes, as module:name, that the user lacks an
+    access operation on, by the rules in /nacm of cfs, or None. Write the
+    access record of the request to audit_log."""
+    names = [checker.name(n.node) for n in nodes]
+    config = read_nacm(cfs)
+    method = checker.method(config, client.user)
+    if method == "nacm":
+        denied = checker.denied(config, client.user, nodes)
+        if denied is not None:
+            audit.access_denied(audit_log, client, _operation(nodes), names, denied)
+            return denied.name
+    audit.access_permitted(audit_log, client, method, _operation(nodes), names)
+    return None
 
 
 actor Session(cfs: ttt.Layer, checker: nacm.Checker, client: audit.Client, audit_handler: logging.Handler):
@@ -65,27 +94,18 @@ actor Session(cfs: ttt.Layer, checker: nacm.Checker, client: audit.Client, audit
     """
     _audit_log = logging.Logger(audit_handler)
 
-    def _nacm() -> ?ygdata.Node:
-        return cfs.get_data(ygdata.FNode(nacm.NACM), ttt.CONTENT_CONFIG)?.get_opt_cnt(nacm.NACM)
-
     def edit_config(diff: ygdata.Node, done: ?action(value) -> None=None, complete: ?action(value) -> None=None):
         """Apply diff to cfs in a TTT session. done and complete are as for
         ttt.Session.edit_config. When NACM denies the edit, both get
         nacm.AccessDenied."""
-        nodes = [checker.name(node) for node in diff.children.keys()]
-        config = _nacm()
-        method = checker.method(config, client.user)
-        if method == "nacm":
-            d = checker.denied(config, client.user, diff)
-            if d is not None:
-                audit.access_denied(_audit_log, client, "write", nodes, d)
-                e = nacm.AccessDenied("Access denied to {d.name}")
-                if done is not None:
-                    done(e)
-                if complete is not None:
-                    complete(e)
-                return
-        audit.access_permitted(_audit_log, client, method, "write", nodes)
+        denied = check_access(_audit_log, checker, cfs, client, nacm.edit_operations(diff))
+        if denied is not None:
+            e = nacm.AccessDenied("Access denied to {denied}")
+            if done is not None:
+                done(e)
+            if complete is not None:
+                complete(e)
+            return
         cfs.newsession().edit_config(diff, done, complete)
 
     def get_data(monitoring_gdata: dict[str, ygdata.Node], filt: ?ygdata.FNode, content: ttt.Content) -> ?ygdata.Node:
@@ -100,7 +120,7 @@ actor Session(cfs: ttt.Layer, checker: nacm.Checker, client: audit.Client, audit
                 if name not in named:
                     named.append(name)
             nodes = named
-        config = _nacm()
+        config = read_nacm(cfs)
         method = checker.method(config, client.user)
         if method == "nacm":
             if data is not None:

@@ -1,0 +1,108 @@
+"""Send requests to an HttpServer as its users, and check the answers. The
+tests are in other modules."""
+
+import http_router
+import net
+import std.http
+import std.xml as xml
+import testing
+
+import yang.schema as yschema
+import yang.xml as yxml
+
+import audit
+import auth as swauth
+import device as swdev
+import device_log_api as swdevlog
+import http_server as swhttp
+import test_auth
+import ttt
+
+
+pure def login(next_handler: proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None) -> proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None:
+    """Stand in for the login of HttpServer in the tests that have only a
+    router. The user is in the x-user header, or admin without one."""
+    def wrapped(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
+        user = ctx.request.headers.get_def("x-user", "admin")
+        ctx.set("client", audit.Client("http", user, ctx.request.remote_address, ctx.request.remote_port))
+        next_handler(ctx, respond)
+    return wrapped
+
+
+class Case(object):
+    """A request of user, and the status and body of the expected answer. An
+    answer of None is not checked. The body has holds, where it is not
+    empty."""
+    name: str
+    method: str
+    path: str
+    user: str
+    status: int
+    answer: ?str
+    holds: str
+
+    def __init__(self, name: str, method: str, path: str, user: str, status: int, answer: ?str=None, holds: str=""):
+        self.name = name
+        self.method = method
+        self.path = path
+        self.user = user
+        self.status = status
+        self.answer = answer
+        self.holds = holds
+
+
+actor Requests(t: testing.EnvT, schema: yschema.DRoot, layer: ttt.Layer, config: str, cases: list[Case],
+               registry: ?swdev.DeviceRegistry=None, device_log_api: ?swdevlog.DeviceLogApi=None):
+    """Start an HttpServer that lets every user log in, with admin as the
+    recovery user. Write config, the XML of top-level nodes, to layer. Then
+    send cases to the server in turn and check the answers. The records of
+    audit.log for each case, if any, are the output of the test."""
+    _registry = registry if registry is not None else swdev.DeviceRegistry(log_handler=t.log_handler)
+    _audit_log: test_auth.AuditLog = test_auth.AuditLog()
+    var _records: list[str] = []
+    var server: ?swhttp.HttpServer = None
+    var current = 0
+
+    def accept(user: str, password: ?str, pubkey: ?bytes, remote_address: str, remote_port: int, respond: action(bool) -> None):
+        respond(True)
+
+    def has_user(user: str, respond: action(bool) -> None):
+        respond(True)
+
+    def send():
+        c = cases[current]
+        def answered(status: int, headers: dict[str, str], body: bytes):
+            text = body.decode()
+            answer = c.answer
+            content_type = headers.get_def("Content-Type", "")
+            if status != c.status:
+                t.failure(ValueError("{c.name}: status {status} {text}, expected {c.status}"))
+            elif answer is not None and text != answer:
+                t.failure(ValueError("{c.name}: body '{text}', expected '{answer}'"))
+            elif c.holds != "" and c.holds not in text:
+                t.failure(ValueError("{c.name}: body '{text}' does not hold {c.holds}"))
+            elif status == 403 and content_type != "application/json":
+                t.failure(ValueError("{c.name}: Content-Type '{content_type}' of a 403"))
+            else:
+                for line in _audit_log.take():
+                    _records.append("{c.name}: {line}")
+                current += 1
+                if current < len(cases):
+                    send()
+                else:
+                    t.success("\n".join(_records) if len(_records) > 0 else None)
+        headers = {"authorization": swauth.basic_authorization(c.user, "x"), "accept": "application/yang-data+json"}
+        server!.serve(std.http.Request(c.method, c.path, b"1.1", headers, b"", "127.0.0.1", 40000), answered)
+
+    def configured(r: value):
+        if isinstance(r, Exception):
+            t.failure(r)
+        else:
+            send()
+
+    def __startup__():
+        server = swhttp.HttpServer(net.TCPListenCap(net.TCPCap(net.NetCap(t.env.cap))), t.log_handler, _audit_log, schema, schema, layer,
+                                   _registry, accept, has_user, lambda i: schema, lambda i: schema, t.env.random,
+                                   address="127.0.0.1", port=0,
+                                   device_log_api=device_log_api, recovery_user="admin")
+        layer.edit_config(yxml.from_xml(schema, xml.decode("<data>" + config + "</data>"), loose=True), configured)

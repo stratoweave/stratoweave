@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { goto, invalidate } from '$app/navigation';
 
-  import { SOFTWARE, setAccessNode } from '#lib/core/access.svelte.ts';
+  import { DEVICE_LOGS, SOFTWARE, setAccessNode } from '#lib/core/access.svelte.ts';
   import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import ConnectionDot from '#lib/software/ConnectionDot.svelte';
@@ -319,15 +319,16 @@
         </span>
       {/if}
       {#if device !== null && deviceLoad.dumpOn && mayHaveDump(row)}
-        <button
+        <AccessButton
+          node={DEVICE_LOGS}
+          op="read"
           class="btn btn-sm dump"
-          type="button"
           disabled={busy}
           title="What StratoWeave and the device told when the upgrade failed"
           onclick={downloadDump}
         >
           <NavIcon name="download" size={14} />Download debug dump
-        </button>
+        </AccessButton>
       {/if}
     </div>
     <div class="track"><StageChain {row} large /></div>
@@ -452,7 +453,7 @@
     gap: 8px 28px;
   }
 
-  .dump {
+  .facts :global(.dump) {
     margin-left: auto;
   }
 

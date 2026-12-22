@@ -2,11 +2,13 @@
   import { onMount, untrack } from 'svelte';
   import { invalidate } from '$app/navigation';
 
+  import { IMAGES, may, setAccessNode } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { restconfPatchJson } from '#lib/core/restconf/client.ts';
   import { takeNotice } from '#lib/core/notice.ts';
-  import FileDrop from '#lib/core/ui/FileDrop.svelte';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import AccessLink from '#lib/core/ui/AccessLink.svelte';
+  import FileDrop from '#lib/core/ui/FileDrop.svelte';
   import LoadError from '#lib/core/ui/LoadError.svelte';
   import ImageDrive from '#lib/software/ImageDrive.svelte';
   import { addImageFiles } from '#lib/software/image-files.ts';
@@ -18,6 +20,7 @@
 
   let { data }: PageProps = $props();
 
+  setAccessNode(IMAGES);
   const uid = $props.id();
   const URL_BASE_TIP =
     'Devices fetch an image from this URL followed by its file path. In an scp URL the path starts in the login\'s home folder; // after the host starts it at /. A device with the SCP adapter gets its images sent instead.';
@@ -106,17 +109,18 @@
     <h1>Images</h1>
   </div>
   <div class="page-actions">
-    <button
+    <AccessButton
+      op="create"
       class="btn btn-secondary"
-      type="button"
       disabled={!!data.loadError || !tree.filesOn}
       onclick={() => drive?.newFolder()}
     >
       New folder
-    </button>
+    </AccessButton>
     <!-- An upload checks its names against the list, so it needs the list. -->
     <FileDrop
       onfiles={(files) => void addImageFiles(files, data.folder)}
+      route="/images/new"
       bind:dragging
       disabled={!!data.loadError}
       accept={IMAGE_FILE_TYPES}
@@ -151,6 +155,7 @@
         title={URL_BASE_TIP}
         aria-describedby={`${uid}-url-base-tip`}
         value={editingUrlBase ? urlBase : maskPassword(urlBase)}
+        disabled={!may(IMAGES, 'update')}
         onfocus={() => (editingUrlBase = true)}
         onblur={() => (editingUrlBase = false)}
         oninput={(e) => (urlBase = e.currentTarget.value)}
@@ -168,18 +173,19 @@
         aria-invalid={bandwidthError ? 'true' : undefined}
         aria-describedby={`${bandwidthError ? `${uid}-bandwidth-error ` : ''}${uid}-bandwidth-tip`}
         value={bandwidth}
+        disabled={!may(IMAGES, 'update')}
         oninput={(e) => (bandwidth = e.currentTarget.value)}
       />
       <span id={`${uid}-bandwidth-tip`} class="sr-only">{BANDWIDTH_TIP}</span>
     </div>
-    <button
+    <AccessButton
+      op="update"
       class="btn btn-primary"
-      type="button"
       disabled={savingSettings || !!bandwidthError || !(urlBaseChanged || bandwidthChanged)}
       onclick={saveSettings}
     >
       {savingSettings ? 'Saving…' : 'Save'}
-    </button>
+    </AccessButton>
     {#if bandwidthError}
       <small id={`${uid}-bandwidth-error`} class="field__meta field__meta--error bandwidth-error">{bandwidthError}</small>
     {/if}

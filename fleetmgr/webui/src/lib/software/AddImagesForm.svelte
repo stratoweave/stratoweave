@@ -332,6 +332,7 @@
       bind:this={drop}
       label="Add files"
       onfiles={addFiles}
+      route="/images/new"
       bind:dragging
       disabled={saving}
       accept={IMAGE_FILE_TYPES}

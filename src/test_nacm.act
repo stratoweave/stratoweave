@@ -1,5 +1,6 @@
-"""Tests of NACM: nacm.Checker, the start default, and the RESTCONF requests
-and NETCONF sessions of users, with their access records."""
+"""Tests of NACM: nacm.Checker, the start default, and the RESTCONF requests,
+GET /layer requests and NETCONF sessions of users, with the access records of
+the requests and the sessions."""
 
 import std.http
 import std.json
@@ -26,6 +27,8 @@ import netconf_server as swnetconf
 import northbound
 import swyang
 import test_auth
+import test_http_server
+from test_http_server import Case
 import ttt
 import user_list
 
@@ -53,7 +56,7 @@ def _d(name: str) -> ygdata.Id:
 
 
 def _schema() -> yschema.DRoot:
-    return yang.compile([swyang.stratoweave, swyang.users, swyang.ietf_netconf_acm, swyang.ietf_yang_types, DEMO_YANG])
+    return yang.compile([swyang.stratoweave, swyang.users, swyang.api, swyang.ietf_netconf_acm, swyang.ietf_yang_types, DEMO_YANG])
 
 
 def _nacm_xml(body: str) -> str:
@@ -152,7 +155,58 @@ def _test_denied():
         (name="NACM off", config="<enable-nacm>false</enable-nacm>", user="alice", edit=merge_nacm, denied=None),
     ]
     for c in cases:
-        testing.assertEqual(_denial(checker.denied(_nacm(schema, c.config), c.user, c.edit)), c.denied, c.name)
+        testing.assertEqual(_denial(checker.denied(_nacm(schema, c.config), c.user, nacm.edit_operations(c.edit))), c.denied, c.name)
+
+
+def _test_edit_operations():
+    """The access operations that an edit needs on each top-level node."""
+    schema = _schema()
+    both = r'{"demo:device":[{"name":"a"}],"demo:settings":{"mode":"x"}}'
+    settings = r'{"demo:settings":{"mode":"x"}}'
+    cases: list[(name: str, edit: ygdata.Node, operations: dict[str, list[str]])] = [
+        (name="merge", edit=_edit(schema, [], ydata.OP_MERGE, both), operations={"device": ["create", "update"], "settings": ["create", "update"]}),
+        (name="replace", edit=_edit(schema, ["demo:settings"], ydata.OP_REPLACE, settings), operations={"settings": ["create", "update", "delete"]}),
+        (name="remove an entry", edit=_edit(schema, ["demo:device", "a"], ydata.OP_REMOVE, ""), operations={"device": ["delete"]}),
+    ]
+    for c in cases:
+        testing.assertEqual({n.node.name: n.operations for n in nacm.edit_operations(c.edit)}, c.operations, c.name)
+
+
+def _test_denied_operations():
+    """Access operations on one top-level node, exec included. A rule
+    matches exec when its access-operations hold exec or *. Without a rule,
+    default-deny-all denies exec and default-deny-write does not. On other
+    nodes, exec-default decides exec."""
+    schema = _schema()
+    checker = nacm.Checker(schema)
+    device = _d("device")
+    star = OPS + _rule_list("ops", "ops", _rule("all", "<access-operations>*</access-operations><action>permit</action>"))
+    read_only = OPS + _rule_list("ops", "ops", _rule("acm", "<path>/nacm:nacm</path><access-operations>read</access-operations><action>permit</action>"))
+    exec_only = OPS + _rule_list("ops", "ops", _rule("acm", "<path>/nacm:nacm</path><access-operations>exec</access-operations><action>permit</action>"))
+    exec_deny = "<write-default>permit</write-default><exec-default>deny</exec-default>"
+    read_exec = ["read", nacm.EXEC]
+
+    cases: list[(name: str, config: str, user: str, node: ygdata.Id, operations: list[str], denied: ?str)] = [
+        (name="* rule permits exec", config=star, user="alice", node=nacm.NACM, operations=read_exec, denied=None),
+        (name="default-deny-all denies exec", config="", user="alice", node=nacm.NACM, operations=[nacm.EXEC], denied="ietf-netconf-acm:nacm default-deny-all"),
+        (name="read-only rule leaves exec denied", config=read_only, user="alice", node=nacm.NACM, operations=read_exec, denied="ietf-netconf-acm:nacm default-deny-all"),
+        (name="exec rule permits exec", config=exec_only, user="alice", node=nacm.NACM, operations=[nacm.EXEC], denied=None),
+        (name="exec-default permit, write-default deny", config="", user="alice", node=device, operations=[nacm.EXEC], denied=None),
+        (name="exec-default deny", config=exec_deny, user="alice", node=device, operations=read_exec, denied="demo:device exec-default"),
+        (name="default-deny-write does not deny exec", config="", user="alice", node=swauth.USERS, operations=read_exec, denied=None),
+        (name="default-deny-write denies delete", config=exec_deny, user="alice", node=swauth.USERS, operations=["delete"], denied="stratoweave-users:users default-deny-write"),
+    ]
+    for c in cases:
+        testing.assertEqual(_denial(checker.denied(_nacm(schema, c.config), c.user, [(node=c.node, operations=c.operations)])), c.denied, c.name)
+    # The first of the nodes that alice lacks access to
+    nodes = [(node=device, operations=["read"]), (node=swauth.USERS, operations=["delete"]), (node=nacm.NACM, operations=["read"])]
+    testing.assertEqual(_denial(checker.denied(None, "alice", nodes)), "stratoweave-users:users default-deny-write")
+    try:
+        checker.denied(None, "alice", [(node=_d("unknown"), operations=["read"])])
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("No KeyError for a node that the schema does not have")
 
 
 def _test_unreadable():
@@ -229,7 +283,7 @@ def _test_start_default():
     default = nacm.start_default(None, empty)
     if default is not None:
         merge_device = _edit(schema, [], ydata.OP_MERGE, r'{"demo:device":[{"name":"a"}]}')
-        testing.assertTrue(nacm.Checker(schema).denied(default.get_opt_cnt(nacm.NACM), "alice", merge_device) is None)
+        testing.assertTrue(nacm.Checker(schema).denied(default.get_opt_cnt(nacm.NACM), "alice", nacm.edit_operations(merge_device)) is None)
 
 
 def _layer() -> ttt.Layer:
@@ -349,6 +403,20 @@ actor _RestconfNacmActor(t: testing.EnvT, schema: yschema.DRoot, layer: ttt.Laye
     def __startup__():
         layer.edit_config(_config(schema), configured)
         after 10.0: timed_out()
+
+
+proc def _test_layer_nacm(t: testing.EnvT):
+    """GET /layer/<index> needs read on /stratoweave-api:layers, also for the
+    top layer."""
+    cases = [
+        Case("alice may not read the top layer", "GET", "/layer/0", "alice", 403, r'{"error":"Access denied to stratoweave-api:layers"}'),
+        Case("carol reads the top layer", "GET", "/layer/0", "carol", 200, holds='"stratoweave-users:users"'),
+        Case("admin reads the top layer", "GET", "/layer/0", "admin", 200, holds='"stratoweave-users:users"'),
+    ]
+    groups = "<groups><group><name>layers</name><user-name>carol</user-name></group></groups>"
+    rules = groups + _rule_list("layers", "layers", _rule("layers", "<path>/sw-api:layers</path><access-operations>read</access-operations><action>permit</action>"))
+    config = _users_xml("<user><name>alice</name></user>") + _nacm_xml(rules)
+    test_http_server.Requests(t, _schema(), _layer(), config, cases)
 
 
 proc def _test_netconf_nacm(t: testing.AsyncT):

@@ -20,7 +20,7 @@
   }: HTMLButtonAttributes & {
     element?: HTMLButtonElement | null;
     children: Snippet;
-  } & ({ node?: string; op: Exclude<Operation, 'read'>; route?: never } | { node?: never; op?: never; route: PageRouteId }) =
+  } & ({ node?: string; op: Operation; route?: never } | { node?: never; op?: never; route: PageRouteId }) =
     $props();
 
   const pageNode = accessNode();
@@ -40,7 +40,7 @@
     class={[className, 'locked']}
     {...lockedRest}
     aria-disabled="true"
-    title={route ? LOCKED : LOCKED_CHANGE}
+    title={route || op === 'read' ? LOCKED : LOCKED_CHANGE}
   >
     {@render children()}
     <span class="lock"><NavIcon name="lock" size={14} /></span>

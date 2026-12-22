@@ -50,25 +50,16 @@
 - The login lines and the `HTTP response` lines of `http.log` have the
   `address` and `port` of the client. [#903]
 - StratoWeave implements part of NACM, the access control model of NETCONF
-  (RFC 8341), for NETCONF and RESTCONF. NETCONF sessions and RESTCONF
+  (RFC 8341), for NETCONF and the HTTP API, RESTCONF included. Sessions and
   requests read and write as the user who logs in, and the rules in `/nacm`
-  decide what that user may do. StratoWeave adds the `ietf-netconf-acm`
-  module to the top layer of every application. NACM checks reads and
-  writes of data at top-level nodes, with groups, rule lists, `enable-nacm`,
-  `read-default`, `write-default`, the `module-name`, `path` and
-  `access-operations` of a rule, and the `nacm:default-deny-all` and
-  `nacm:default-deny-write` extensions. A rule whose `path` points below a
-  top-level node denies the whole node, and is skipped when it permits.
-  Rules with an `rpc-name` or a `notification-name` are skipped, and
-  subscriptions and their notifications are not checked. A denied write
-  gets `403` over RESTCONF and the error `access-denied` over NETCONF. A
-  read leaves out the top-level nodes that the user may not read. The
-  Access control page of the operations guide has the rules. [#946] [#958]
+  decide which top-level nodes that user may read and change. NETCONF
+  subscriptions are not checked. StratoWeave adds the `ietf-netconf-acm`
+  module to the top layer of every application. The Access control page of
+  the operations guide has the rules. [#946] [#958]
 - When the configuration has no `/nacm`, StratoWeave adds
   `write-default permit` at start. Users then read and write as before,
-  except that only a NACM rule lets a user change `/users`, or read or
-  change `/nacm`. NACM does not check the bootstrap user, which is the
-  recovery session of RFC 8341, or the startup configuration. [#946]
+  apart from a few top-level nodes that need a rule, such as `/users` and
+  `/nacm`. The Access control page has the defaults. [#946]
 - The `NETCONF session accepted` line of `netconf.log` has the `user`, and
   the `address` and `port` of the client. [#958]
 - An app's web UI can have a login page, a `/login.html` in its
@@ -90,13 +81,16 @@
   a `tmf:cfs-service` list, and answers 500 otherwise. Before, a user could
   store a service with an id that leads to any other node, such as `/users`,
   and read the password hashes there.
-- Implement basic (top-level) NACM for transforms managed via TMF service API.
-  The user needs `create` and `update` on `/stratoweave-tmf:tmf-store` and on
-  the top-level node of the service.
 - `GET /device/<name>/debug-dump` sends the debug dump of a device's last
   failed upgrade, `devices/<name>.debug.txt` in the log directory. A
   system that manages the device for another gets the request as for
   `log-entries`.
+- `SysSpec.compile` adds the `stratoweave-api` module, `swyang.api`, to the
+  top layer of every application. Its nodes are for NACM rules on the device
+  routes, the device logs and `GET /layer/<index>`.
+- The rules in `/nacm` also decide who may use the device, image and TMF
+  service routes and `GET /layer/<index>`. Other users get `403`. The Access
+  control page has a table of the routes and the access that each needs.
 
 ### Devices & Adapters
 - A software upgrade that fails or rolls back writes a debug dump,
@@ -474,16 +468,11 @@
   model and release. Its device table filters by model, and the filter
   chips count within the model picked.
 - `nacm.xml` has three roles as NACM rules, for the top's startup files:
-  `admin` reads and changes everything, `operator` reads and changes the
-  campaigns and the schedules and reads the devices and the redundancy
-  groups, and `viewer` reads what `operator` reads. The web UI asks the top
-  what a user may do, `GET /access`, and shows a lock on the pages and
-  buttons that the user may not open or use.
-  NACM does not check the HTTP API next to RESTCONF or NETCONF
-  subscriptions yet, so there an operator or a viewer can still read the
-  image settings, upload image files and resync devices. `just demo`
-  starts with the roles and adds the users `operator` and `viewer`, each
-  with its name as the password.
+  `admin`, `operator` and `viewer`. The Roles section of the Fleet Manager
+  README says what each may do. The web UI asks the top what a user may do,
+  `GET /access`, and shows a lock on the pages and buttons that the user may
+  not open or use. `just demo` starts with the roles and adds the users
+  `operator` and `viewer`, each with its name as the password.
 - The web UI has a Users page, where an admin adds and deletes users and
   sets their role and password. The browser makes the bcrypt hash of a
   password with `bcryptjs`, as `/users` takes no clear text.
@@ -583,12 +572,17 @@
   for the curly-brace format. [#916]
 - The callback of `netconf.Client.list_schemas()` gets the text of the
   YANG library as a third argument, before the error. [#931]
-- Over RESTCONF and NETCONF, only the bootstrap user, or a user that a NACM
-  rule in `/nacm` permits, changes `/users`. Add a rule for the users who
-  manage users. [#946] [#958]
+- Over NETCONF and the HTTP API, only the bootstrap user, or a user that a
+  NACM rule permits, changes `/users` and uses the device routes, the device
+  logs and `GET /layer/<index>`. Add rules for the users who need them; the
+  Access control page has an example, and how to keep the writes of the
+  other users. [#946] [#958]
 - A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
   Set `software/install-protocol` to `netconf` to install over NETCONF.
   [#972]
+- The image routes answer `500` in an app whose top layer has no
+  `/stratoweave-images:images`. Add the `stratoweave-images` module to the
+  top layer to keep them.
 
 ## [26.11] - 2026-11-30
 

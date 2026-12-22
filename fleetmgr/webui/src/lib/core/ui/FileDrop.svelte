@@ -1,9 +1,17 @@
 <script lang="ts">
+  import type { PageRouteId } from '$app/types';
+
+  import { mayOpen } from '#lib/core/access.svelte.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
+
   // A button for the file chooser, and the whole window as a drop target for
   // files. Only the File objects are passed on; nothing here reads their
   // contents.
   interface Props {
     onfiles: (files: File[]) => void;
+    /** The page that takes the files. Without access to it, the button is
+     * locked and a drop does nothing. */
+    route: PageRouteId;
     /** The button's text. */
     label?: string;
     /** True while files that would be taken are dragged over the window. */
@@ -14,7 +22,7 @@
     accept?: string;
   }
 
-  let { onfiles, label = 'Upload images', dragging = $bindable(false), disabled = false, accept }: Props = $props();
+  let { onfiles, route, label = 'Upload images', dragging = $bindable(false), disabled = false, accept }: Props = $props();
 
   let button: HTMLButtonElement | null = $state(null);
   let input: HTMLInputElement | null = $state(null);
@@ -22,6 +30,7 @@
   let depth = 0;
   // A drag that starts in the page, such as an image, can carry Files too.
   let inPage = false;
+  let dropOff = $derived(disabled || !mayOpen(route));
 
   /** For a caller that removed what had focus. */
   export function focus(): void {
@@ -36,22 +45,22 @@
   function enter(event: DragEvent): void {
     if (!carriesFiles(event)) return;
     depth++;
-    dragging = !disabled;
+    dragging = !dropOff;
   }
 
   function leave(event: DragEvent): void {
     if (!carriesFiles(event)) return;
     depth = Math.max(0, depth - 1);
-    dragging = depth > 0 && !disabled;
+    dragging = depth > 0 && !dropOff;
   }
 
   function over(event: DragEvent): void {
     if (!carriesFiles(event)) return;
     depth = Math.max(depth, 1);
-    dragging = !disabled;
+    dragging = !dropOff;
     // Otherwise the browser opens the dropped file in place of the page.
     event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = disabled ? 'none' : 'copy';
+    if (event.dataTransfer) event.dataTransfer.dropEffect = dropOff ? 'none' : 'copy';
   }
 
   function drop(event: DragEvent): void {
@@ -59,7 +68,7 @@
     event.preventDefault();
     depth = 0;
     dragging = false;
-    if (disabled) return;
+    if (dropOff) return;
     // A dropped folder arrives as a file item too.
     const files = [...(event.dataTransfer?.items ?? [])]
       .filter((item) => item.kind === 'file' && !item.webkitGetAsEntry()?.isDirectory)
@@ -85,9 +94,9 @@
   ondrop={drop}
 />
 
-<button bind:this={button} class="btn btn-secondary" type="button" {disabled} onclick={() => input?.click()}>
+<AccessButton bind:element={button} {route} class="btn btn-secondary" {disabled} onclick={() => input?.click()}>
   {label}
-</button>
+</AccessButton>
 <input
   bind:this={input}
   class="file-input"

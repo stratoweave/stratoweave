@@ -15,10 +15,11 @@ import yang
 import yang.gdata as ygdata
 import yang.xml as yxml
 
-import audit
 import nacm
 import nacm_config
 import swyang
+import test_auth
+import test_http_server
 import tmf_api as swtmf_api
 import ttt
 
@@ -36,71 +37,99 @@ NETINFRA_YANG = r"""module netinfra {
       leaf name { type string; }
     }
   }
+  list port {
+    key name;
+    tmf:rfs-service "Port";
+    leaf name { type string; }
+  }
 }"""
 
-# dave may write the TMF nodes. bob is in no group.
+DENIED_STORE = r'{"error":"Access denied to stratoweave-tmf:tmf-store"}'
+DENIED_NETINFRA = r'{"error":"Access denied to netinfra:netinfra"}'
+
+# alice may read the TMF nodes, and dave may write them. bob is in no group.
 RULES = """<nacm xmlns="urn:ietf:params:xml:ns:yang:ietf-netconf-acm">
+<read-default>deny</read-default>
 <groups>
+  <group><name>readers</name><user-name>alice</user-name></group>
   <group><name>writers</name><user-name>dave</user-name></group>
 </groups>
+<rule-list>
+  <name>readers</name>
+  <group>readers</group>
+  <rule><name>tmf-store</name><path>/sw-tmf:tmf-store</path><access-operations>read</access-operations><action>permit</action></rule>
+  <rule><name>netinfra</name><path>/ni:netinfra</path><access-operations>read</access-operations><action>permit</action></rule>
+  <rule><name>port</name><path>/ni:port</path><access-operations>read</access-operations><action>permit</action></rule>
+</rule-list>
 <rule-list>
   <name>writers</name>
   <group>writers</group>
   <rule><name>tmf-store</name><path>/sw-tmf:tmf-store</path><access-operations>read create update delete</access-operations><action>permit</action></rule>
   <rule><name>netinfra</name><path>/ni:netinfra</path><access-operations>read create update</access-operations><action>permit</action></rule>
+  <rule><name>port</name><path>/ni:port</path><access-operations>read</access-operations><action>permit</action></rule>
 </rule-list>
 </nacm>"""
 
 
-pure def _client_from_header(next_handler: proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None) -> proc(http_router.Context, proc(int, dict[str, str], bytes) -> None) -> None:
-    """Stand in for the login middleware of HttpServer. The user is in the
-    x-user header."""
-    def wrapped(ctx: http_router.Context, respond: proc(int, dict[str, str], bytes) -> None):
-        user = ctx.request.headers.get_def("x-user", "")
-        ctx.set("client", audit.Client("http", user, ctx.request.remote_address, ctx.request.remote_port))
-        next_handler(ctx, respond)
-    return wrapped
+def _denied_error(status: int, headers: dict[str, str], data: bytes, denied: str) -> ?str:
+    """Return what differs from a 403 with the JSON body denied."""
+    body = data.decode()
+    content_type = headers.get_def("Content-Type", "")
+    if status != 403 or body != denied or content_type != "application/json":
+        return "status {status} Content-Type '{content_type}' {body}"
+    return None
 
 
 actor _test_service_nacm(t: testing.AsyncT):
-    """A POST of a service writes as the client in the request context. A
-    denied one gets 403 with a JSON body."""
+    """The service requests need read on tmf-store, netinfra and port. A POST
+    of a service writes as the client in the request context. A denied request
+    gets 403 with a JSON body. The test returns the access records."""
     http_root = http_router.Router()
+    audit_log: test_auth.AuditLog = test_auth.AuditLog()
+
+    def _request(method: str, user: str, body: str, on_response: proc(int, dict[str, str], bytes) -> None):
+        http_root.serve(std.http.Request(method, "/tmf-api/ServiceActivationAndConfiguration/v4/service", b"1.1", {"x-user": user}, body.encode(), "127.0.0.1", 40000), on_response)
 
     def _post(user: str, name: str, on_response: proc(int, dict[str, str], bytes) -> None):
         body = r'{"serviceCharacteristic":[{"id":"name","name":"name","valueType":"string","value":"' + name + r'"}],"serviceSpecification":{"id":"/netinfra/router"}}'
-        http_root.serve(std.http.Request("POST", "/tmf-api/ServiceActivationAndConfiguration/v4/service", b"1.1", {"x-user": user}, body.encode(), "127.0.0.1", 40000), on_response)
+        _request("POST", user, body, on_response)
 
     def _on_dave(status: int, headers: dict[str, str], data: bytes):
         body = data.decode()
         if status != 200 or "ams-core-2" not in body:
             t.failure(ValueError("dave: status {status} {body}"))
         else:
-            t.success()
+            t.success("\n".join(audit_log.take()))
 
-    def _on_bob(status: int, headers: dict[str, str], data: bytes):
-        body = data.decode()
-        content_type = headers.get_def("Content-Type", "")
-        if status != 403 or body != r'{"error":"Access denied to netinfra:netinfra"}' or content_type != "application/json":
-            t.failure(ValueError("bob: status {status} Content-Type '{content_type}' {body}"))
+    def _on_alice(status: int, headers: dict[str, str], data: bytes):
+        error = _denied_error(status, headers, data, DENIED_NETINFRA)
+        if error is not None:
+            t.failure(ValueError("alice: {error}"))
         else:
             _post("dave", "ams-core-2", _on_dave)
+
+    def _on_bob(status: int, headers: dict[str, str], data: bytes):
+        error = _denied_error(status, headers, data, DENIED_STORE)
+        if error is not None:
+            t.failure(ValueError("bob: {error}"))
+        else:
+            _post("alice", "ams-core-1", _on_alice)
 
     def _configured(r: value):
         if isinstance(r, Exception):
             t.failure(r)
         else:
-            _post("bob", "ams-core-1", _on_bob)
+            _request("GET", "bob", "", _on_bob)
 
     def __startup__():
         schema = yang.compile([swyang.stratoweave, swyang.ietf_netconf_acm, swyang.ietf_yang_types, swyang.ietf_inet_types,
                                tmf.tmf_yang.ietf_yang_tmf_map, tmf.tmf_yang.swtmf, tmf.tmf_yang.swtmf640, NETINFRA_YANG])
         layer = ttt.Layer("top", ttt.Container({
             nacm.NACM: ttt.Transform(nacm_config.NacmConfig),
-            ygdata.Id("http://stratoweave.org/yang/stratoweave-tmf", "tmf-store"): ttt.Transform(ttt.NoOutput),
+            swtmf_api.TMF_STORE: ttt.Transform(ttt.NoOutput),
             ygdata.Id("http://example.com/netinfra", "netinfra"): ttt.Transform(ttt.NoOutput),
         }), None)
-        http_root.use(_client_from_header)
-        tmf_http = swtmf_api.TmfHttp(http_root, t.log_handler, schema, layer, nacm.Checker(schema))
+        http_root.use(test_http_server.login)
+        tmf_http = swtmf_api.TmfHttp(http_root, audit_log, schema, layer, nacm.Checker(schema))
         await async tmf_http.ready()
         layer.edit_config(yxml.from_xml(schema, xml.decode("<data>" + RULES + "</data>"), loose=True), _configured)

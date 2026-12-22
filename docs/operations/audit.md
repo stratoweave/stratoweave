@@ -1,6 +1,6 @@
 # Audit log
 `audit.log` contains records of logins to the NETCONF and HTTP servers, of
-their sessions, and of NACM checks on reads and writes. See
+their sessions, and of NACM checks on reads, writes and actions. See
 [Logging](run.md#logging) for its directory, level and line format.
 
 ## Records
@@ -12,11 +12,13 @@ their sessions, and of NACM checks on reads and writes. See
 | `Login refused` | `info` | A key is refused. Clients try their keys before a password |
 | `Session started` | `info` | A NETCONF session starts, or a user logs in on the login page of a web UI |
 | `Session ended` | `info` | A NETCONF session closes, or a web UI session ends |
-| `Access permitted` | `info` | A read or a write is permitted, which it always is in the recovery session and when `enable-nacm` is false |
-| `Access denied` | `warning` | A write is denied |
+| `Access permitted` | `info` | A read, a write or an action is permitted, which it always is in the recovery session and when `enable-nacm` is false |
+| `Access denied` | `warning` | A write over NETCONF or RESTCONF is denied, or another HTTP request |
 
 Each read or write over NETCONF or RESTCONF has one access record, and so
-does each service that a user adds over the TMF API.
+does each other HTTP request that needs access to a top-level node; see
+[HTTP API](access.md#http-api). A `POST` of a TMF service has two, one for
+the read and one for the write, unless the read is denied.
 
 ### Keys
 
@@ -28,16 +30,17 @@ does each service that a user adds over the TMF API.
 | `method` | Logins | `password` or `publickey` |
 | `reason` | `Session ended` over HTTP | `logout`, `expired` or `user-removed` |
 | `method` | Access | `nacm`, `nacm-disabled` when `enable-nacm` is false, or `recovery-session` for the [recovery session](access.md#defaults) |
-| `operation` | Access | `read` or `write` |
+| `operation` | Access | `read`, `write`, or `exec` for a resync or an approval |
 | `nodes` | Access | The top-level nodes in the request, as `module:name` |
 | `node` | `Access denied` | The first denied top-level node, as named in the error |
-| `access_operation` | `Access denied` | The denied NACM access operation: `create`, `update` or `delete` |
+| `access_operation` | `Access denied` | The denied NACM access operation: `read`, `create`, `update`, `delete` or `exec` |
 | `rule_list`, `rule` | `Access denied` | The names of the matching rule list and rule in `/nacm` |
-| `default` | `Access denied` | The default that applies when no rule matches: `default-deny-all`, `default-deny-write` or `write-default` |
+| `default` | `Access denied` | The default that applies when no rule matches: `default-deny-all`, `default-deny-write`, `read-default`, `write-default` or `exec-default` |
 
 For a write, `nodes` lists the top-level nodes in the edit. For a read, it
 lists the top-level nodes in the NETCONF filter or the RESTCONF path. A read
-of the whole datastore, or with an empty filter, has no `nodes`.
+of the whole datastore, or with an empty filter, has no `nodes`. For another
+HTTP request, it lists the nodes that the route needs access to.
 
 All records of a NETCONF session, from login to session end, have the
 address and port of its SSH connection. One SSH connection can carry several

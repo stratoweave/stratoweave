@@ -3,8 +3,10 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { goto, invalidate } from '$app/navigation';
 
+  import { IMAGES, LOCKED, LOCKED_CHANGE, may, mayOpen } from '#lib/core/access.svelte.ts';
   import { errorText } from '#lib/core/errors.ts';
   import { makeImageFolder, nameError } from '#lib/core/image-file.ts';
+  import AccessButton from '#lib/core/ui/AccessButton.svelte';
   import ActionMenu, { type MenuItem } from '#lib/core/ui/ActionMenu.svelte';
   import ConfirmDialog from '#lib/core/ui/ConfirmDialog.svelte';
   import Pager, { paginate } from '#lib/core/ui/Pager.svelte';
@@ -100,6 +102,10 @@
   // The folder a drop would move them into; null for none.
   let dropTarget = $state<string | null>(null);
 
+  let mayAdd = $derived(mayOpen('/images/new'));
+  let mayDelete = $derived(may(IMAGES, 'delete'));
+  let mayMove = $derived(may(IMAGES, 'create') && may(IMAGES, 'update') && mayDelete);
+
   let exists = $derived(folder === '' || tree.folders.has(folder));
   let counts = $derived(childCounts(tree));
   let searching = $derived(text.trim() !== '');
@@ -166,6 +172,7 @@
    * they can. Without an image folder the files are elsewhere and would
    * not move with their paths. */
   function moveRefusal(entries: DriveEntry[]): string {
+    if (!mayMove) return LOCKED_CHANGE;
     if (tree.filesOn || entries.length === 0) return '';
     return filesFailed ? 'The image folder could not be read.' : 'The server has no image folder.';
   }
@@ -198,10 +205,16 @@
         ? { label: 'Open', run: () => open(entry) }
         : entry.image
           ? { label: 'Edit', run: () => open(entry) }
-          : { label: 'Add to the image list', run: () => open(entry) },
+          : { label: 'Add to the image list', run: () => open(entry), disabled: !mayAdd, hint: mayAdd ? undefined : LOCKED },
       { label: 'Rename', run: () => startRename(entry), disabled: !!why, hint: why || undefined },
       { label: 'Move to…', run: () => startMove([entry]), disabled: !!why, hint: why || undefined },
-      { label: 'Delete', run: () => openDialog({ kind: 'delete', entries: [entry] }), danger: true }
+      {
+        label: 'Delete',
+        run: () => openDialog({ kind: 'delete', entries: [entry] }),
+        danger: true,
+        disabled: !mayDelete,
+        hint: mayDelete ? undefined : LOCKED_CHANGE
+      }
     ];
     return items;
   }
@@ -549,14 +562,14 @@
             >
               Move to…
             </button>
-            <button
+            <AccessButton
+              op="delete"
               class="btn btn-secondary btn-sm btn-danger-ghost"
-              type="button"
               disabled={!!busy}
               onclick={() => openDialog({ kind: 'delete', entries: selectedRows })}
             >
               Delete
-            </button>
+            </AccessButton>
             <button class="btn btn-ghost btn-sm" type="button" onclick={() => selected.clear()}>Clear</button>
           </div>
         {:else}
@@ -623,7 +636,7 @@
               class:selected={isSelected}
               class:drop={entry.kind === 'folder' && dropTarget === entry.path}
               class:dragged={dragPaths?.includes(entry.path)}
-              draggable={tree.filesOn && !busy ? 'true' : undefined}
+              draggable={tree.filesOn && mayMove && !busy ? 'true' : undefined}
               ondragstart={(e) => dragStart(e, entry)}
               ondragend={dragEnd}
               ondragover={entry.kind === 'folder' ? (e) => dragOver(e, entry.path) : undefined}
@@ -654,9 +667,13 @@
                       {#if entry.image.isDefault}<span class="tag default">default</span>{/if}
                     {:else}
                       <span class="entry-name mono plain" tabindex="-1">{entry.name}</span>
-                      <a class="tag unlisted" href={addHref(entry.path)} title="This file is not in the image list. Add it.">
-                        not listed · add
-                      </a>
+                      {#if mayAdd}
+                        <a class="tag unlisted" href={addHref(entry.path)} title="This file is not in the image list. Add it.">
+                          not listed · add
+                        </a>
+                      {:else}
+                        <span class="tag" title="This file is not in the image list.">not listed</span>
+                      {/if}
                     {/if}
                   </span>
                 </div>
