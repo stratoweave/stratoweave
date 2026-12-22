@@ -2467,6 +2467,156 @@ actor _test_removed_postcheck_is_not_consulted(t: testing.EnvT):
 
 
 
+actor _test_skipped_postchecks_commit(t: testing.EnvT):
+    """skip-postcheck naming the attempt ends the post-checks under way: the
+    run commits, with the verdict skipped and what each check said last. A
+    refusal after the skip changes nothing."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var b_done: ?action(bool, str) -> None = None
+
+    def a(done: action(bool, str) -> None) -> None:
+        done(True, "a ok")
+
+    def b(done: action(bool, str) -> None) -> None:
+        b_done = done
+        dev.get_swmgr().check_progress("postcheck", "b", "1/2 up")
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        d = b_done
+        if d is not None and _pub_detail(oper, "postcheck") == "a: a ok; b: 1/2 up":
+            b_done = None
+            dev.get_swmgr().set_config("camp-1", NEW, False, {}, new_skip_postcheck=0)
+            d(False, "peer down")
+        status = _pub_status(oper)
+        if status == "rolled-back":
+            t.failure(ValueError("skipped post-checks must not roll back"))
+        elif status == "succeeded":
+            testing.assertEqual(["check", "prepare", "install", "commit", "check", "cleanup"],
+                                adapter.calls(), "the skip must commit")
+            testing.assertEqual("skipped", _pub_verdict(oper, "postcheck"), "post-check verdict")
+            testing.assertEqual("a: a ok; b: 1/2 up", _pub_detail(oper, "postcheck"),
+                                "the detail must say what each check said last")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", a)
+        mgr.add_postcheck("b", b)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+
+actor _test_postchecks_skipped_before_they_start_do_not_run(t: testing.EnvT):
+    """skip-postcheck set before the post-checks start: no check runs, and
+    the run commits."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+
+    def a(done: action(bool, str) -> None) -> None:
+        t.failure(ValueError("a skipped post-check must not run"))
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if _pub_status(oper) == "succeeded":
+            testing.assertEqual(["check", "prepare", "install", "commit", "check", "cleanup"],
+                                adapter.calls(), "the skip must commit")
+            testing.assertEqual("skipped", _pub_verdict(oper, "postcheck"), "post-check verdict")
+            testing.assertEqual("a: not run", _pub_detail(oper, "postcheck"), "post-check detail")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", a)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {}, new_skip_postcheck=0)
+
+
+
+actor _test_a_skip_of_another_attempt_is_ignored(t: testing.EnvT):
+    """skip-postcheck naming another attempt leaves the post-checks to
+    decide."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var a_done: ?action(bool, str) -> None = None
+
+    def a(done: action(bool, str) -> None) -> None:
+        a_done = done
+        dev.get_swmgr().check_progress("postcheck", "a", "0/1 up")
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        d = a_done
+        if d is not None and _pub_detail(oper, "postcheck") == "a: 0/1 up":
+            a_done = None
+            dev.get_swmgr().set_config("camp-1", NEW, False, {}, new_skip_postcheck=1)
+            d(True, "1/1 up")
+        if _pub_status(oper) == "succeeded":
+            testing.assertEqual("pass", _pub_verdict(oper, "postcheck"), "the post-check must decide")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", a)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+
+actor _test_a_skip_after_a_refusal_changes_nothing(t: testing.EnvT):
+    """skip-postcheck set after a post-check refused: the run still rolls
+    back."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var skipped = False
+
+    def bad(done: action(bool, str) -> None) -> None:
+        done(False, "peer down")
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if not skipped and _pub_stage(oper) == "rollback":
+            skipped = True
+            dev.get_swmgr().set_config("camp-1", NEW, False, {}, new_skip_postcheck=0)
+        status = _pub_status(oper)
+        if status == "succeeded":
+            t.failure(ValueError("a refused post-check must not commit"))
+        elif status == "rolled-back":
+            testing.assertEqual(["check", "prepare", "install", "rollback"], adapter.calls(),
+                                "no commit after a refusal")
+            testing.assertEqual("fail", _pub_verdict(oper, "postcheck"), "post-check verdict")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", bad)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+
 actor _test_failed_rollback_is_failed(t: testing.EnvT):
     """When the rollback itself fails the run ends failed, not rolled-back."""
 

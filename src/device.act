@@ -194,6 +194,7 @@ VERDICT_NOT_RUN = "not-run"
 VERDICT_RUNNING = "running"
 VERDICT_PASS = "pass"
 VERDICT_FAIL = "fail"
+VERDICT_SKIPPED = "skipped"
 
 # state/job: the jobs the manager reports, and their states.
 JOB_PREPARE = "prepare"
@@ -420,6 +421,10 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
       with nothing activated, which is the whole point of the gate.
     * Any failing post-check triggers a rollback. So does a post-check that
       does not answer within POSTCHECK_TIMEOUT.
+    * skip-postcheck naming the attempt of the run ends its post-checks:
+      the run commits, and the verdict is skipped, with what each check
+      said last. Set before the post-checks, they do not run. After a
+      refusal or the deadline it changes nothing.
     * A failed rollback can leave the device on the release that the run
       installed, uncommitted, and a read would take that for the target. So
       the attempt that the configuration names then, when it is not the
@@ -458,6 +463,8 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
     var attempt: u64 = 0
     # The prepare attempt of the intent: a new value prepares again.
     var prepare_attempt: u64 = 0
+    # The attempt whose post-checks to skip.
+    var skip_postcheck: ?u64 = None
     var allow_staging: bool = False
     var vetoes: dict[str, str] = {}
 
@@ -547,16 +554,20 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         _reconcile()
 
     def set_config(campaign: ?str, target: ?str, staging: bool, veto: dict[str, str],
-                   new_attempt: u64=0, new_prepare_attempt: u64=0) -> None:
+                   new_attempt: u64=0, new_prepare_attempt: u64=0,
+                   new_skip_postcheck: ?u64=None) -> None:
         """Software config from DeviceMetaConfig.software: the campaign whose
         intent this is, the target release name, whether staging may run ahead
-        of the window, the current vetoes keyed by holder, and the attempt and
-        the prepare attempt of the intent. Acts only when one of them changed.
+        of the window, the current vetoes keyed by holder, the attempt and
+        the prepare attempt of the intent, and the attempt whose post-checks
+        to skip. Acts only when one of them changed.
         A new campaign, target, attempt or prepare attempt starts the wait
         before a prepare is tried again over."""
+        skip_postcheck = new_skip_postcheck
         if campaign == upgrade_campaign and target == target_release \
            and staging == allow_staging and veto == vetoes and new_attempt == attempt \
            and new_prepare_attempt == prepare_attempt:
+            _skip_if_wanted()
             return
         if campaign != upgrade_campaign or target != target_release or new_attempt != attempt \
            or new_prepare_attempt != prepare_attempt:
@@ -570,6 +581,7 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         if veto != vetoes:
             vetoes = veto
             _show_vetoes()
+        _skip_if_wanted()
         _reconcile()
 
     def _show_vetoes() -> None:
@@ -1210,6 +1222,9 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         checks_started = _now()
         for n in names:
             pending[n] = True
+        if kind == "postcheck" and len(names) > 0 and _skip_wanted():
+            _postchecks_skipped(_said_last("not run"))
+            return
         if len(names) > 0:
             _show_checks()
         _set_stage(kind)
@@ -1261,17 +1276,21 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         _publish()
 
     def _show_checks() -> None:
-        """Set the round under way running, with what each check said last:
-        its pass, its progress, or "waiting". At is when the round started.
-        Publishes with the next _publish()."""
+        """Set the round under way running, with what each check said last.
+        At is when the round started. Publishes with the next _publish()."""
+        _set_check(checking, VERDICT_RUNNING, _said_last("waiting"), checks_started)
+
+    def _said_last(silent: str) -> str:
+        """What each check of the round said last: its pass, its progress,
+        or silent when it has said nothing."""
         parts: list[str] = []
         for r in sorted(list(pending.keys()) + list(passed.keys())):
             if r in passed:
                 parts.append(_passed_part(r))
             else:
-                text = progress.get_def(r, "waiting")
+                text = progress.get_def(r, silent)
                 parts.append("{r}: {text}")
-        _set_check(checking, VERDICT_RUNNING, "; ".join(parts), checks_started)
+        return "; ".join(parts)
 
     def _passed_part(r: str) -> str:
         """A passed check in a detail: its name, and its reason if it gave one."""
@@ -1339,6 +1358,31 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
             _fail("pre-check failed: {detail}")
         else:
             _start_rollback("post-check failed: {detail}")
+
+    def _skip_wanted() -> bool:
+        """Whether skip-postcheck names the attempt of the run under way, in
+        its campaign at its target."""
+        s = skip_postcheck
+        if s is not None:
+            return s == run_attempt and upgrade_campaign == run_campaign and target_release == run_target
+        return False
+
+    def _skip_if_wanted() -> None:
+        """End the post-checks under way skipped when skip-postcheck names
+        the attempt of the run."""
+        if checking == "postcheck" and _skip_wanted():
+            _postchecks_skipped(_said_last("waiting"))
+
+    def _postchecks_skipped(detail: str) -> None:
+        """End the post-checks skipped, with what each check said last in
+        detail, and commit."""
+        checking = ""
+        decision += 1
+        _log.warning("software: post-checks skipped",
+                     {"device": name, "attempt": run_attempt, "detail": detail})
+        _record_check("postcheck", VERDICT_SKIPPED, detail)
+        _set_stage(STAGE_COMMIT)
+        adapter.commit(_commit_done)
 
     #### commit and rollback ################################################
 
@@ -3054,7 +3098,7 @@ actor DeviceMgr(dev_types: dict[str, DeviceType]={}, env: ?Env=None, name: str, 
                     r = v.reason
                     sw_vetoes[v.holder] = r if r is not None else ""
                 swmgr.set_config(sw.upgrade_campaign, sw.target_release, sw.allow_staging, sw_vetoes,
-                                 sw.attempt, sw.prepare_attempt)
+                                 sw.attempt, sw.prepare_attempt, sw.skip_postcheck)
 
                 if need_new_adapter:
                     new_adapter = _build_adapter(device_type, new_dmc, effective_mock, _log_handler,

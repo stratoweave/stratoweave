@@ -306,6 +306,12 @@
   or what the check last reported with `check_progress()` of the
   `SoftwareManager`. The BGP, interfaces and OSPF checks of the Fleet
   Manager flotillas report what they last read. [#1003]
+- A device's `software/skip-postcheck` names an attempt whose post-checks
+  to skip. While the run of that attempt waits for its post-checks, the
+  run stops waiting and commits, also when a check fails. The post-check
+  verdict is then `skipped`, with what each check said last. Set before
+  the post-checks start, the post-checks do not run. After a post-check
+  failed, it changes nothing.
 
 ### Fleet Manager
 - A fleet device has `software/install-protocol`, which fleetmgr gives to
