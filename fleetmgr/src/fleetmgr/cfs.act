@@ -1319,7 +1319,8 @@ def edit_error(campaign: str, memory: ?CampaignMemory,
                chosen: dict[str, (image: ?str, target: ?str, path: ?str, attempt: u64)],
                locked: set[str],
                failures: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                    finished: int, freed: int)]) -> str:
+                                    started: int, finished: int, freed: int,
+                                    previous_version: ?str, version: ?str, model: ?str)]) -> str:
     """Return why an edit that gives the members of campaign what chosen
     gives them fails, or "" when it does not. memory has the members as the
     last edit took them, marks what the output written last gives each
@@ -1371,7 +1372,8 @@ def campaign_memory(run_since: ?int,
                     chosen: dict[str, (image: ?str, target: ?str, path: ?str, attempt: u64)],
                     locked: set[str],
                     results: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                        finished: int, freed: int)],
+                                        started: int, finished: int, freed: int,
+                                        previous_version: ?str, version: ?str, model: ?str)],
                     request: int) -> ?CampaignMemory:
     """Return the memory of a campaign with the run-since run_since, each
     member as chosen gives it, with whether the campaign keeps its image,
@@ -1393,8 +1395,13 @@ def campaign_memory(run_since: ?int,
             m.status = r.status
             m.stage = r.stage
             m.reason = r.reason
+            if r.started > 0:
+                m.started = u64(r.started)
             m.finished = u64(r.finished)
             m.freed = u64(r.freed)
+            m.previous_version = r.previous_version
+            m.version = r.version
+            m.model = r.model
     if request > 0:
         memory.request = u64(request)
     return memory
@@ -1503,6 +1510,15 @@ def waits_to_prepare(status: ?str, stage: ?str, prepare: ?str) -> bool:
     return False
 
 
+def before_install(status: ?str, stage: ?str) -> bool:
+    """Return True when the counted attempt of a member, with status and
+    stage, still needs its install: it waits, or its run has not come to
+    the install. The device then runs its old release."""
+    if status == "in-progress":
+        return stage == "prepare" or stage == "precheck"
+    return status == "upgrade-needed"
+
+
 def kept_run_since(memory: ?CampaignMemory) -> ?int:
     """Return the run-since in memory, the memory of a campaign, or None."""
     if memory is not None:
@@ -1523,18 +1539,24 @@ def run_since_at(admin_state: str, kept: ?int, now: int) -> ?int:
     return None
 
 
-def result_of(attempt: ?u64, status: ?str, stage: ?str, reason: ?str, finished: ?u64,
-              freed: ?u64) -> ?(attempt: u64, status: str, stage: ?str, reason: ?str,
-                                finished: int, freed: int):
+def result_of(attempt: ?u64, status: ?str, stage: ?str, reason: ?str, started: ?u64,
+              finished: ?u64, freed: ?u64, previous_version: ?str, version: ?str, model: ?str
+              ) -> ?(attempt: u64, status: str, stage: ?str, reason: ?str, started: int,
+                     finished: int, freed: int, previous_version: ?str, version: ?str,
+                     model: ?str):
     """Return the result of a member from the leaves of its entry in the
     campaign's memory or dynstate, or None when the entry has no status. A
-    result without an attempt is for attempt 0, and a result without freed,
-    of a member that the campaign has not freed, has freed 0."""
+    result without an attempt is for attempt 0. A result without started,
+    of a member that was done without a release, has started 0. A result
+    without freed, of a member that the campaign has not freed, has freed
+    0."""
     if status is not None:
         return (attempt=attempt if attempt is not None else u64(0), status=status,
                 stage=stage, reason=reason,
+                started=int(started) if started is not None else 0,
                 finished=int(finished) if finished is not None else 0,
-                freed=int(freed) if freed is not None else 0)
+                freed=int(freed) if freed is not None else 0,
+                previous_version=previous_version, version=version, model=model)
     return None
 
 
@@ -1544,29 +1566,33 @@ def failed_result(status: str) -> bool:
     return status != "succeeded" and status != "up-to-date"
 
 
-def memory_results(memory: ?CampaignMemory) -> dict[str, (attempt: u64, status: str, stage: ?str,
-                                                           reason: ?str, finished: int,
-                                                           freed: int)]:
+def memory_results(memory: ?CampaignMemory
+                   ) -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
+                                   started: int, finished: int, freed: int,
+                                   previous_version: ?str, version: ?str, model: ?str)]:
     """Return the results in memory, the memory of a campaign, by device."""
     out = {}
     if memory is not None:
         for e in memory.member:
-            r = result_of(e.attempt, e.status, e.stage, e.reason, e.finished, e.freed)
+            r = result_of(e.attempt, e.status, e.stage, e.reason, e.started, e.finished, e.freed,
+                          e.previous_version, e.version, e.model)
             if r is not None:
                 out[e.device] = r
     return out
 
 
-def requested_results(dynstate: ?CampaignDynstate) -> dict[str, (attempt: u64, status: str,
-                                                                 stage: ?str, reason: ?str,
-                                                                 finished: int, freed: int)]:
+def requested_results(dynstate: ?CampaignDynstate
+                      ) -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
+                                      started: int, finished: int, freed: int,
+                                      previous_version: ?str, version: ?str, model: ?str)]:
     """Return the results of the freed members in dynstate, the results
     that the campaign's actor asks its transform to keep, by device. An
     entry without freed is no such result (restored_failures())."""
     out = {}
     if dynstate is not None:
         for e in dynstate.result:
-            r = result_of(e.attempt, e.status, e.stage, e.reason, e.finished, e.freed)
+            r = result_of(e.attempt, e.status, e.stage, e.reason, e.started, e.finished, e.freed,
+                          e.previous_version, e.version, e.model)
             if r is not None and r.freed > 0:
                 out[e.device] = r
     return out
@@ -1574,7 +1600,8 @@ def requested_results(dynstate: ?CampaignDynstate) -> dict[str, (attempt: u64, s
 
 pure def restored_failures(dynstate: ?CampaignDynstate
                            ) -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                           finished: int, freed: int)]:
+                                           started: int, finished: int, freed: int,
+                                           previous_version: ?str, version: ?str, model: ?str)]:
     """Return the failures in dynstate of the members that the campaign has
     not freed, by device: the entries without freed whose status is a
     failure (failed_result()), each with freed 0. The campaign's actor saves
@@ -1583,7 +1610,8 @@ pure def restored_failures(dynstate: ?CampaignDynstate
     out = {}
     if dynstate is not None:
         for e in dynstate.result:
-            r = result_of(e.attempt, e.status, e.stage, e.reason, e.finished, e.freed)
+            r = result_of(e.attempt, e.status, e.stage, e.reason, e.started, e.finished, e.freed,
+                          e.previous_version, e.version, e.model)
             if r is not None and r.freed == 0 and failed_result(r.status):
                 out[e.device] = r
     return out
@@ -1591,9 +1619,11 @@ pure def restored_failures(dynstate: ?CampaignDynstate
 
 def standing(i: y_0.software__software__upgrade_campaign_entry,
              results: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                 finished: int, freed: int)]
-             ) -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
-                             freed: int)]:
+                                 started: int, finished: int, freed: int,
+                                 previous_version: ?str, version: ?str, model: ?str)]
+             ) -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, started: int,
+                             finished: int, freed: int, previous_version: ?str, version: ?str,
+                             model: ?str)]:
     """Return the results that stand in campaign i: the results of its
     members that have the attempt of their result, in the order of the
     members. A member that leaves the campaign, or that gets a new attempt,
@@ -1609,7 +1639,8 @@ def standing(i: y_0.software__software__upgrade_campaign_entry,
 
 def kept_results(i: y_0.software__software__upgrade_campaign_entry, memory: ?CampaignMemory
                  ) -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                 finished: int, freed: int)]:
+                                 started: int, finished: int, freed: int,
+                                 previous_version: ?str, version: ?str, model: ?str)]:
     """Return the results in memory, the memory of campaign i, that stand
     in i."""
     return standing(i, memory_results(memory))
@@ -1636,9 +1667,11 @@ def asked_request(dynstate: ?CampaignDynstate) -> int:
 
 def campaign_dynstate(i: y_0.software__software__upgrade_campaign_entry,
                       results: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                          finished: int, freed: int)],
+                                          started: int, finished: int, freed: int,
+                                          previous_version: ?str, version: ?str, model: ?str)],
                       failures: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                           finished: int, freed: int)],
+                                           started: int, finished: int, freed: int,
+                                           previous_version: ?str, version: ?str, model: ?str)],
                       request: int) -> CampaignDynstate:
     """Return the dynstate that asks the transform of campaign i to keep
     results, the results of the freed members, as the request with the
@@ -1648,13 +1681,17 @@ def campaign_dynstate(i: y_0.software__software__upgrade_campaign_entry,
     d = CampaignDynstate(request=u64(request))
     for member in i.device:
         r = results.get(member.name)
-        f = failures.get(member.name)
+        if r is None:
+            r = failures.get(member.name)
         if r is not None:
-            d.result.create(member.name, attempt=r.attempt, status=r.status, stage=r.stage,
-                            reason=r.reason, finished=u64(r.finished), freed=u64(r.freed))
-        elif f is not None:
-            d.result.create(member.name, attempt=f.attempt, status=f.status, stage=f.stage,
-                            reason=f.reason, finished=u64(f.finished))
+            e = d.result.create(member.name, attempt=r.attempt, status=r.status, stage=r.stage,
+                                reason=r.reason, finished=u64(r.finished),
+                                previous_version=r.previous_version, version=r.version,
+                                model=r.model)
+            if r.started > 0:
+                e.started = u64(r.started)
+            if r.freed > 0:
+                e.freed = u64(r.freed)
     return d
 
 
@@ -1785,20 +1822,21 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
     with a new attempt. A run of an earlier attempt or target release that
     is still under way counts in flight until it ends.
 
-    A member's result is the last final status that its device reported
-    for the member's attempt (finals). A status that says nothing new
-    leaves it: a status that is not final, no status, or a state that goes,
-    as when the device's flotilla restarts. device-status shows the result,
+    A member's result is the last final status that its device reported for
+    the member's attempt (finals). A status that says nothing new leaves
+    it: a status that is not final, no status, or a state that goes, as
+    when the device's flotilla restarts. device-status shows the result,
     with the attempt that its device reported with it (runs), and the
-    counters count it. Another target for a member that the campaign has
-    not let prepare or released, such as another image or version, or none
-    when its device leaves the fleet, takes the result away, unless it is a
-    failed rollback or not-started. The actor saves the failures of the
-    members that the campaign has not freed in dynstate (save()). A new
-    actor, as after a restart of fleetmgr, takes them from the dynstate
-    that it is made with, and reports them to the controller before their
-    devices report. device-status then shows the attempt, status, stage and
-    reason of each.
+    counters count it. It also shows the release from before the install,
+    from when the member's run starts. Another target for a member that the
+    campaign has not let prepare or released, such as another image or
+    version, or none when its device leaves the fleet, takes the result
+    away, unless it is a failed rollback or not-started. The actor saves
+    the failures of the members that the campaign has not freed in dynstate
+    (save()). A new actor, as after a restart of fleetmgr, takes them from
+    the dynstate that it is made with, and reports them to the controller
+    before their devices report. device-status then shows the attempt,
+    status, stage, reason and previous-version of each.
 
     The actor marks image-locked each member that it lets prepare or
     releases, in the write that lets or releases it. It also marks the
@@ -1917,18 +1955,25 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
     # The result of each member that the campaign has freed, the truth from
     # the first call to configured, and the results in the memory of the last
     # call to configured that stand.
-    var results: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
-                            freed: int)] = {}
-    var kept: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
-                         freed: int)] = {}
+    var results: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, started: int,
+                            finished: int, freed: int, previous_version: ?str, version: ?str,
+                            model: ?str)] = {}
+    var kept: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, started: int,
+                         finished: int, freed: int, previous_version: ?str, version: ?str,
+                         model: ?str)] = {}
     # The result of each member that the campaign has not freed: the last
     # final status that its device reported for the member's attempt, with
     # when it came. A new actor starts with the failures in its dynstate.
-    var finals: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
-                           freed: int)] = restored_failures(dynstate)
+    var finals: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, started: int,
+                           finished: int, freed: int, previous_version: ?str, version: ?str,
+                           model: ?str)] = restored_failures(dynstate)
     # The failures in the dynstate written last.
-    var saved: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, finished: int,
-                          freed: int)] = restored_failures(dynstate)
+    var saved: dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str, started: int,
+                          finished: int, freed: int, previous_version: ?str, version: ?str,
+                          model: ?str)] = restored_failures(dynstate)
+    # The release that each member's device ran before the install, for the
+    # members that the campaign has not freed.
+    var previous_versions: dict[str, str] = {}
     # When the actor saved the failures last, in milliseconds since the Unix
     # epoch, and whether a save waits for its time.
     var last_save = 0
@@ -2033,9 +2078,11 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
         controller gets None for a device that has not answered the
         campaign. A final status of the member's attempt is the member's
         result (finals), and the controller gets the result in place of a
-        status that says nothing new. A freed member reports its result
-        instead, done at its finished time, or at a later boot, with no
-        prepare, whether or not its device reports."""
+        status that says nothing new. The result also has when the campaign
+        released the member, and the model and the release of its device,
+        now and before the install (previous_versions). A freed member
+        reports its result instead, done at its finished time, or at a later
+        boot, with no prepare, whether or not its device reports."""
         tell_boot(name, at)
         r = results.get(name)
         if r is not None:
@@ -2044,16 +2091,39 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
             ctl.report_prepare(name, None)
             return
         a = counted(name)
-        if a is not None:
+        seen = latest.get(name)
+        if a is not None and seen is not None:
             status = a.status
+            ran = seen.version
+            if ran is not None and before_install(status, a.stage):
+                previous_versions[name] = ran
             if status is not None and fctl.is_final(controller_status(status, a.stage).0):
-                f = finals.get(name)
+                started = ctl.release_time(name)
                 finished = at
-                if f is not None and f.status == status and f.stage == a.stage \
-                   and f.reason == a.reason:
-                    finished = f.finished
-                finals[name] = (attempt=a.number, status=status, stage=a.stage,
-                                reason=a.reason, finished=finished, freed=0)
+                previous = previous_versions.get(name)
+                version = seen.version
+                model = seen.model
+                f = finals.get(name)
+                if f is not None:
+                    # Keep what this report does not tell, as after a
+                    # restart.
+                    if started is None:
+                        started = f.started
+                    if previous is None:
+                        previous = f.previous_version
+                    if version is None:
+                        version = f.version
+                    if model is None:
+                        model = f.model
+                    if f.status == status and f.stage == a.stage and f.reason == a.reason:
+                        finished = f.finished
+                if status == "rolled-back" and previous is not None:
+                    # The device can still report the release that it left.
+                    version = previous
+                finals[name] = (attempt=a.number, status=status, stage=a.stage, reason=a.reason,
+                                started=started if started is not None else 0,
+                                finished=finished, freed=0, previous_version=previous,
+                                version=version, model=model)
                 runs[name] = a
         waits = False
         f = finals.get(name)
@@ -2113,14 +2183,19 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
             r = results.get(d)
             if r is not None:
                 # A freed member shows its result, and nothing that its
-                # device reports.
+                # device reports later.
                 fs = st.device_status.create(d)
                 fs.attempt = r.attempt
                 fs.status = r.status
                 fs.stage = r.stage
                 fs.reason = r.reason
                 fs.freed = u64(r.freed)
+                if r.started > 0:
+                    fs.started = u64(r.started)
                 fs.finished = u64(r.finished)
+                fs.previous_version = r.previous_version
+                fs.version = r.version
+                fs.model = r.model
                 if failed_result(r.status):
                     failed += 1
                 else:
@@ -2174,6 +2249,9 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
                 ds.attempt = f.attempt
                 ds.stage = f.stage
                 ds.reason = f.reason
+                ds.previous_version = f.previous_version
+            elif status == "in-progress":
+                ds.previous_version = previous_versions.get(d)
             ds.status = status if status is not None else "pending"
             observed = latest.get(d)
             if observed is not None:
@@ -2289,7 +2367,8 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
         return set(results.keys())
 
     def failures() -> dict[str, (attempt: u64, status: str, stage: ?str, reason: ?str,
-                                 finished: int, freed: int)]:
+                                 started: int, finished: int, freed: int,
+                                 previous_version: ?str, version: ?str, model: ?str)]:
         """Return the results in finals that are failures (failed_result())."""
         return {name: f for name, f in finals.items() if failed_result(f.status)}
 
@@ -2349,7 +2428,9 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
         save()
 
     def complete_results(t: int) -> dict[str, (attempt: u64, status: str, stage: ?str,
-                                               reason: ?str, finished: int, freed: int)]:
+                                               reason: ?str, started: int, finished: int,
+                                               freed: int, previous_version: ?str,
+                                               version: ?str, model: ?str)]:
         """Return the results of the members that the campaign frees at time
         t: each member that it has not freed, when the campaign is complete.
         It is complete when it runs, has members, the controller is
@@ -2367,7 +2448,9 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
                     done = ctl.done_time_of(name)
                     if f is not None and done >= 0:
                         fresh[name] = (attempt=f.attempt, status=f.status, stage=f.stage,
-                                       reason=f.reason, finished=done, freed=t)
+                                       reason=f.reason, started=f.started, finished=done,
+                                       freed=t, previous_version=f.previous_version,
+                                       version=f.version, model=f.model)
                     else:
                         return {}
         return fresh
@@ -2385,6 +2468,7 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
             results[name] = r
             runs.pop(name)
             finals.pop(name)
+            previous_versions.pop(name)
         request()
         output = _empty_output()
         return True
@@ -2722,6 +2806,9 @@ actor UpgradeCampaignTransform(path: ttt.Path, transaction: ttt.TransformTransac
                    and not controller_status(f.status, f.stage).1:
                     del finals[name]
         runs = {name: r for name, r in runs.items() if name in finals}
+        previous_versions = {name: v for name, v in previous_versions.items()
+                             if name in names and name not in tried_again
+                             and name not in retargeted}
         # After the new targets take results away: only a failure that stays
         # makes a member done.
         info = campaign_members(conf, inventory, os_of, done_members())

@@ -189,3 +189,7 @@ On completion, the campaign records `state/completed`, retains the results
 and releases its devices together. A [retry](failures.md#try-again) after
 completion reserves the failed device again and reopens the campaign.
 If another campaign has reserved the device, the retry is rejected.
+
+Each result keeps the device's model, its version before the upgrade
+(`previous-version`) and its version at the end. Upgrades by other
+campaigns do not change it.

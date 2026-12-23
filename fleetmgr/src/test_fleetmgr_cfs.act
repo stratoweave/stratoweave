@@ -8473,7 +8473,8 @@ def _request_text(d: ?gdata.Node) -> str:
     rows: list[str] = []
     request = InputDynstate.from_gdata(d)
     for e in request.result:
-        r = cfs.result_of(e.attempt, e.status, e.stage, e.reason, e.finished, e.freed)
+        r = cfs.result_of(e.attempt, e.status, e.stage, e.reason, e.started, e.finished, e.freed,
+                          e.previous_version, e.version, e.model)
         if r is not None:
             mark = ""
             if r.freed == 0:
@@ -8823,7 +8824,8 @@ def _completed_text(c: y0_oper.software__software__upgrade_campaign_entry) -> st
 def _result_rows(c: y0_oper.software__software__upgrade_campaign_entry) -> list[str]:
     """Each freed member's device-status as "device status attempt stage
     reason", with " late" when it was freed before it was done, and " live"
-    when it shows anything that its device reports."""
+    when it shows anything else that its device reports than its releases
+    and its model (_release_rows())."""
     rows: list[str] = []
     for name in STACK_DEVICES:
         ds = c.state.device_status.get(name)
@@ -8835,12 +8837,35 @@ def _result_rows(c: y0_oper.software__software__upgrade_campaign_entry) -> list[
                and freed >= finished:
                 late = ""
             live = ""
-            if ds.version is not None or ds.model is not None or len(ds.veto) > 0 \
-               or ds.prepare.state is not None or ds.install.state is not None \
+            if len(ds.veto) > 0 or ds.prepare.state is not None or ds.install.state is not None \
                or ds.precheck.verdict is not None or ds.held is not None:
                 live = " live"
             if freed is not None:
                 rows.append("{name} {ds.status} {ds.attempt} {ds.stage} {ds.reason}{late}{live}")
+    return rows
+
+
+def _release_rows(c: y0_oper.software__software__upgrade_campaign_entry) -> list[str]:
+    """Each member's device-status as "device status previous-version version
+    model", with " started" when it says when the campaign released the
+    member. That time is the one in the plan, when the plan has it."""
+    released: dict[str, u64] = {}
+    for win in c.state.plan.window:
+        for dev in win.device:
+            at = dev.started
+            if at is not None:
+                released[dev.name] = at
+    rows: list[str] = []
+    for name in STACK_DEVICES:
+        ds = c.state.device_status.get(name)
+        if ds is not None:
+            start = ""
+            started = ds.started
+            if started is not None:
+                start = " started"
+                if released.get_def(name, started) != started:
+                    start = " started at {started}, not {released[name]}"
+            rows.append("{name} {ds.status} {ds.previous_version} {ds.version} {ds.model}{start}")
     return rows
 
 
@@ -8853,8 +8878,9 @@ class _Step(object):
       is "" when TTT accepts the edit, and else a part of the error.
     - report: device reports status to the actor of campaign, for the
       intent of tag (campaign when "", none when "-"), target and attempt,
-      with stage and connected, a veto of veto when not "", and a last boot
-      boot seconds after the report when boot is not None.
+      with stage and connected, a veto of veto when not "", a last boot
+      boot seconds after the report when boot is not None, and the platform
+      of a C8000V on version when not "".
     - gone, error: device's state goes; the actor's subscription fails.
     - sync: the actor's subscriptions are in sync, so it decides.
     - hold, release-one: hold the output writes of the actor of campaign,
@@ -8869,8 +8895,8 @@ class _Step(object):
     - config: the configuration is that of the last edit TTT accepted.
     - stored: the database keeps the dynstate want[0] of campaign, as
       _request_text() gives it.
-    - acquired, rows, state, results, requests, row, held, apart, kept,
-      later: check want. apart: device starts seconds after want[0]
+    - acquired, rows, state, results, releases, requests, row, held, apart,
+      kept, later: check want. apart: device starts seconds after want[0]
       finished; with want[1] "boot", seconds after the last boot that a
       report told for want[0]; with want[1] "before the boot", at least
       seconds after want[0] finished, and less than seconds after that
@@ -8890,6 +8916,7 @@ class _Step(object):
     connected: ?bool
     veto: str
     boot: ?int
+    version: str
     seconds: float
     want: list[str]
     complete: bool
@@ -8898,8 +8925,8 @@ class _Step(object):
                  campaigns: list[(str, str, list[(str, str, int, int)], str)],
                  images: list[(str, str, str, int)], group: str, error: str, device: str,
                  status: str, tag: str, attempt: int, target: str, stage: ?str,
-                 connected: ?bool, veto: str, boot: ?int, seconds: float, want: list[str],
-                 complete: bool):
+                 connected: ?bool, veto: str, boot: ?int, version: str, seconds: float,
+                 want: list[str], complete: bool):
         self.kind = kind
         self.campaign = campaign
         self.campaigns = campaigns
@@ -8915,6 +8942,7 @@ class _Step(object):
         self.connected = connected
         self.veto = veto
         self.boot = boot
+        self.version = version
         self.seconds = seconds
         self.want = want
         self.complete = complete
@@ -8924,7 +8952,7 @@ def _step(kind: str, campaign: str="", device: str="", seconds: float=0.0,
           want: list[str]=[], complete: bool=False) -> _Step:
     """A step that is not an edit or a report."""
     return _Step(kind, campaign, [], [], "", "", device, "", "", 0, "17.18.03a", None, None, "",
-                 None, seconds, want, complete)
+                 None, "", seconds, want, complete)
 
 
 def _do_edit(campaigns: list[(str, str, list[(str, str, int, int)], str)],
@@ -8932,15 +8960,15 @@ def _do_edit(campaigns: list[(str, str, list[(str, str, int, int)], str)],
              error: str="") -> _Step:
     """An edit to campaigns, the image list images and group."""
     return _Step("edit", "", campaigns, images, group, error, "", "", "", 0, "17.18.03a", None,
-                 None, "", None, 0.0, [], False)
+                 None, "", None, "", 0.0, [], False)
 
 
 def _do_report(campaign: str, device: str, status: str, attempt: int=0, tag: str="",
                target: str="17.18.03a", stage: ?str=None, connected: ?bool=None,
-               veto: str="", boot: ?int=None) -> _Step:
+               veto: str="", boot: ?int=None, version: str="") -> _Step:
     """What device reports to the actor of campaign."""
     return _Step("report", campaign, [], [], "", "", device, status, tag, attempt, target, stage,
-                 connected, veto, boot, 0.0, [], False)
+                 connected, veto, boot, version, 0.0, [], False)
 
 
 def _a(admin: str, members: list[(str, str, int, int)],
@@ -9155,6 +9183,9 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
                 booted = time.time().unix_s() + boot
                 boots[s.device] = booted
                 state.platform.last_boot = u64(booted)
+            if s.version != "":
+                state.platform.version = s.version
+                state.platform.model = "C8000V"
             a.rfs_received((rfs_name=cfs.flotilla_of(s.device), device_name=s.device), state, None)
             advance()
         elif k == "gone":
@@ -9180,6 +9211,9 @@ actor _StackActor(case: str, steps: list[_Step], fs: file.FS, cap: file.WriteFil
         elif k == "results":
             got = _result_rows(c)
             check(got == s.want, "results {got}")
+        elif k == "releases":
+            got = _release_rows(c)
+            check(got == s.want, "releases {got}")
         elif k == "kept":
             got = c.state.completed
             check(got is not None and got == kept_completed.get(s.campaign),
@@ -9628,13 +9662,20 @@ def _test_campaign_function_leaves_out_freed_members():
     if r1 is not None:
         r1.stage = "rollback"
         r1.reason = "post-check failed"
+        r1.started = u64(25)
+        r1.previous_version = "17.15.4"
+        r1.version = "17.18.3a"
+        r1.model = "C8000V"
     wrapped = cfs.UpgradeCampaign().transform_wrapper(run.to_gdata(), inventory.to_gdata(),
                                                       memory.to_gdata(), request.to_gdata(), None)
     full = cfs.memory_results(InputMemory.from_gdata(wrapped.1))
     testing.assertEqual(["{device} {r.attempt} {r.status} {r.stage} {r.reason} "
-                         + "{r.finished} {r.freed}" for device, r in full.items()],
-                        ["cpe-1 0 rolled-back rollback post-check failed 30 40",
-                         "cpe-2 0 failed None None 30 40"],
+                         + "{r.started} {r.finished} {r.freed} "
+                         + "{r.previous_version} {r.version} {r.model}"
+                         for device, r in full.items()],
+                        ["cpe-1 0 rolled-back rollback post-check failed 25 30 40 "
+                         + "17.15.4 17.18.3a C8000V",
+                         "cpe-2 0 failed None None 0 30 40 None None None"],
                         "every leaf of a result")
     again = cfs.UpgradeCampaign().transform_wrapper(run.to_gdata(), inventory.to_gdata(),
                                                     wrapped.1, request.to_gdata(), wrapped.0)
@@ -9803,6 +9844,143 @@ proc def _test_a_complete_campaign_frees_its_members(t: testing.EnvT):
           _step("acquired", want=[]),
           _step("state", "A", want=["cpe-1 up-to-date freed", "cpe-2 up-to-date freed",
                                     "counted 2 0 0"], complete=True)]),
+    ]
+    _stack_cases(t, cases)
+
+
+proc def _test_a_freed_member_keeps_its_releases(t: testing.EnvT):
+    """device-status shows the release that a member's device ran before
+    its install, from when its run starts, and the release and the model
+    that it has. A freed member keeps them, with when the campaign released
+    it: also when its device then reports another release or its state goes,
+    and after a restart. A member that rolled back has its old release
+    again, also when its device still reports the other one. A member that
+    was up to date has no old release and no start.
+
+    A device whose state goes before the campaign is complete keeps what it
+    reported with its result, and so does a failure through a restart, also
+    when its device then reports that it is up to date. A member whose new
+    attempt starts from another release shows that one. A waiting member
+    that is up to date with a new image has no old release. Of the runs
+    that started before the actor did, only one that has not come to its
+    install tells the old release."""
+    old = "17.15.4"
+    new = "17.18.3a"
+    two = [_m("cpe-1"), _m("cpe-2")]
+    rolled_back = [
+        "cpe-1 succeeded {old} {new} C8000V started",
+        "cpe-2 rolled-back {old} {old} C8000V started",
+        "cpe-3 up-to-date None {new} C8000V"]
+    failed = ["cpe-1 failed {old} {old} C8000V started", "cpe-2 up-to-date None {new} C8000V"]
+    cases: list[(str, list[_Step])] = [
+        ("upgraded, rolled back and up to date",
+         [_do_edit([_a("run", two + [_m("cpe-3")])]),
+          _do_report("A", "cpe-1", "upgrade-needed", version=old),
+          _do_report("A", "cpe-2", "upgrade-needed", version=old),
+          _do_report("A", "cpe-3", "up-to-date", version=new),
+          _step("sync", "A"),
+          _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held", "cpe-3 A 0 held"]),
+          _step("releases", "A", want=["cpe-1 upgrade-needed None {old} C8000V",
+                                       "cpe-2 upgrade-needed None {old} C8000V",
+                                       "cpe-3 up-to-date None {new} C8000V"]),
+          _do_report("A", "cpe-1", "in-progress", stage="install", version=old),
+          _step("releases", "A", want=["cpe-1 in-progress {old} {old} C8000V",
+                                       "cpe-2 upgrade-needed None {old} C8000V",
+                                       "cpe-3 up-to-date None {new} C8000V"]),
+          _do_report("A", "cpe-1", "in-progress", stage="postcheck", version=new),
+          _step("releases", "A", want=["cpe-1 in-progress {old} {new} C8000V",
+                                       "cpe-2 upgrade-needed None {old} C8000V",
+                                       "cpe-3 up-to-date None {new} C8000V"]),
+          _do_report("A", "cpe-1", "succeeded", stage="commit", version=new),
+          _step("acquired", want=["cpe-1 A 0 held", "cpe-2 A 0 free", "cpe-3 A 0 held"]),
+          _step("releases", "A", want=["cpe-1 succeeded {old} {new} C8000V",
+                                       "cpe-2 upgrade-needed None {old} C8000V",
+                                       "cpe-3 up-to-date None {new} C8000V"]),
+          _do_report("A", "cpe-2", "in-progress", stage="rollback", version=new),
+          _do_report("A", "cpe-2", "rolled-back", stage="rollback", version=new),
+          _step("acquired", want=[]),
+          _step("releases", "A", want=rolled_back),
+          _do_report("A", "cpe-1", "up-to-date", tag="B", version="17.18.4"),
+          _step("gone", "A", "cpe-2"),
+          _step("wait", seconds=1.5),
+          _step("releases", "A", want=rolled_back),
+          _step("restart"),
+          _step("releases", "A", want=rolled_back)]),
+        ("its device's state gone",
+         [_do_edit([_a("run", two)]),
+          _do_report("A", "cpe-1", "upgrade-needed", version=old),
+          _do_report("A", "cpe-2", "upgrade-needed", version=old),
+          _step("sync", "A"),
+          _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held"]),
+          _do_report("A", "cpe-1", "succeeded", stage="commit", version=new),
+          _step("acquired", want=["cpe-1 A 0 held", "cpe-2 A 0 free"]),
+          _step("gone", "A", "cpe-1"),
+          _do_report("A", "cpe-2", "succeeded", stage="commit", version=new),
+          _step("acquired", want=[]),
+          _step("releases", "A", want=["cpe-1 succeeded {old} {new} C8000V started",
+                                       "cpe-2 succeeded {old} {new} C8000V started"])]),
+        ("a failure, a restart and a new attempt",
+         [_do_edit([_a("run", two)]),
+          _do_report("A", "cpe-1", "upgrade-needed", version=old),
+          _step("sync", "A"),
+          _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held"]),
+          _do_report("A", "cpe-1", "failed", stage="precheck", version=old),
+          _step("stored", "A", want=["0: cpe-1 0 failed precheck None unfreed"]),
+          _step("restart"),
+          _step("releases", "A", want=["cpe-1 failed {old} None None",
+                                       "cpe-2 pending None None None"]),
+          _do_report("A", "cpe-2", "up-to-date", version=new),
+          _step("sync", "A"),
+          _step("acquired", want=[]),
+          _step("releases", "A", want=failed),
+          _step("restart"),
+          _step("releases", "A", want=failed),
+          _do_edit([_a("run", [_m("cpe-1", attempt=1), _m("cpe-2")])]),
+          _step("releases", "A", want=["cpe-1 pending None None None", failed[1]]),
+          _do_report("A", "cpe-1", "upgrade-needed", attempt=1, version="17.16.1"),
+          _step("sync", "A"),
+          _step("acquired", want=["cpe-1 A 1 free"]),
+          _do_report("A", "cpe-1", "succeeded", attempt=1, stage="commit", version=new),
+          _step("acquired", want=[]),
+          _step("releases", "A", want=["cpe-1 succeeded 17.16.1 {new} C8000V started",
+                                       failed[1]])]),
+        ("a failed rollback, a restart and up to date",
+         [_do_edit([_a("run", two)]),
+          _do_report("A", "cpe-1", "upgrade-needed", version=old),
+          _step("sync", "A"),
+          _step("acquired", want=["cpe-1 A 0 free", "cpe-2 A 0 held"]),
+          _do_report("A", "cpe-1", "failed", stage="rollback", version=new),
+          _step("stored", "A", want=["0: cpe-1 0 failed rollback None unfreed"]),
+          _step("restart"),
+          _do_report("A", "cpe-1", "up-to-date", version=new),
+          _do_report("A", "cpe-2", "up-to-date", version=new),
+          _step("sync", "A"),
+          _step("acquired", want=[]),
+          _step("releases", "A", want=["cpe-1 up-to-date {old} {new} C8000V started",
+                                       "cpe-2 up-to-date None {new} C8000V"])]),
+        ("another image",
+         [_do_edit([_a("plan", [_m("cpe-1")])]),
+          _do_report("A", "cpe-1", "upgrade-needed", version="17.18.4"),
+          _step("sync", "A"),
+          _step("releases", "A", want=["cpe-1 upgrade-needed None 17.18.4 C8000V"]),
+          _do_edit([_a("run", [_m("cpe-1", image=OTHER_IMAGE)])]),
+          _do_report("A", "cpe-1", "up-to-date", target="17.18.04", version="17.18.4"),
+          _step("sync", "A"),
+          _step("acquired", want=[]),
+          _step("releases", "A", want=["cpe-1 up-to-date None 17.18.4 C8000V"])]),
+        ("runs from before the actor",
+         [_do_edit([_a("run", two)]),
+          _do_report("A", "cpe-1", "in-progress", stage="precheck", version=old),
+          _do_report("A", "cpe-2", "in-progress", stage="postcheck", version=new),
+          _step("sync", "A"),
+          _step("releases", "A", want=["cpe-1 in-progress {old} {old} C8000V",
+                                       "cpe-2 in-progress None {new} C8000V"]),
+          _step("wait", seconds=1.5),
+          _do_report("A", "cpe-1", "succeeded", stage="commit", version=new),
+          _do_report("A", "cpe-2", "succeeded", stage="commit", version=new),
+          _step("acquired", want=[]),
+          _step("releases", "A", want=["cpe-1 succeeded {old} {new} C8000V started",
+                                       "cpe-2 succeeded None {new} C8000V started"])]),
     ]
     _stack_cases(t, cases)
 
