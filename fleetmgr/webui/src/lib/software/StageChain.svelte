@@ -8,9 +8,11 @@
     row?: DeviceStatusRow;
     /** Bigger, with the step names under the dots, for one device. */
     large?: boolean;
+    /** The step that runs is failing: it shows as a warning. */
+    failing?: boolean;
   }
 
-  let { row, large = false }: Props = $props();
+  let { row, large = false, failing = false }: Props = $props();
   let view = $derived(row ? stageView(row) : null);
 
   const STATE_TEXT: Record<StepState, string> = {
@@ -18,9 +20,15 @@
     running: 'running',
     failed: 'failed',
     todo: 'not reached',
-    skipped: 'not needed',
+    'not-needed': 'not needed',
+    skipped: 'skipped',
     unknown: 'not known'
   };
+
+  /** A step the run went past: the links on either side of it are done. */
+  function passed(state: StepState): boolean {
+    return state === 'done' || state === 'skipped';
+  }
 
   const ROLLBACK_TEXT: Record<RollbackState, string> = {
     running: 'rolling back',
@@ -55,7 +63,7 @@
     class:large
     role="img"
     aria-label={view.steps
-      .map((s) => `${STEP_LABEL[s.step]} ${STATE_TEXT[s.state]}`)
+      .map((s) => `${STEP_LABEL[s.step]} ${failing && s.state === 'running' ? 'failing' : STATE_TEXT[s.state]}`)
       .concat(view.rollback ? [ROLLBACK_TEXT[view.rollback]] : [])
       .join(', ')}
   >
@@ -64,19 +72,21 @@
         class="cell line"
         class:first={i === 0}
         class:last={i === view.steps.length - 1}
-        class:from-done={i > 0 && view.steps[i - 1].state === 'done'}
-        class:to-done={s.state === 'done'}
+        class:from-done={i > 0 && passed(view.steps[i - 1].state)}
+        class:to-done={passed(s.state)}
         title={title(row!, s.step, s.state)}
       >
         <span class="pin">
-          <span class="dot {s.state}">
+          <span class="dot {s.state}" class:failing>
             {#if s.state === 'failed'}
               <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 3l4 4M7 3l-4 4" /></svg>
+            {:else if failing && s.state === 'running'}
+              <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 2v3.4M5 8h.01" /></svg>
             {/if}
           </span>
         </span>
         {#if large}
-          <span class="name {s.state}">{STEP_LABEL[s.step]}</span>
+          <span class="name {s.state}" class:failing>{STEP_LABEL[s.step]}</span>
         {/if}
       </span>
     {/each}
@@ -218,8 +228,16 @@
     color: var(--sw-accent);
   }
 
+  .name.running.failing {
+    color: var(--sw-warning);
+  }
+
   .name.failed {
     color: var(--sw-danger-text);
+  }
+
+  .name.skipped {
+    color: var(--sw-warning);
   }
 
   /* Five names do not fit side by side on a phone: they shrink and break
@@ -263,9 +281,14 @@
     background: var(--sw-success);
   }
 
-  .dot.skipped {
+  .dot.not-needed {
     border-color: var(--sw-bar-rest);
     background: var(--sw-bar-rest);
+  }
+
+  .dot.skipped {
+    border-color: var(--sw-warning);
+    background: var(--sw-warning);
   }
 
   .dot.unknown {
@@ -278,6 +301,14 @@
     border-color: var(--sw-accent);
     background: var(--sw-accent);
     animation: ring 1.6s var(--sw-ease) infinite;
+  }
+
+  .dot.running.failing {
+    --sw-accent-rgb: var(--sw-warning-rgb);
+    width: var(--dot-failed);
+    height: var(--dot-failed);
+    border-color: var(--sw-warning);
+    background: var(--sw-warning);
   }
 
   .dot.failed {

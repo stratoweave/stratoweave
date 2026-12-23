@@ -41,6 +41,7 @@ Set under `stratoweave-rfs:device=<name>/software`:
 | `upgrade-campaign` | Campaign whose intent this is. The manager answers each attempt at `target-release` in this campaign as an entry of `state/attempt`. |
 | `attempt` | A number, 0 by default. A new value is a new attempt: the manager reads the device again, and runs a failed upgrade again. A run of another attempt that is under way finishes first. |
 | `prepare-attempt` | A number, 0 by default. A new value prepares the target again under a veto with `allow-staging`, also after a prepare that is done or failed. |
+| `skip-postcheck` | An attempt number, absent by default. While the run of that attempt waits for its post-checks, the run stops waiting and commits, also when a check fails. Set before the post-checks start, the post-checks do not run. After a post-check failed, it changes nothing. |
 | `allow-staging` | While a veto holds the install, prepare the target once for each `attempt` and `prepare-attempt`: copy its image to the device ahead of the window. |
 | `install-protocol` | `cli` or `netconf`: how the install operations (add, activate, commit, abort, remove) run on a device that has both a CLI adapter and a NETCONF module for them. Absent: over the CLI. |
 | `uncommitted-release` | `commit` or `leave`: what prepare and install do with another release that the device runs activated and not committed, with no auto-abort timer. Absent: commit it. With `leave`, the upgrade fails and the device stays as it is. |
@@ -72,7 +73,7 @@ check ──> already on target ──> up-to-date
 | prepare | Copy the image to the device. No outage. |
 | pre-checks | Ask every pre-check. A refusal, or no answer within 60 seconds, ends with `failed`. Nothing is activated. |
 | install | Activate the new release. The device reboots. The step ends when the device runs the target. |
-| post-checks | Ask every post-check. A refusal, or no answer in time, starts a rollback. |
+| post-checks | Ask every post-check. A refusal, or no answer in time, starts a rollback. `skip-postcheck` for the attempt ends the step, and the run commits. |
 | commit | Tell the device to keep the new release. Then read the release again and re-read the device config. |
 | cleanup | Remove the software that the device does not run, which makes room for the next upgrade. A failed cleanup leaves the run `succeeded`, with the error in `reason`. |
 | rollback | Go back to the release the device ran before. |
@@ -151,6 +152,15 @@ swmgr.check_progress("postcheck", "my-app", "1/2 sessions established")
 The text shows in the `running` verdict of the round. It is ignored when
 the check is not waited for.
 
+A post-check that refuses after a time of its own can say so when it
+starts, in seconds:
+
+```acton
+swmgr.postcheck_wait("my-app", 600.0)
+```
+
+It shows in the `timeout` of the running post-checks.
+
 The device-health checks in `fleetmgr/src/flotilla/rfs.act`, `bgp`,
 `interfaces` and `ospf`, are working examples.
 
@@ -165,7 +175,7 @@ Published under `stratoweave-rfs:device=<name>/software/state`:
 | `attempt/status` | `unknown`, `up-to-date`, `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back` or `not-started` |
 | `attempt/stage` | The step the attempt's run is in, or the step it ended in |
 | `attempt/reason` | Why the run failed or rolled back, why the release could not be read, or what held the install |
-| `attempt/precheck`, `attempt/postcheck` | `verdict` (`not-run`, `running`, `pass` or `fail`), `detail`, and `at`, the time of the verdict. While the round runs, `detail` has one part per check, `name: text`, with its pass, its last progress or `waiting`, and `at` is when the round started |
+| `attempt/precheck`, `attempt/postcheck` | `verdict` (`not-run`, `running`, `pass`, `fail` or `skipped`), `detail`, and `at`, the time of the verdict. While the round runs, `detail` has one part per check, `name: text`, with its pass, its last progress or `waiting`, and `at` is when the round started. A post-check that `skip-postcheck` skipped is `skipped`, and `detail` has the parts of the round at the skip. A post-check skipped before it started has `not run` in its part. While the post-checks run, `postcheck/timeout` is the most seconds that they take from `at`. Then the run rolls back, unless they all passed |
 | `attempt/job[prepare]` | The attempt's last prepare: `state` (`running`, `done`, `retrying` or `failed`), `release`, `prepare-attempt`, which is the `prepare-attempt` that it ran for, `started`, `ended` and, when it failed, `message`. While it runs, `message` says what the device does, as the adapter reports it, and an adapter that transfers the image sets `progress` in percent of `image-size` and `message` with the bytes |
 | `attempt/job[install]` | The install of the attempt's run, with the same leaves. While it runs, `message` says what the device does, for example `add: extract` or `waiting for the device to boot`. After the install, until the run commits or rolls back, it says when the commit window ends, for example `commit window ends 23:07 UTC` |
 | `veto[holder]` | The vetoes of the configuration, with their `reason`, so that a campaign sees the vetoes of other holders |

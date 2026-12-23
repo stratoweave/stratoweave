@@ -1524,6 +1524,21 @@ def _test_campaign_writes_the_prepare_attempt():
     testing.assertEqual(written, {"cpe-1": u64(2), "cpe-2": u64(1), "cpe-3": u64(0)})
 
 
+def _test_campaign_writes_skip_postcheck():
+    """A member's skip-postcheck goes to its device; a member without one
+    writes none."""
+    inventory = _flat_inventory(["cpe-1", "cpe-2"])
+    campaign = InputCampaign(name="paced", admin_state="run")
+    campaign.device.create("cpe-1", image=IMAGE, skip_postcheck=u64(1))
+    campaign.device.create("cpe-2", image=IMAGE)
+    o = cfs.campaign_config(campaign, inventory, set(), set(), None, set()).to_gdata()
+    written: dict[str, ?u64] = {}
+    for flotilla in y_1.root.from_gdata(o).rfs:
+        for dev in flotilla.device:
+            written[dev.name] = dev.software.skip_postcheck
+    testing.assertEqual(written, {"cpe-1": u64(1), "cpe-2": None})
+
+
 def _test_intent_patch():
     """The patch of a decision changes the veto, allow-staging,
     image-locked and attempt-failed of the members that went in flight or
@@ -1981,7 +1996,7 @@ actor _test_campaign_device_status_verdicts(t: testing.AsyncT):
             post = r.postcheck
             return ("{name} {r.status} {r.stage} ({r.reason}), "
                     + "prepare {prep.state} {prep.release} {prep.started} {prep.ended} ({prep.message}), "
-                    + "pre {pre.verdict} {pre.detail} {pre.at}, post {post.verdict} {post.detail} {post.at}")
+                    + "pre {pre.verdict} {pre.detail} {pre.at}, post {post.verdict} {post.detail} {post.at} {post.timeout}")
         return "{name} missing"
 
     def on_oper(oper: ?y0_oper.software__software__upgrade_campaign_entry) -> None:
@@ -1993,21 +2008,23 @@ actor _test_campaign_device_status_verdicts(t: testing.AsyncT):
         if first is not None:
             if first.precheck.verdict is not None:
                 done = True
-                got = [row(o, "cpe-1"), row(o, "cpe-2"), row(o, "cpe-3"), row(o, "cpe-4")]
+                got = [row(o, "cpe-1"), row(o, "cpe-2"), row(o, "cpe-3"), row(o, "cpe-4"), row(o, "cpe-5")]
                 want = [
                     "cpe-1 rolled-back rollback (post-check failed: rfs-device-health: not back to the baseline), "
                     + "prepare None None None None (None), "
                     + "pre pass rfs-device-health: 1/1 sessions established 2026-10-07T12:00:00Z, "
-                    + "post fail rfs-device-health: not back to the baseline 2026-10-07T12:12:00Z",
+                    + "post fail rfs-device-health: not back to the baseline 2026-10-07T12:12:00Z None",
                     "cpe-2 failed precheck (pre-check failed: did not answer: rfs-device-health), "
                     + "prepare None None None None (None), "
-                    + "pre fail did not answer: rfs-device-health 2026-10-07T12:01:00Z, post not-run None None",
+                    + "pre fail did not answer: rfs-device-health 2026-10-07T12:01:00Z, post not-run None None None",
                     "cpe-3 pending None (None), prepare None None None None (None), "
-                    + "pre None None None, post None None None",
+                    + "pre None None None, post None None None None",
                     "cpe-4 upgrade-needed None (None), "
                     + "prepare failed 17.18.03a 2026-10-07T11:00:00Z 2026-10-07T11:02:10Z "
                     + "(copy failed: no space left on bootflash:), "
-                    + "pre None None None, post None None None",
+                    + "pre None None None, post None None None None",
+                    "cpe-5 in-progress postcheck (None), prepare None None None None (None), "
+                    + "pre None None None, post running bgp: 0/1 sessions 2026-10-07T12:20:00Z 600",
                 ]
                 if got != want:
                     t.failure(ValueError("device-status: {got}"))
@@ -2019,7 +2036,7 @@ actor _test_campaign_device_status_verdicts(t: testing.AsyncT):
             done = True
             t.failure(ValueError(message))
 
-    names = ["cpe-1", "cpe-2", "cpe-3", "cpe-4"]
+    names = ["cpe-1", "cpe-2", "cpe-3", "cpe-4", "cpe-5"]
     campaign = _CampaignProbe(_campaign_path("paced"), lambda c: None, lambda d: None, None, on_oper, None)
 
     def __startup__():
@@ -2053,6 +2070,13 @@ actor _test_campaign_device_status_verdicts(t: testing.AsyncT):
         np.prepare.ended = "2026-10-07T11:02:10Z"
         np.prepare.message = "copy failed: no space left on bootflash:"
         campaign.rfs_received((rfs_name=cfs.flotilla_of("cpe-4"), device_name="cpe-4"), not_prepared, None)
+
+        checking, ch = _attempt_state("in-progress", "paced", "17.18.03a", 0, "postcheck", None)
+        ch.postcheck.verdict = "running"
+        ch.postcheck.detail = "bgp: 0/1 sessions"
+        ch.postcheck.at = "2026-10-07T12:20:00Z"
+        ch.postcheck.timeout = u64(600)
+        campaign.rfs_received((rfs_name=cfs.flotilla_of("cpe-5"), device_name="cpe-5"), checking, None)
 
         # The replay is in. A campaign in plan publishes once it is synced.
         campaign.synced()

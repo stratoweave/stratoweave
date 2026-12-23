@@ -58,7 +58,7 @@
   import { removeMembers, removeText } from '#lib/software/campaign-members.ts';
   import { campaignDeviceHref, campaignHref } from '#lib/software/links.ts';
   import { nameMatcher } from '#lib/software/selection.ts';
-  import { alreadyOnTarget, rollbackFailed } from '#lib/software/stages.ts';
+  import { alreadyOnTarget, rollbackFailed, rollbackLeft } from '#lib/software/stages.ts';
   import {
     CAMPAIGN_LIST_ROOT,
     DATA_ROOT,
@@ -193,6 +193,22 @@
     new Map<string, DeviceStatusRow>((campaign?.deviceStatus ?? []).map((r) => [r.device, r]))
   );
   let held = $derived(heldCounts(campaign?.deviceStatus ?? []));
+  // The rows in a post-check, the first to end first. Apart from the clock,
+  // so that a tick does not go through all rows.
+  let checking = $derived(
+    (campaign?.deviceStatus ?? [])
+      .filter((r) => r.status === 'in-progress' && r.postcheck.verdict === 'running')
+      .sort((a, b) => checkEnd(a) - checkEnd(b))
+  );
+  let failing = $derived(
+    checking.flatMap((r) => {
+      const left = rollbackLeft(r, now);
+      return left === null ? [] : [{ device: r.device, left }];
+    })
+  );
+  function checkEnd(r: DeviceStatusRow): number {
+    return (r.postcheck.at ?? 0) + (r.postcheck.timeout ?? 0);
+  }
   // What the rows split further in the progress line: the counters have
   // failed and held only.
   let rowCounts = $derived({
@@ -770,7 +786,7 @@
       <div class="title">
         <h1>{campaign.name}</h1>
         <AdminStatePill state={campaign.adminState} runSince={campaign.runSince} {completed} {budget} {now} />
-        <AlarmsPill alarms={planAlarms} {held} onheld={showHeld} />
+        <AlarmsPill campaign={campaign.name} alarms={planAlarms} {failing} {held} onheld={showHeld} />
       </div>
       {#if summary}
         <p class="summary">{summary}</p>

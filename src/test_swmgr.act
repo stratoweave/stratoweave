@@ -77,6 +77,14 @@ def _pub_detail(oper: ?ygdata.Node, which: str) -> ?str:
     return None
 
 
+def _pub_timeout(oper: ?ygdata.Node) -> ?u64:
+    """The timeout of the running post-checks of the last attempt."""
+    e = _pub_attempt_entry(oper)
+    if e is not None:
+        return e.postcheck.timeout
+    return None
+
+
 def _pub_stage(oper: ?ygdata.Node) -> ?str:
     """The stage of the last attempt."""
     e = _pub_attempt_entry(oper)
@@ -2462,6 +2470,206 @@ actor _test_removed_postcheck_is_not_consulted(t: testing.EnvT):
         dev.set_update_oper(on_state)
         mgr.add_postcheck("a", silent)
         mgr.remove_postcheck("a")
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+
+actor _test_running_postchecks_show_their_timeout(t: testing.EnvT):
+    """While the post-checks run, the timeout is the most seconds they take:
+    the manager's limit, or the shortest wait of the checks that have not
+    passed. The verdict has none."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var seen: list[str] = []
+    var a_done: ?action(bool, str) -> None = None
+    var b_done: ?action(bool, str) -> None = None
+
+    def a(done: action(bool, str) -> None) -> None:
+        a_done = done
+        dev.get_swmgr().postcheck_wait("a", 30.5)
+
+    def b(done: action(bool, str) -> None) -> None:
+        b_done = done
+        dev.get_swmgr().postcheck_wait("b", 60.5)
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        verdict = _pub_verdict(oper, "postcheck")
+        if verdict is None or verdict == "not-run":
+            return
+        shown = "{verdict} {_pub_timeout(oper)}"
+        if len(seen) == 0 or seen[-1] != shown:
+            seen.append(shown)
+        first = a_done
+        last = b_done
+        if shown == "running 30" and first is not None:
+            a_done = None
+            first(True, "")
+        elif shown == "running 60" and last is not None:
+            b_done = None
+            last(True, "")
+        if _pub_status(oper) == "succeeded":
+            testing.assertEqual(["running 900", "running 30", "running 60", "pass None"], seen)
+            t.success()
+
+    def __startup__():
+        dev.set_update_oper(on_state)
+        dev.get_swmgr().add_postcheck("a", a)
+        dev.get_swmgr().add_postcheck("b", b)
+        dev.get_swmgr().set_adapter(adapter)
+        dev.get_swmgr().set_config("camp-1", NEW, False, {})
+
+
+
+actor _test_skipped_postchecks_commit(t: testing.EnvT):
+    """skip-postcheck naming the attempt ends the post-checks under way: the
+    run commits, with the verdict skipped and what each check said last. A
+    refusal after the skip changes nothing."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var b_done: ?action(bool, str) -> None = None
+
+    def a(done: action(bool, str) -> None) -> None:
+        done(True, "a ok")
+
+    def b(done: action(bool, str) -> None) -> None:
+        b_done = done
+        dev.get_swmgr().check_progress("postcheck", "b", "1/2 up")
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        d = b_done
+        if d is not None and _pub_detail(oper, "postcheck") == "a: a ok; b: 1/2 up":
+            b_done = None
+            dev.get_swmgr().set_config("camp-1", NEW, False, {}, new_skip_postcheck=0)
+            d(False, "peer down")
+        status = _pub_status(oper)
+        if status == "rolled-back":
+            t.failure(ValueError("skipped post-checks must not roll back"))
+        elif status == "succeeded":
+            testing.assertEqual(["check", "prepare", "install", "commit", "check", "cleanup"],
+                                adapter.calls(), "the skip must commit")
+            testing.assertEqual("skipped", _pub_verdict(oper, "postcheck"), "post-check verdict")
+            testing.assertEqual("a: a ok; b: 1/2 up", _pub_detail(oper, "postcheck"),
+                                "the detail must say what each check said last")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", a)
+        mgr.add_postcheck("b", b)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+
+actor _test_postchecks_skipped_before_they_start_do_not_run(t: testing.EnvT):
+    """skip-postcheck set before the post-checks start: no check runs, and
+    the run commits."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+
+    def a(done: action(bool, str) -> None) -> None:
+        t.failure(ValueError("a skipped post-check must not run"))
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if _pub_status(oper) == "succeeded":
+            testing.assertEqual(["check", "prepare", "install", "commit", "check", "cleanup"],
+                                adapter.calls(), "the skip must commit")
+            testing.assertEqual("skipped", _pub_verdict(oper, "postcheck"), "post-check verdict")
+            testing.assertEqual("a: not run", _pub_detail(oper, "postcheck"), "post-check detail")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", a)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {}, new_skip_postcheck=0)
+
+
+
+actor _test_a_skip_of_another_attempt_is_ignored(t: testing.EnvT):
+    """skip-postcheck naming another attempt leaves the post-checks to
+    decide."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var a_done: ?action(bool, str) -> None = None
+
+    def a(done: action(bool, str) -> None) -> None:
+        a_done = done
+        dev.get_swmgr().check_progress("postcheck", "a", "0/1 up")
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        d = a_done
+        if d is not None and _pub_detail(oper, "postcheck") == "a: 0/1 up":
+            a_done = None
+            dev.get_swmgr().set_config("camp-1", NEW, False, {}, new_skip_postcheck=1)
+            d(True, "1/1 up")
+        if _pub_status(oper) == "succeeded":
+            testing.assertEqual("pass", _pub_verdict(oper, "postcheck"), "the post-check must decide")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", a)
+        mgr.set_adapter(adapter)
+        mgr.set_config("camp-1", NEW, False, {})
+
+
+
+actor _test_a_skip_after_a_refusal_changes_nothing(t: testing.EnvT):
+    """skip-postcheck set after a post-check refused: the run still rolls
+    back."""
+
+    def noop_on_reconf(name: str) -> None:
+        pass
+
+    adapter = swmock.MockSoftwareAdapter(t.log_handler, OLD)
+    dev = swdev.DeviceMgr({}, t.env, "test-device", t.log_handler, noop_on_reconf, swdev.SchemaRegistry())
+    var skipped = False
+
+    def bad(done: action(bool, str) -> None) -> None:
+        done(False, "peer down")
+
+    def on_state(oper: ?ygdata.Node) -> None:
+        if not skipped and _pub_stage(oper) == "rollback":
+            skipped = True
+            dev.get_swmgr().set_config("camp-1", NEW, False, {}, new_skip_postcheck=0)
+        status = _pub_status(oper)
+        if status == "succeeded":
+            t.failure(ValueError("a refused post-check must not commit"))
+        elif status == "rolled-back":
+            testing.assertEqual(["check", "prepare", "install", "rollback"], adapter.calls(),
+                                "no commit after a refusal")
+            testing.assertEqual("fail", _pub_verdict(oper, "postcheck"), "post-check verdict")
+            t.success()
+
+    def __startup__():
+        mgr = dev.get_swmgr()
+
+        dev.set_update_oper(on_state)
+        mgr.add_postcheck("a", bad)
         mgr.set_adapter(adapter)
         mgr.set_config("camp-1", NEW, False, {})
 

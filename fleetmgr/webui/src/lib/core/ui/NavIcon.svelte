@@ -21,7 +21,8 @@
     | 'zoom-out'
     | 'logout'
     | 'lock'
-    | 'users';
+    | 'users'
+    | 'warning';
 </script>
 
 <script lang="ts">
@@ -102,5 +103,8 @@
   {:else if name === 'zoom-out'}
     <circle cx="11" cy="11" r="6.5" />
     <path d="m16 16 4.5 4.5M8.5 11h5" />
+  {:else if name === 'warning'}
+    <path d="M12 4 2.8 20h18.4z" />
+    <path d="M12 10v4.5M12 17.2h.01" />
   {/if}
 </svg>

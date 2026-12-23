@@ -45,6 +45,12 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
 }
 
+/** seconds -> "4:05", for a time that counts down. */
+export function formatCountdown(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(s / 60)}:${pad2(s % 60)}`;
+}
+
 /** Seconds after midnight -> "22:00", or "12:07:18" when the value does
  * not sit on a whole minute, so an edit round-trips the model's value. */
 export function formatTimeOfDay(seconds: number): string {

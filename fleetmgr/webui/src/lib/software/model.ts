@@ -89,6 +89,8 @@ interface CampaignMemberJson {
   /** A GET omits the default 0. */
   attempt?: number;
   'prepare-attempt'?: number;
+  /** The attempt whose post-checks the device skips. */
+  'skip-postcheck'?: number;
 }
 
 /** A software upgrade check verdict, relayed from the device as strings. */
@@ -97,6 +99,8 @@ interface CheckResultJson {
   detail?: string;
   /** yang:date-and-time */
   at?: string;
+  /** Of a running post-check: the most seconds it takes from at. */
+  timeout?: number;
 }
 
 /** A job of the device's upgrade run, relayed as strings. */
@@ -467,8 +471,10 @@ export interface Device {
 }
 
 /** running: the round is under way; the detail says what each check sees
- * now, and at is when the round started. */
-export type Verdict = 'not-run' | 'running' | 'pass' | 'fail';
+ * now, and at is when the round started. skipped: an operator skipped the
+ * post-checks and the device committed; the detail says what each check
+ * saw last. */
+export type Verdict = 'not-run' | 'running' | 'pass' | 'fail' | 'skipped';
 
 /** The steps of an upgrade run in order, as software/state/attempt/stage names
  * them. A rollback is not one of them: it follows a failed post-check or
@@ -490,6 +496,9 @@ export interface CheckResult {
   detail: string;
   /** Seconds since the Unix epoch; null when there is no time. */
   at: number | null;
+  /** Of a running post-check: the most seconds it takes from at, before
+   * the device rolls back; null otherwise. */
+  timeout: number | null;
 }
 
 /** null: the device has not run the job for its target. retrying: it
@@ -834,9 +843,14 @@ function parseCounters(state: CampaignStateJson | undefined): CampaignCounters |
 /** An absent check has not run. */
 function parseCheck(json: CheckResultJson | undefined): CheckResult {
   const v = json?.verdict;
-  const verdict: Verdict = v === 'running' || v === 'pass' || v === 'fail' ? v : 'not-run';
+  const verdict: Verdict = v === 'running' || v === 'pass' || v === 'fail' || v === 'skipped' ? v : 'not-run';
   const at = json?.at ? Date.parse(json.at) : NaN;
-  return { verdict, detail: json?.detail ?? '', at: Number.isFinite(at) ? at / 1000 : null };
+  return {
+    verdict,
+    detail: json?.detail ?? '',
+    at: Number.isFinite(at) ? at / 1000 : null,
+    timeout: json?.timeout ?? null
+  };
 }
 
 const JOB_STATES: readonly string[] = ['running', 'done', 'retrying', 'failed'];
@@ -1275,6 +1289,16 @@ export function prepareAgainPatch(campaign: string, member: string, prepareAttem
   return {
     'software:software': {
       'upgrade-campaign': [{ name: campaign, device: [{ name: member, 'prepare-attempt': prepareAttempt + 1 }] }]
+    }
+  };
+}
+
+/** A PATCH merge that skips the post-checks of one member's attempt: the
+ * device commits without waiting for them. */
+export function skipPostcheckPatch(campaign: string, member: string, attempt: number): SoftwarePatchJson {
+  return {
+    'software:software': {
+      'upgrade-campaign': [{ name: campaign, device: [{ name: member, 'skip-postcheck': attempt }] }]
     }
   };
 }

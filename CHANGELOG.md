@@ -306,8 +306,25 @@
   or what the check last reported with `check_progress()` of the
   `SoftwareManager`. The BGP, interfaces and OSPF checks of the Fleet
   Manager flotillas report what they last read. [#1003]
+- A device's `software/skip-postcheck` names an attempt whose post-checks
+  to skip. While the run of that attempt waits for its post-checks, the
+  run stops waiting and commits, also when a check fails. The post-check
+  verdict is then `skipped`, with what each check said last. Set before
+  the post-checks start, the post-checks do not run. After a post-check
+  failed, it changes nothing.
+- While the post-checks of a software upgrade run, `postcheck/timeout` is
+  the most seconds that they take before the device rolls back. A check
+  that has a wait of its own says so with `postcheck_wait()`.
 
 ### Fleet Manager
+- A campaign member has `skip-postcheck`, which the campaign gives to the
+  member's device. The member page of the web UI has a Skip post-check
+  button while the device's post-check runs: the device commits the new
+  release, also when a check fails.
+- When half of the time of a post-check has passed, the web UI warns that
+  it is failing and counts down to the rollback, on the member page, in the
+  campaign's device list and in the campaign's alarms. It no longer shows
+  the end of the commit window while the post-check runs, which is later.
 - A fleet device has `software/install-protocol`, which fleetmgr gives to
   its flotilla. `netconf` makes the device install over NETCONF when it
   also has the IOS XE CLI adapter. Absent, it installs over the CLI. The

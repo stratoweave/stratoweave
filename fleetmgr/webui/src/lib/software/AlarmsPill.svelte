@@ -2,20 +2,30 @@
   import { tick } from 'svelte';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
   import { HELD_KINDS, HELD_KIND_LABEL, type HeldCounts, type HeldKind } from '#lib/software/device-state.ts';
+  import { campaignDeviceHref } from '#lib/software/links.ts';
+  import { rollbackText } from '#lib/software/stages.ts';
 
   // A campaign's alarms as a pill by its state: a bell and how many. A click
-  // opens the alarms, and the held devices by why they are held; each reason
+  // opens the alarms, first the devices whose post-check is failing, and
+  // the held devices by why they are held; each reason
   // shows its devices in the page's device table. The panel sits in the top
   // layer, as ActionMenu's menu does: Escape or a click elsewhere closes it,
   // and focus goes back to the pill.
   interface Props {
+    campaign: string;
     alarms: string[];
+    /** The devices whose post-check is failing, with the seconds until
+     * they roll back, the soonest first. */
+    failing: { device: string; left: number }[];
     held: HeldCounts;
     /** Shows the devices held for a reason. */
     onheld: (kind: HeldKind) => void;
   }
 
-  let { alarms, held, onheld }: Props = $props();
+  let { campaign, alarms, failing, held, onheld }: Props = $props();
+
+  /** How many failing devices the panel lists. */
+  const FAILING_LIMIT = 10;
 
   const id = $props.id();
   let trigger: HTMLButtonElement | null = $state(null);
@@ -25,9 +35,11 @@
   let kinds = $derived(HELD_KINDS.filter((k) => held.byKind.has(k)));
   let heldTotal = $derived([...held.byKind.values()].reduce((sum, n) => sum + n, 0));
   // The alarms, or without any, the held devices.
-  let count = $derived(alarms.length > 0 ? alarms.length : heldTotal);
+  let alarmTotal = $derived(alarms.length + failing.length);
+  let count = $derived(alarmTotal > 0 ? alarmTotal : heldTotal);
   let label = $derived(
     [
+      failing.length > 0 ? `${failing.length.toLocaleString()} post-check${failing.length === 1 ? '' : 's'} failing` : '',
       alarms.length > 0 ? `${alarms.length.toLocaleString()} alarm${alarms.length === 1 ? '' : 's'}` : '',
       heldTotal > 0 ? `${heldTotal.toLocaleString()} device${heldTotal === 1 ? '' : 's'} held` : ''
     ]
@@ -60,6 +72,11 @@
       trigger?.focus();
     }
   }
+
+  // The last alarm went while the panel was open.
+  $effect(() => {
+    if (count === 0 && open) panel?.hidePopover();
+  });
 
   function show(kind: HeldKind): void {
     panel?.hidePopover();
@@ -95,9 +112,17 @@
   tabindex="-1"
   ontoggle={toggled}
 >
-  {#if alarms.length > 0}
+  {#if alarmTotal > 0}
     <p class="kick">Alarms</p>
     <ul class="alarms">
+      {#each failing.slice(0, FAILING_LIMIT) as f (f.device)}
+        <li class="tn">
+          <a class="link" href={campaignDeviceHref(campaign, f.device)}>{f.device}</a>: {rollbackText(f.left)}
+        </li>
+      {/each}
+      {#if failing.length > FAILING_LIMIT}
+        <li>and {(failing.length - FAILING_LIMIT).toLocaleString()} more post-checks failing</li>
+      {/if}
       {#each alarms as alarm, i (i)}
         <li>{alarm}</li>
       {/each}
@@ -182,6 +207,10 @@
     color: var(--sw-warning);
     text-align: left;
     cursor: pointer;
+  }
+
+  a.link {
+    font-weight: 600;
   }
 
   .link:hover {

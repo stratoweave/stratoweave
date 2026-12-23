@@ -52,7 +52,9 @@ With an [IOS XE commit window](../../reference/software-upgrade.md#what-an-insta
 a post-check or commit failure can trigger a rollback. Without one,
 verify the running release and service before deciding how to recover.
 
-The verdict of a check is `not-run`, `running`, `pass` or `fail`.
+The verdict of a check is `not-run`, `running`, `pass` or `fail`. A
+post-check that an operator [skipped](failures.md#skip-a-post-check) has
+the verdict `skipped`.
 
 ## Prepare ahead states
 
@@ -118,7 +120,9 @@ pending.
 ## Plan alarms
 
 Click the bell to see the alarms and holds for this campaign. Each alarm
-lists the affected count and up to five device names.
+lists the affected count and up to five device names. The bell also shows
+each device whose [post-check is failing](failures.md#skip-a-post-check),
+with the time until it rolls back.
 
 | Alarm | Cause and what to do |
 |---|---|
