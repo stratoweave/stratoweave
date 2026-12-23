@@ -312,6 +312,9 @@
   verdict is then `skipped`, with what each check said last. Set before
   the post-checks start, the post-checks do not run. After a post-check
   failed, it changes nothing.
+- While the post-checks of a software upgrade run, `postcheck/timeout` is
+  the most seconds that they take before the device rolls back. A check
+  that has a wait of its own says so with `postcheck_wait()`.
 
 ### Fleet Manager
 - A campaign member has `skip-postcheck`, which the campaign gives to the

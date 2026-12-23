@@ -516,6 +516,11 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
     # round started.
     var progress: dict[str, str] = {}
     var checks_started: str = ""
+    # The most seconds the round takes from its start at checks_began, and
+    # the most each check said it takes, from postcheck_wait.
+    var checks_limit: float = 0.0
+    var checks_began: float = 0.0
+    var waits: dict[str, float] = {}
     # Bumped at every decision, so a late check reply or timer from an earlier
     # step is ignored.
     var decision: int = 0
@@ -651,6 +656,18 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         progress[registrant] = detail
         _show_checks()
         _publish()
+
+    def postcheck_wait(registrant: str, secs: float) -> None:
+        """A post-check that waits for the device refuses secs seconds from
+        now at the latest. It shows in the timeout of the running round.
+        Ignored when the check is not waited for."""
+        if checking != "postcheck" or registrant not in pending:
+            return
+        before = _checks_timeout()
+        waits[registrant] = _monotonic() - checks_began + secs
+        if _checks_timeout() != before:
+            _show_checks()
+            _publish()
 
     def _drop_pending(kind: str, registrant: str) -> None:
         """A registrant removed during its round no longer holds it up."""
@@ -1219,6 +1236,9 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         pending = {}
         passed = {}
         progress = {}
+        waits = {}
+        checks_limit = limit
+        checks_began = _monotonic()
         checks_started = _now()
         for n in names:
             pending[n] = True
@@ -1264,12 +1284,12 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
         silent = ", ".join(sorted(pending.keys()))
         _checks_failed("did not answer: {silent}")
 
-    def _set_check(kind: str, verdict: str, detail: str, at: str) -> None:
+    def _set_check(kind: str, verdict: str, detail: str, at: str, timeout: ?u64=None) -> None:
         e = _answer()
         if kind == "precheck":
             e.precheck = PrecheckResult(verdict, detail, at)
         else:
-            e.postcheck = PostcheckResult(verdict, detail, at)
+            e.postcheck = PostcheckResult(verdict, detail, at, timeout)
 
     def _record_check(kind: str, verdict: str, detail: str) -> None:
         _set_check(kind, verdict, detail, _now())
@@ -1278,7 +1298,17 @@ actor SoftwareManager(name: str, log_handler: logging.Handler, devmgr: DeviceMgr
     def _show_checks() -> None:
         """Set the round under way running, with what each check said last.
         At is when the round started. Publishes with the next _publish()."""
-        _set_check(checking, VERDICT_RUNNING, _said_last("waiting"), checks_started)
+        _set_check(checking, VERDICT_RUNNING, _said_last("waiting"), checks_started, _checks_timeout())
+
+    def _checks_timeout() -> u64:
+        """The most seconds the round takes from its start: its limit, or
+        less when a check that is waited for refuses before that."""
+        most = checks_limit
+        for r in pending.keys():
+            wait = waits.get_def(r, most)
+            if wait < most:
+                most = wait
+        return u64(int(most))
 
     def _said_last(silent: str) -> str:
         """What each check of the round said last: its pass, its progress,

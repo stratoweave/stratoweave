@@ -152,6 +152,15 @@ swmgr.check_progress("postcheck", "my-app", "1/2 sessions established")
 The text shows in the `running` verdict of the round. It is ignored when
 the check is not waited for.
 
+A post-check that refuses after a time of its own can say so when it
+starts, in seconds:
+
+```acton
+swmgr.postcheck_wait("my-app", 600.0)
+```
+
+It shows in the `timeout` of the running post-checks.
+
 The device-health checks in `fleetmgr/src/flotilla/rfs.act`, `bgp`,
 `interfaces` and `ospf`, are working examples.
 
@@ -166,7 +175,7 @@ Published under `stratoweave-rfs:device=<name>/software/state`:
 | `attempt/status` | `unknown`, `up-to-date`, `upgrade-needed`, `in-progress`, `succeeded`, `failed`, `rolled-back` or `not-started` |
 | `attempt/stage` | The step the attempt's run is in, or the step it ended in |
 | `attempt/reason` | Why the run failed or rolled back, why the release could not be read, or what held the install |
-| `attempt/precheck`, `attempt/postcheck` | `verdict` (`not-run`, `running`, `pass`, `fail` or `skipped`), `detail`, and `at`, the time of the verdict. While the round runs, `detail` has one part per check, `name: text`, with its pass, its last progress or `waiting`, and `at` is when the round started. A post-check that `skip-postcheck` skipped is `skipped`, and `detail` has the parts of the round at the skip. A post-check skipped before it started has `not run` in its part |
+| `attempt/precheck`, `attempt/postcheck` | `verdict` (`not-run`, `running`, `pass`, `fail` or `skipped`), `detail`, and `at`, the time of the verdict. While the round runs, `detail` has one part per check, `name: text`, with its pass, its last progress or `waiting`, and `at` is when the round started. A post-check that `skip-postcheck` skipped is `skipped`, and `detail` has the parts of the round at the skip. A post-check skipped before it started has `not run` in its part. While the post-checks run, `postcheck/timeout` is the most seconds that they take from `at`. Then the run rolls back, unless they all passed |
 | `attempt/job[prepare]` | The attempt's last prepare: `state` (`running`, `done`, `retrying` or `failed`), `release`, `prepare-attempt`, which is the `prepare-attempt` that it ran for, `started`, `ended` and, when it failed, `message`. While it runs, `message` says what the device does, as the adapter reports it, and an adapter that transfers the image sets `progress` in percent of `image-size` and `message` with the bytes |
 | `attempt/job[install]` | The install of the attempt's run, with the same leaves. While it runs, `message` says what the device does, for example `add: extract` or `waiting for the device to boot`. After the install, until the run commits or rolls back, it says when the commit window ends, for example `commit window ends 23:07 UTC` |
 | `veto[holder]` | The vetoes of the configuration, with their `reason`, so that a campaign sees the vetoes of other holders |
