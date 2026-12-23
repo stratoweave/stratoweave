@@ -47,7 +47,8 @@ no file under `src/` and are not committed.
 
 ## Ten-flotilla subprocess demo
 
-Start the top:
+The demo uses default credentials on the top and all ten flotillas.
+Start the top from `fleetmgr`.
 
     just demo
 
@@ -164,405 +165,20 @@ Set `FLEETMGR_API` to point these targets at a top node on another address.
 
 ## Campaigns
 
-A campaign acquires its members as soon as it exists, in `plan` and in
-`run`. Each member in the fleet gets the campaign's name, its `attempt`, the
-target release and image URL of its image, and a veto with the holder
-`campaign:NAME`, which holds the install. The member reads the release it
-runs and answers `up-to-date` or `upgrade-needed`. Nothing is installed. A
-member added later, also while the campaign runs, is acquired the same way.
-In `run`, the campaign removes the veto of a member when it releases the
-member in a window, and puts the veto back when the member is done.
+The [Fleet Manager guide](../docs/operations/fleet-manager/index.md) tells operators
+how campaigns work and how to use them:
 
-What an install does to an IOS XE device, by what the device boots and
-runs, is in the IOS XE section of `docs/reference/software-upgrade.md`.
+- [Run a campaign](../docs/operations/fleet-manager/campaigns.md) and
+  [Handle failed devices](../docs/operations/fleet-manager/failures.md)
+- [How Fleet Manager plans a campaign](../docs/operations/fleet-manager/planning.md) covers windows, pace,
+  promises, pause, results and completion
+- [Prepare devices ahead](../docs/operations/fleet-manager/staging.md)
+- [Upgrade redundant devices](../docs/operations/fleet-manager/groups.md)
+- [Statuses, holds and alarms](../docs/operations/fleet-manager/reference.md)
 
-A member's `device-status` shows the attempt that counts for the member.
-Of the attempts that its device reports for the campaign's name, that is
-the one `in-progress`, and else the member's `attempt` for the member's
-target release. Its `attempt` says which one. A member that runs its
-target release already answers `up-to-date`: `succeeded` counts it, and
-`up-to-date` counts it again.
-
-A member's result is the last final status that its device reported for
-the member's attempt. A status that says nothing new leaves the result as
-it is: a status that is not final, no status, or a status that is lost, as
-when the flotilla of a device that failed restarts and the device answers
-`upgrade-needed` again. Only another final status of the attempt, a new
-attempt or removing the member changes the result. So does another image
-or version of its image, or its device leaving the fleet, for a member
-that the campaign has not let prepare or released, unless the result is a
-failed rollback or `not-started`. While a member has a result, its
-`device-status` shows it with the attempt that its device reported with
-it, the counters count it, and the campaign does not release the
-member again. A member without a result whose device has not answered
-shows `pending`, and the counters do not count it.
-
-A restart of fleetmgr keeps the result of each member that failed, rolled
-back or did not start. The campaign saves these failures at most once every
-N seconds, where N is the number of its members in thousands, from 1 to
-30. After the restart, the member keeps its failure, and its
-`device-status` shows the attempt, status, stage and reason. A failure can
-be lost when it comes less than about 2N seconds before fleetmgr stops:
-the campaign can then release that member again in the same attempt. In
-the same way, a failure that an edit takes away less than about N seconds
-before fleetmgr stops can come back: that member then stays failed until
-it gets a new attempt.
-
-A member answers the campaign's target with `upgrade-needed` or a final
-status, and the campaign releases a member only once it answers
-`upgrade-needed`. A member whose status is final while it waits, such as
-one that is up to date, or one that succeeded or failed before it left the
-campaign and joined it again with the same attempt, is done at once: it
-takes no window. A failed one still counts as failed: it counts against
-`failure-budget` and holds its redundancy groups as their `failure-policy`
-says. A member that needs the upgrade waits the group's `min-separation`
-after each other member of its redundancy groups, before or after it in
-the group. It waits from when that member's device last booted, its
-`last-boot` in `state/platform`, or from the end of that member's last
-upgrade that the campaign saw, when that end is later or the device tells
-no boot. A boot that a device tells for a time after it tells it, as from
-a clock that is ahead, counts as the time it tells it. The campaign keeps
-the last boot that the device of each member told, also while the
-device's state is gone, as when its flotilla restarts. For a freed member,
-only a boot later than its `finished` time counts. For a member done at
-once without an upgrade in the run, the boot takes the place of its
-answer or report, for example after a restart of fleetmgr,
-when the campaign did not see its upgrade end: the next member need not
-wait for a device that has run the target for months. Without a boot, the
-next member waits the `min-separation` from the answer of a member that
-is up to date, and each other member waits it from the report of one that
-succeeded or failed before. A member that was done at once, such as one whose
-failure a restart of fleetmgr kept, keeps its done time when it gets a new
-`attempt` or another image or version of its image, or leaves the campaign
-and joins it again, also when it was up to date: the other members of its
-redundancy groups wait the `min-separation` from that time, as from the
-end of an upgrade in the run. A member that shows `pending` or `unknown`
-has not answered. Until it answers, the plan holds the member in its
-window, and the plan's alarms name it. A campaign in `plan` plans again as
-the answers come in. Before the first run, its plan is that of a run that
-starts now, so it shows what `run` would do. A campaign created directly
-in `run` promises its windows in the order its members answer. Create it
-in `plan` first to keep the campaign's order.
-
-The plan gives each member that can start a window of its schedule and
-promises it that window, however far ahead it is. It uses as many windows
-as the members need: the schedules make windows for 730 days from now, or
-from the end of `notification-period` when that is later, and the
-`deadline` ends them earlier. A member that starts in no window gets a
-plan alarm that says why: it fits in no window, it waits behind a member
-of its redundancy group that starts in no window, it cannot start before
-the deadline, it cannot start in the 730 days ahead, it is bound to no
-schedule, or its schedule has no window left.
-
-One campaign at most acquires a device in the fleet, in `plan` and in
-`run`. An edit that makes a second campaign acquire a device fails with
-"Cannot merge leaves with different values at /software/upgrade-campaign".
-To move an acquired device to another campaign, first remove it from its
-campaign, or delete the campaign. Then add it to the other campaign in a
-later edit. A move in one edit fails too. A campaign gives a member that
-is not in the fleet nothing, so two campaigns can name it. The edit that
-adds such a device to the fleet then fails with the same error, while two
-campaigns that have not freed it name it.
-
-A campaign in `run` is complete when every member is done: it has a
-result, also a failure, and it is not in flight. The campaign then frees
-its members, all in one commit: it keeps each member's result in its
-memory and writes nothing more to their devices, so another campaign can
-acquire them, also in the edit that removes them from this one. A freed
-member's `device-status` shows its result, with `freed` and `finished`,
-and nothing that its device reports. The counters count the results, and
-`state/completed` is when the campaign freed its members. Each member that
-is not done keeps the campaign incomplete. A member that cannot start,
-such as one held by `failure-budget`, one that is not in the fleet or one
-with no window before the deadline, keeps it incomplete until an operator
-removes the member or lifts what holds it. Only `run` completes a
-campaign: a campaign in `plan` whose members are all up to date completes
-when it is set to `run`. A restart of fleetmgr keeps the results and frees
-nothing again; the plan then shows the freed members in no window.
-
-A new `attempt` for a freed member whose attempt failed acquires its
-device again, and so does adding a member: the campaign is incomplete
-until that member is done, and then frees it again with its new result.
-Such an edit fails while another campaign has acquired the device. A
-freed member that is removed and added again is acquired again too, and
-is done at once: its device keeps the final status of its attempt. A
-member with a new attempt waits for its freed group-mates by their
-results: behind one that failed in a group that holds, one whose rollback
-failed and one that is down, and for the group's `min-separation` after
-the group-mate, as after any other member.
-Freed failures still count against `failure-budget`. Nothing else
-acquires a freed member again: it keeps its result through a new
-`prepare-attempt`, a pause, and another image or version of its image
-when the campaign has not let it prepare or released it. Removing a freed
-member forgets its result.
-
-Setting a running campaign back to `plan` pauses it. A member in flight
-stops before its install and shows `upgrade-needed`. A member past its
-install finishes. The pause keeps the run: in `plan`, the plan shows what
-the run does when it goes on, and setting the campaign to `run` again
-carries the run on from there. The members that are done keep their start
-and finish, and the other members of their redundancy groups wait the
-`min-separation` after them. The windows promised to the
-waiting members and the order of the promises stay, and so do the
-concurrency, the ramp and the expected pace. A member released before the
-pause that stopped before its install waits again in the window it was
-released in, before the members promised that window after it, and the
-other members of its redundancy groups wait the `min-separation` from when
-it stopped. A member has started its run once it reports `in-progress` for
-the campaign after its release. When the campaign runs again, such a
-member counts in flight and keeps the campaign's veto, also while its
-status is lost, as when its flotilla restarts. So does a member that
-reports `in-progress` after a restart of fleetmgr. It holds a slot and its
-redundancy groups until it is done, or until it stops before its install
-and waits again. After a long pause, the members whose window closed
-meanwhile get the next window of their schedule, in their place in the
-order of the promises: before the members promised that window after them.
-The campaign may raise its concurrency, up to `max-concurrency`, to keep
-the windows it promised. To start a campaign over, delete it and create it
-again.
-
-A change to a running campaign keeps its plan where it can. Once the
-concurrency has risen above `target-concurrency`, it stays there for the
-run: a higher target or a new `max-concurrency` keeps it, capped at the
-new max, and only a lower target starts it over at the new target. An edit
-that takes away a window promised to waiting members before it closes, of
-a schedule's windows or its `utc-offset`, or of the campaign's `deadline`
-or `notification-period`, moves each promise to the window of the schedule
-that has not closed and whose opening is nearest, the later one of two as
-near. So a window moved by less than half a day, or made longer or
-shorter, that closes after the edit keeps its members on their day, in the
-order of their promises; a larger move can put them on the day before or
-after. A freeze that takes away a promised window moves its promises to the
-first window of the schedule after it, not to the day before the freeze.
-A member that keeps a promise but that the plan can start in no
-window stays in its promised window in the plan, and the plan's alarm says
-that it will miss it.
-
-A campaign keeps the image of each member that it has let prepare or
-released, the image's version and the path of the image's file. An edit
-that gives such a member another image, or that changes or removes the
-version of its image in the image list, fails and changes nothing, with
-"upgrade-campaign NAME keeps the image and the release of DEVICES: it has
-let each prepare or released it". An edit that moves or renames the file
-of such a member's image, as the image's `file` gives it, fails the same
-way, with "upgrade-campaign NAME keeps the image file of DEVICES: it has
-let each prepare or released it". A pause and a restart of fleetmgr keep
-this. Until then, a member's image may change: a waiting member keeps its
-window, and the campaign holds it until it answers the new target. A new
-`url-base` in the image list is taken at any time. A member removed from
-the campaign and added again is a new member.
-
-Stopping and running a campaign again does not try its failed members
-again, and neither does removing a member and adding it again: its device
-keeps the final status of its attempt. A member removed while in flight
-stops before its install and answers `upgrade-needed`, so added again it
-waits for a window. To try a member again whose attempt failed, as
-`failure-budget` below counts it, change its `attempt`, for example from 0
-to 1. The member keeps its image. The campaign then takes it as a new
-member: the device reads its release again, and the campaign holds the
-member until it answers the new attempt, and releases it in a window. An
-edit that gives any other member a new attempt fails and changes nothing,
-with "upgrade-campaign NAME gives no new attempt to DEVICES: the attempt of
-each has not failed". To prepare a member again without a new attempt,
-change its `prepare-attempt` instead.
-
-One edit can give a new attempt to several members whose attempt failed,
-freed or not, such as `cpe-0035`, `cpe-0036` and `cpe-0010` in `just
-demo`. The `async` header makes the write return once it commits, as the
-web UI's writes do:
-
-    curl -u admin:admin -X PATCH -H "Content-Type: application/yang-data+json" \
-      -H "async: true" -d '{"software:software": {"upgrade-campaign": [
-        {"name": "fleet-upgrade", "device": [{"name": "cpe-0035", "attempt": 1},
-          {"name": "cpe-0036", "attempt": 1}, {"name": "cpe-0010", "attempt": 1}]}]}}' \
-      http://127.0.0.1:18200/restconf/data
-
-With `failure-budget`, a campaign stops its releases when too many members
-fail. The budget is a percent of the members the campaign has, rounded
-down to whole devices: at 0.5, 5 of 1000 members may fail, and at 1, none
-of 50. A member has failed while its result is `failed`, `rolled-back` or
-`not-started`, as the `failed` counter counts it. A pause and a restart of
-fleetmgr keep the count. When more members have failed than the budget, no
-member starts or prepares: the members in flight finish, the others keep
-their windows, and the plan's alarm says "N device(s) failed, more than
-the failure budget of M: no more devices start". To go on, raise or remove
-the budget, or give failed members a new attempt or remove them. A member
-with a new attempt no longer counts as failed. Each member removed also
-makes the budget smaller: at 2 percent, 3 failed members of 100 stop the
-releases, and 2 of 99 still do.
-
-A member is down while its flotilla is not connected to it, or while the
-top is not connected to its flotilla. A member that has not connected
-since fleetmgr started is not down: the campaign holds it until it
-answers. The campaign holds a member that waits while it is down. It
-starts when it is back up, in its window if the window still fits, so a
-dead flotilla holds only its own members. When the top connects to a
-flotilla again, its members are up at once, with the states they had
-before, until the flotilla sends new ones. A member that the campaign
-releases then reports `unknown` while its device is not connected yet, and
-starts its run when the device connects. Its run waits as a run that waits
-to prepare again does: past the last start that fits its window, the
-campaign puts its veto back, and the member waits for its next window. A
-member that goes down while it upgrades, as in the reboot of its upgrade,
-keeps its slot, and the plan's alarm names it when it is still down after
-its expected end. So does a member that started its run and then has no
-status, as when its flotilla restarts: the plan's alarm names it when it
-still has no status after its expected end. Neither a pause nor a veto of
-another holder frees the slot of such a member, and the campaign refuses a
-new `attempt` while the member's attempt has not failed: only removing the
-member, or its device from the fleet, frees its slot. When the window of a
-held member closes, the member gets the next window of its schedule, and
-the plan's alarm names it until it starts. Each held member's
-`device-status` says why in `held`, and `held-by` names the device or the
-flotilla that holds it. The state's `held` counts them.
-
-The plan estimates a member's upgrade from the software type of the `os`
-of its platform, such as `ios-xe`, as its flotilla picks it. The campaign
-keeps the last `os` that each device reported, also while the device
-reports none, as after a restart of its flotilla. A member that is not in
-the fleet, whose device has not reported an `os`, or whose `os` has no
-software type, has no estimate: the plan puts it in no window, holds it as
-`not-in-fleet`, `no-platform` or `no-software-type`, and the plan's alarm
-names it. The member joins the plan when its device reports an `os` with
-a software type, or an edit adds the device to the fleet.
-
-A member whose prepare fails in its window for a transient reason, such as
-a connection that drops during the copy, does not fail. Its run waits,
-`in-progress` at the stage `prepare`, and its device tries the prepare
-again, as it tries a prepare ahead that is `retrying`, below. The wait
-does not count against `failure-budget`, and the upgrade gives no sample
-of the expected pace. Once a try that starts then no longer has the time
-that `close-margin` asks for left in its window, the campaign puts its
-veto back: the run stops before its install, and the member waits for its
-next window. An install that fails still fails the run.
-
-The campaign also holds a member whose device has a veto of another
-holder than the campaign, for example a service health check that holds
-the device while its redundant peer has not converged. `device-status`
-shows the device's vetoes, and the member is held as `vetoed`, with the
-veto's holder in `held-by`. The members after it in its redundancy groups
-are held behind it as `group-vetoed`, and the plan's alarms name both. It
-starts when the veto goes. A member that gets such a veto after its
-release waits again, unless it has started its run: a veto never stops an
-install, and the member keeps its slot, also while its status is lost. A
-member that a veto stops before its install waits again too, and the
-other members of its redundancy groups wait the `min-separation` from
-when it stopped.
-
-A redundancy group's `failure-policy` says what a failed member does to
-the other members. With `continue`, the default, a member that failed or
-rolled back holds them only until it is done and up again; they then wait
-the group's `min-separation` after it. A member whose rollback
-failed holds them until an operator acts, as all failures do with
-`hold`. So does a member that shows `not-started`, with the failed
-attempt in its `reason`: the run of another attempt on its device failed
-its rollback, so the device may run the release that run installed,
-uncommitted, and the member's attempt does not start. It counts as failed
-until it has another attempt.
-
-With `notification-period`, in days, a campaign uses only the windows that
-open that long or more after its `run-since`, so that the customers of its
-members can be told about their window in time. `run-since` is in the
-campaign's state: the time it first went to `run`. A pause and a restart of
-fleetmgr keep it, and deleting the campaign clears it. Before the first run,
-the plan counts from now. A window that opens earlier is left out, also when
-it closes later, and a campaign without a schedule opens its window at the
-end of the period. The prepares spread over the period, because the first
-window that the campaign uses is their deadline when they fit before it. A
-member added later gets no notice of its own: it gets the first window that
-the campaign uses. Raising `notification-period` during a run takes windows
-away: the members released in them keep them, and the others get the next
-window that is left.
-
-With `allow-staging`, a campaign in `run` lets each member that needs the
-upgrade, and that the plan gives a window, prepare once before its window:
-the device copies its image, with no outage, while the campaign's veto
-holds the install. The first member prepares as soon as the settings below
-let it. The others follow, as far apart as their deadlines and the
-bandwidth cap allow. In a campaign of thousands of members, the members
-whose turns fall in the same few seconds, up to 30, start together.
-
-Three settings say when the members may prepare. With
-`prepare-before-first-window`, on by default, a member prepares before the
-campaign's first window opens, by its opening less `close-margin` percent
-of its expected prepare time: 195 s at the IOS XE estimate of 130 s and
-the default 150. Once the first window opens, it stays the campaign's
-first window, also after it closes. The members of the earliest windows go
-first; with `prepare-during-windows`, a member with a longer expected
-prepare time can go before them. Without `prepare-before-first-window`, a
-member promised the first window cannot prepare, and the plan's alarm
-names it. A member that does not fit before the first window under the cap
-prepares between windows, by the opening of its own window less that
-margin. Absent, `prepare-between-windows` is on, and `state/plan` shows
-whether a member prepares between windows: one that does not fit before
-the first window, or one that was let before it and had not begun when it
-opened. Set to false, no member prepares between windows, nor in the time
-before each close that the longest expected prepare time needs at
-`close-margin`, and without `prepare-during-windows` the plan's alarm
-names the members that do not fit before the first window. With
-`prepare-during-windows`, off by default, the members may also prepare
-while a window is open, each still before its own window. Without it, no
-member prepares while any window of the campaign is open, a window that
-still holds a member in flight included, nor in the time before each
-opening that the longest expected prepare time needs at `close-margin`, so
-no copy is planned to run into a window.
-
-A prepare uses the size of its image divided by its expected prepare time,
-and none when its image has no size. `prepare-max-bandwidth` caps the sum
-over the prepares that run, in bits per second. Without it, the campaign
-takes `prepare-max-bandwidth` of the image list: what the image server
-gives to prepares, 1 Gbit/s by default. Each campaign keeps under its own
-cap. The turns stay evenly spread, and a turn that the cap holds comes
-later; a prepare that alone uses more than the cap runs alone.
-`state/plan` has the settings in effect, the cap, the bandwidth over time
-in `prepare-bandwidth`, and its peak.
-
-The turns stay put. A member that waits to prepare keeps its
-`prepare-start` when other members join, leave, go down or answer late: a
-new member takes the middle of the widest time between two turns that the
-cap allows. Only a turn that passed, as after a pause or a hold of
-`failure-budget`, one that a moved window puts after the member's
-deadline, or one that the cap no longer allows, moves. Of the members
-whose turns passed, one goes at once when that leaves the widest gap, and
-the others take new turns between the turns kept. Changing a setting or
-the cap during a run gives the waiting members new turns.
-
-In `plan` nothing is copied: the plan shows each member's `prepare-start`
-in the run as it would go on now, or before the first run in a run that
-starts now, and `prepare-concurrency`, the most copies at once.
-`device-status` shows each member's `prepare`, and `preparing` and
-`prepared` count the members that wait for their release. The plan's
-alarms name the members that cannot prepare before their window opens and
-the members that wait for their window after a failed prepare. A prepare
-that fails for a transient reason, such as a device that is not
-connected, is `retrying`: the device tries it again, after a minute, then
-twice as long each time up to 5 minutes, and at once when it connects or
-is let again. The member stays let until its window opens. Its prepare
-counts from now while it is retrying, and from when it runs again. A
-prepare that fails for any other reason needs a person: the member is not
-let again until its `prepare-attempt` changes. Turning `allow-staging`
-off, or setting the campaign to `plan`, stops the prepares; a copy that
-runs finishes. A member that was let and has not prepared stops being let
-when a window opens in which it may not prepare, a window closes while
-`prepare-between-windows` is false, the campaign pauses or a hold of
-`failure-budget` begins, and is let again, with its first `prepare-start`,
-once it may prepare: after the window closes, when the campaign runs
-again, or when the hold ends. Its prepare counts from then. After its
-deadline it is not let again, and the alarm names it. A member let that
-has not begun its prepare a debounce after it was let, or that retries
-it, is named in the alarm once its deadline has passed, and stays let. A
-member that prepared is not let prepare again until its `prepare-attempt`
-changes, as below. The upgrade in the window still copies the image
-again, so windows are not shorter.
-
-To prepare a member again, as after a failed prepare, change its
-`prepare-attempt`, for example from 0 to 1. In `run`, the campaign lets
-it prepare at once, as soon as `prepare-max-bandwidth` allows, also after
-its deadline, and the member keeps its first `prepare-start`. It is not
-let while it is down, in a pause, inside a time in which no member may
-prepare, or once its window has opened: then the upgrade in the window
-copies the image. Without `prepare-during-windows`, all the time from its
-deadline to its window is a time in which no member may prepare.
+The descriptions in `spec/yang/cfs/software.yang` give the exact rules of
+each campaign setting and state leaf. What an install does to an IOS XE
+device is in the IOS XE section of `docs/reference/software-upgrade.md`.
 
 ## Web UI
 
@@ -596,7 +212,7 @@ in the `fleetmgr` binary (`derived_modules` in `Build.act`), so with
 `just demo` running the UI is at http://127.0.0.1:18200/. The top's login
 page asks for a login: `admin`/`admin`, the bootstrap user that `just demo`
 starts the top with, `operator`/`operator` or `viewer`/`viewer`; see
-[Roles](#roles) and
+[Users and roles](../docs/operations/fleet-manager/running.md#users-and-roles) and
 [Users and logins](../docs/operations/users.md). After a UI
 change, `acton build webui` rebuilds `webui/build` (needs Node), then
 `just build` picks it up. For UI work,
@@ -608,23 +224,11 @@ starts the Vite dev server on :3000 and proxies `/restconf` to
 
 ## Roles
 
-`nacm.xml` has three roles as NACM rules. The top gets them as a startup
-file, as the `just` recipes give it:
-
-- `admin` reads and changes everything.
-- `operator` reads and changes the campaigns and the schedules, and reads
-  the devices and the redundancy groups, but not the images. A new
-  campaign and the devices added to one need the image list, so an admin
-  creates a campaign and adds its devices, and an operator runs, pauses
-  and changes it, and removes devices from it.
-- `viewer` reads what `operator` reads, and changes nothing.
-
-A user has a role when the user's name is in the NACM group of that name. A
-user in no group has no access. The bootstrap user has full access. An admin
-adds and deletes users, and sets their role and password, on the Users page
-of the web UI. The web UI asks the top what the user may do, `GET /access`. It shows each user
-every page and button, with a lock on those that the user may not open or
-use, and tells a user in no group that the user has no role.
+`nacm.xml` has the three roles `admin`, `operator` and `viewer` as NACM rules.
+The top gets them as a startup file, as the `just` recipes give it. `just
+demo` adds the users `operator` and `viewer`, each with its name as the
+password, from `demo-users.xml`. What each role may do is in
+[Users and roles](../docs/operations/fleet-manager/running.md#users-and-roles).
 
 The rules apply to the HTTP API and to the NETCONF `get`, `get-config` and
 `edit-config`, but not to NETCONF subscriptions; see
@@ -632,9 +236,7 @@ The rules apply to the HTTP API and to the NETCONF `get`, `get-config` and
 logs and debug dumps of the devices with their read rule on
 `/stratoweave-api:device-logs`. Only admin reaches the other device routes
 and `/layer`. StratoWeave checks top-level nodes only, so a viewer also reads
-the device passwords under `/fleetmgr:fleet/device/credentials`. `just demo`
-adds the users `operator` and `viewer`, each with its name as the password,
-from `demo-users.xml`.
+the device passwords under `/fleetmgr:fleet/device/credentials`.
 
 ## Lab with real devices
 
@@ -718,68 +320,17 @@ beneath it.
 ## Upgrade checks
 
 Every device the top places on a flotilla also gets `/rfs{cpe}/device-health`
-there. Its transform registers three checks with the device's software
-manager, each as a pre-check and a post-check under its name, and reads the
-device for a check only while it runs, every `poll-period` seconds, default
-2. A pre-check records a baseline, and its post-check compares against it.
+there. Its transform registers the `bgp`, `interfaces` and `ospf` checks with
+the device's software manager, each as a pre-check and a post-check under its
+name, and the `secrets` pre-check. A check reads the device only while it
+runs, every `poll-period` seconds, default 2. What each check reads and
+wants, and the device settings that change them, are in
+[Upgrade checks](../docs/operations/fleet-manager/failures.md#upgrade-checks).
 
-- `bgp` reads the BGP neighbors (`Cisco-IOS-XE-bgp-oper`). The pre-check
-  passes once a read shows an established neighbor, or no BGP neighbors at
-  all, and records the established-session and advertised-prefix counts.
-  The post-check wants as many established sessions and advertised prefixes
-  again.
-- `interfaces` reads which interfaces are up with their line protocol up
-  (`Cisco-IOS-XE-interfaces-oper`: admin-status `if-state-up` and
-  oper-status `if-oper-state-ready`), what `show interfaces | inc up, line
-  protocol is up` lists. The pre-check passes on the first read and records
-  them. The post-check fails while an interface that was up is not, NVI and
-  Virtual-Access interfaces aside, or while fewer Virtual-Access interfaces
-  are up. A fleet device's `upgrade-checks/excluded-interface` names
-  interfaces whose state decides nothing: regular expressions that match
-  whole interface names, such as `Cellular.*` for an LTE module without a
-  SIM, which one release shows up and another down. Both checks still
-  report them, in parentheses, but the post-check does not wait for them.
-- `ospf` reads the OSPF neighbors on each interface and their adjacency
-  state (`Cisco-IOS-XE-ospf-oper`, `ospf-state`), what `show ip ospf
-  neighbor detail` lists. The pre-check passes on the first read and
-  records them. The post-check wants the same neighbors, each in the same
-  state: none missing, none new.
-
-A fourth check, `secrets`, is a pre-check only. It refuses an upgrade to a
-release before 17 while the running configuration has a type 9 user or
-enable secret, which such a release cannot read: after the reload, no user
-with that secret can log in, as on a C1111 that boots 16.8.1 with the
-configuration that 17 saved. It reads the secrets over the `iosxe-cli`
-adapter (`show running-config`, the types only), at once and again each
-poll period while the read fails, and passes on a device without that
-adapter. A fleet device's `upgrade-checks/secrets-check` false turns it off.
-
-A check judges the reads delivered after it started, so a post-check cannot
-pass on numbers read before the reload; a periodic subscription delivers
-every successful read, so the first one is at most a poll period away. While
-every BGP neighbor is down the `bgp` pre-check keeps waiting and refuses
-after 45 s; the device is then left on the old release. A post-check passes
-once the device is back at its baseline and refuses after 10 minutes, which
-aborts the activation. A fleet device's `upgrade-checks/precheck-wait` and
-`postcheck-wait` change those waits; the demo's `bgp-lost`, `interface-lost`
-and `ospf-lost` devices wait a minute. `upgrade-checks/enabled` false turns
-the checks off, for a device whose BGP state, interfaces or OSPF neighbors
-no adapter reads. An IOS XE device without NETCONF, such as 16.8 on a
-C1111, has its BGP state from the `iosxe-cli` adapter, but no adapter reads
-its interfaces or OSPF neighbors yet, so its pre-checks refuse unless the
-checks are off.
-
-Nothing is read from the device between checks and nothing is published
-but the verdicts, under `/device{cpe}/software/state/attempt/precheck` and
-`postcheck`, one part per check: `bgp: ...; interfaces: ...; ospf: ...`.
-While a check waits, the verdict is `running` and its part shows the last
-read that did not pass.
-The top carries both up to the campaign's `device-status`, next to the
-device's status, the step its upgrade is at and why it stopped. The mock IOS
-XE device serves one established BGP neighbor, its interfaces up and two
-full OSPF neighbors, so in the demo every check passes with its numbers,
-except on the `bgp-down`, `bgp-lost`, `interface-lost` and `ospf-lost`
-devices.
+The mock IOS XE device serves one established BGP neighbor, its interfaces
+up and two full OSPF neighbors, so in the demo every check passes with its
+numbers, except on the `bgp-down`, `bgp-lost`, `interface-lost` and
+`ospf-lost` devices.
 
 ## Tests
 
