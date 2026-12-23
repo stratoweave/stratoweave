@@ -27,6 +27,30 @@ instead of after devices finish applying — a real install takes minutes.
 Type check: `npm run check`. After UI changes: `acton build webui` (needs
 Node 22.17 or newer), then `just build` and commit `build/`.
 
+## Guide screenshots and video
+
+Run `npm ci` and `npx playwright install chromium` in `fleetmgr/webui`.
+For the clip, install ffmpeg with libx264 on the PATH or set `FFMPEG` to
+the executable. Without ffmpeg the script skips the clip and its poster.
+
+Start a fresh [large mock demo](../../docs/operations/fleet-manager/get-started.md#large-fleet-demo)
+with `just demo-big` in `fleetmgr`. In another terminal in `fleetmgr`, choose
+the captures to refresh.
+
+- `just docs-captures pages` captures the setup pages in about a minute.
+  It leaves the campaign state unchanged.
+- `just docs-captures` **starts the campaign** and records the Europe
+  window. Allow about two hours. Start between 09:00 and 13:30 UTC or
+  between 20:00 and 02:30 UTC to keep the other windows out of the clip.
+
+Check that `FLEETMGR_API` points to the demo or leave it unset for
+`http://127.0.0.1:18200`. The script checks the 1000 mock devices and 800
+campaign members before capturing and again before confirming **Run**.
+Review and commit the changed files in `docs/images/fleet-manager/` with
+the UI change and refresh the captures before a release.
+
+## Login
+
 The top serves the UI only after a login, and keeps the login in a session
 cookie that the browser sends with every request (`src/lib/core/login.ts`). A
 `401` sends the tab to the login page, which comes back after the login. The

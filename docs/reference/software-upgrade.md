@@ -190,8 +190,9 @@ again after 60 seconds, then twice as long each time, up to 5 minutes, and
 at once when the device connects or `allow-staging` is set. Any other failed
 prepare is not run again, also not when `allow-staging` goes off and on,
 until `prepare-attempt` changes. Turning `allow-staging` off does not stop a
-prepare that runs. When the veto goes, the run prepares again, since the IOS
-XE adapter copies the image every time, and fills the same job entry.
+prepare that runs. When the veto goes, the run prepares again and fills
+the same job entry. The [IOS XE adapter](#prepare) reuses the staged
+image if it passes verification.
 
 ## Debug dump
 
@@ -315,9 +316,10 @@ How the device gets to the target depends on what it boots and runs:
 | Boots an image file (bundle mode) | Sets the boot statements to `packages.conf` and then the running image, saves them, and adds, activates and commits the image with one command. If the device rejects the boot statement for `packages.conf`, as IOS XE 17 does before bootflash has it, the boot statements name only the image. If the device then boots that image again, the adapter sets them to `packages.conf` and then the image, saves them, and reloads | No | `packages.conf`, else the image it ran before |
 | Cannot add the image, as a C1111 with 17.15 cannot add 16.8.1 | Sets the boot statements to the image and then what the device boots now, saves them, and reloads | No | The image file, else what it booted before |
 
-With a commit window, the adapter aborts the install when a post-check
-refuses or the commit fails. The device reloads to the release that it ran
-before, and the run ends `rolled-back`. A device that gets no commit within
+With a commit window, the adapter attempts to abort the install when a
+post-check or the commit fails. A successful abort reloads the previous
+release and the run ends `rolled-back`. If rollback fails, check the
+running release and install state. A device that gets no commit within
 30 minutes goes back on its own. Without a commit window, nothing takes the
 device back. A post-check that refuses ends the run `failed`, with the
 device on the target. When the one command of a device in bundle mode fails
@@ -483,10 +485,11 @@ job waits for the adapters that are not connected, as above.
 4. Transfer the image.
 5. Check the image. When it fails, prepare fails.
 
-The check is `verify` with the checksum of the intent, `sha512` before
-`md5`, as IOS XE has no `sha256`. Without a checksum, `verify` checks the
-signature that the image holds. Without the IOS XE CLI adapter, the size in
-the listing of bootflash must be `image-size`.
+With the IOS XE CLI adapter, `verify` uses `sha512` in preference to
+`md5`. If neither is available, including when only `sha256` is set,
+`verify` checks the image signature. Without the CLI adapter, the check
+compares the byte count in the bootflash listing with `image-size` when
+both are available.
 
 #### install
 
