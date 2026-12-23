@@ -68,6 +68,11 @@ While the post-check of a device runs, you can keep the new version even
 if a check does not pass. For example, a BGP peer is down for a reason
 that has nothing to do with the upgrade.
 
+When half of the time of a post-check has passed, the web UI warns that it
+is failing and counts down to the rollback. The warning is on the page of
+the device, in **Devices** of the campaign and behind the bell next to the
+campaign status.
+
 1. Open the device from the campaign. Read what each check last saw and
    verify the service yourself.
 2. Click **Skip post-check** and confirm. The device commits the new

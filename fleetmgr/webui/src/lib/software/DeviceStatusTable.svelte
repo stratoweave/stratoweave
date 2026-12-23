@@ -19,6 +19,7 @@
 <script lang="ts">
   import HeldText from '#lib/software/HeldText.svelte';
   import JobProgress from '#lib/software/JobProgress.svelte';
+  import RollbackWarning from '#lib/software/RollbackWarning.svelte';
   import StageChain from '#lib/software/StageChain.svelte';
   import StatusPill from '#lib/software/StatusPill.svelte';
   import { PREPARE_COLOR } from '#lib/software/cells.ts';
@@ -26,7 +27,7 @@
   import type { DeviceStatusRow } from '#lib/software/model.ts';
   import { whenText, type DeviceTimes } from '#lib/software/plan-times.ts';
   import type { PrepareView } from '#lib/software/prepare.ts';
-  import { jobDetail, jobProgress, rollbackFailed, stageDetail } from '#lib/software/stages.ts';
+  import { jobDetail, jobProgress, rollbackFailed, rollbackLeft, stageDetail } from '#lib/software/stages.ts';
   import { formatDayClock } from '#lib/core/time.ts';
 
   interface Props {
@@ -40,7 +41,8 @@
      * prepares ahead, how far it is, or how it went. It then carries the
      * image copy that Detail shows otherwise. */
     prepare?: Map<string, PrepareView> | null;
-    /** Unix seconds, for the day of a prepare time or a plan time. */
+    /** Unix seconds, for the day of a prepare time or a plan time, and the
+     * time left to a rollback. */
     now?: number;
     /** With it, a When column after the status: when each device starts
      * and is done, from the plan. */
@@ -109,6 +111,7 @@
       {#each rows as row (row.device)}
         {@const ahead = prepare?.get(row.device) ?? null}
         {@const progress = prepare && ahead ? null : jobProgress(row)}
+        {@const left = rollbackLeft(row, now)}
         <tr class:chosen={select?.selected.has(row.device)}>
           {#if select}
             <td class="check">
@@ -156,7 +159,7 @@
               {/if}
             </td>
           {/if}
-          <td><StageChain {row} /></td>
+          <td><StageChain {row} failing={left !== null} /></td>
           <td>
             {#if row.model}
               <span class="pill mono">{row.model}</span>
@@ -176,6 +179,8 @@
               <!-- A member held before its window may prepare ahead of it. -->
               {@const doing = jobText(row)}
               <span class="held">held:</span> <HeldText {row} {campaign} />{#if doing}{` · ${doing}`}{/if}
+            {:else if left !== null}
+              <RollbackWarning {left} />
             {:else}
               {detail(row)}
             {/if}

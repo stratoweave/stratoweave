@@ -321,6 +321,10 @@
   member's device. The member page of the web UI has a Skip post-check
   button while the device's post-check runs: the device commits the new
   release, also when a check fails.
+- When half of the time of a post-check has passed, the web UI warns that
+  it is failing and counts down to the rollback, on the member page, in the
+  campaign's device list and in the campaign's alarms. It no longer shows
+  the end of the commit window while the post-check runs, which is later.
 - A fleet device has `software/install-protocol`, which fleetmgr gives to
   its flotilla. `netconf` makes the device install over NETCONF when it
   also has the IOS XE CLI adapter. Absent, it installs over the CLI. The

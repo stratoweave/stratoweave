@@ -1,5 +1,6 @@
 // Where a device's upgrade run is, as the chain of its steps.
 
+import { formatCountdown } from '#lib/core/time.ts';
 import { STEPS, STEP_LABEL, type DeviceStatusRow, type Step } from './model';
 
 /** not-needed: the device was already on the target, so no step ran.
@@ -102,10 +103,27 @@ export function runWaits(row: DeviceStatusRow): boolean {
   return row.status === 'in-progress' && row.stage === 'prepare' && row.prepare.state === 'retrying';
 }
 
+/** How long past its timeout a post-check still counts as running: the
+ * next poll brings its verdict. */
+const VERDICT_WAIT = 10;
+
+/** Seconds until the device rolls back because its post-check does not
+ * pass; null until half of the post-check's timeout has passed. */
+export function rollbackLeft(row: DeviceStatusRow, now = Date.now() / 1000): number | null {
+  const { verdict, at, timeout } = row.postcheck;
+  if (row.status !== 'in-progress' || verdict !== 'running' || at === null || timeout === null) return null;
+  const left = at + timeout - now;
+  return left > timeout / 2 || left < -VERDICT_WAIT ? null : Math.max(0, left);
+}
+
+export function rollbackText(left: number): string {
+  return `post-check failing\u00a0· rolls back in ${formatCountdown(left)}`;
+}
+
 /** What the device does in the step that runs, as its job says: the
  * transfer of the prepare, the wait of a run to prepare again, the step of
- * the install, or after the install when the commit window ends. A device
- * that waits for its window may prepare ahead of it. A prepare job for an
+ * the install, or at the commit when the commit window ends. A device that
+ * waits for its window may prepare ahead of it. A prepare job for an
  * earlier prepare-attempt than prepareAttempt, the member's, says that an
  * ask to prepare again is on its way. Empty when its job says nothing. */
 export function jobDetail(row: DeviceStatusRow, prepareAttempt = 0): string {
@@ -121,7 +139,7 @@ export function jobDetail(row: DeviceStatusRow, prepareAttempt = 0): string {
   if (runWaits(row)) return prepare.message ? `waiting to prepare again: ${prepare.message}` : 'waiting to prepare again';
   if (stage === 'prepare' && prepare.state === 'running') return prepare.message;
   if (stage === 'install' && install.state === 'running') return install.message;
-  if ((stage === 'postcheck' || stage === 'commit') && install.state === 'done') return install.message;
+  if (stage === 'commit' && install.state === 'done') return install.message;
   return '';
 }
 
@@ -136,6 +154,8 @@ export function jobProgress(row: DeviceStatusRow): number | null {
 /** One line on what the device is doing or what stopped it; empty when
  * the status says it all. */
 export function stageDetail(row: DeviceStatusRow): string {
+  const left = rollbackLeft(row);
+  if (left !== null) return rollbackText(left);
   const view = stageView(row);
   const doing = jobDetail(row);
   // A waiting member's job says how its prepare ahead stands, and a run

@@ -195,7 +195,8 @@ and the logo in the CSS.
   member with `estimated-start` and `estimated-duration`), plus an `alarm`
   list for what does not fit, with one entry per device that fits no
   window; the campaign page counts the alarms in a pill by its state,
-  which opens to them and to the held devices by why they are held.
+  which opens to them and to the held devices by why they are held. The
+  pill also counts the devices whose post-check is failing.
   A released device stays in the window it was released in, with
   `started`, and `finished` once done, instead of `estimated-start`.
   Members in no plan window are not actuated; the UI shows them as one
@@ -513,7 +514,9 @@ its target ahead, and done once it has; while its prepare waits to be
 tried again, the step does not pulse. Next to
 the chain, the message of the device's `prepare` or `install` says what the
 device does now, as `add: extract`, with a bar while the prepare transfers
-the image, and after the install when the commit window ends. The UI
+the image, and at the commit when the commit window ends. Once half of
+the `timeout` of a running post-check has passed, a warning counts down to
+the rollback. The UI
 adds no semantics the model does not carry —
 anything done here can be done identically over NETCONF or plain RESTCONF.
 Two rules go beyond the model, in the wizard and on the campaign page: a

@@ -11,6 +11,7 @@
   import HeldText from '#lib/software/HeldText.svelte';
   import JobProgress from '#lib/software/JobProgress.svelte';
   import NavIcon from '#lib/core/ui/NavIcon.svelte';
+  import RollbackWarning from '#lib/software/RollbackWarning.svelte';
   import StageChain from '#lib/software/StageChain.svelte';
   import StatusPill from '#lib/software/StatusPill.svelte';
   import { errorText } from '#lib/core/errors.ts';
@@ -39,7 +40,7 @@
     type DeviceStatusRow,
     type Step
   } from '#lib/software/model.ts';
-  import { jobDetail, jobProgress, rollbackFailed, stageDetail, stageView } from '#lib/software/stages.ts';
+  import { jobDetail, jobProgress, rollbackFailed, rollbackLeft, stageDetail, stageView } from '#lib/software/stages.ts';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();
@@ -51,6 +52,12 @@
   onLoaded(() => data.device, (value) => (deviceLoad = value));
   onLoaded(() => data.campaign, (value) => (campaignLoad = value));
   let loadError = $derived(campaignLoad?.loadError || deviceLoad?.loadError || '');
+
+  let now = $state(Date.now() / 1000);
+  onMount(() => {
+    const clock = setInterval(() => (now = Date.now() / 1000), 1000);
+    return () => clearInterval(clock);
+  });
 
   onMount(() => {
     // Waits for the reads: loads return before them, and a slow top must
@@ -238,6 +245,7 @@
   {@const row = campaign.row}
   {@const text = note(row, campaign.prepareAttempt)}
   {@const progress = jobProgress(row)}
+  {@const left = rollbackLeft(row, now)}
   <div class="page-header">
     <div class="ident">
       <DevicePicture />
@@ -350,7 +358,7 @@
         </AccessButton>
       {/if}
     </div>
-    <div class="track"><StageChain {row} large /></div>
+    <div class="track"><StageChain {row} large failing={left !== null} /></div>
     {#if progress !== null}
       <div class="transfer">
         <JobProgress value={progress} label={`Image transfer to ${data.deviceName}`} />
@@ -367,19 +375,27 @@
       </p>
     {:else if row.status === 'pending'}
       <p class="note">{pendingText(row)}</p>
+    {:else if left !== null}
+      <p class="note"><RollbackWarning {left} large /></p>
     {:else if text}
       <p class="note">{text}</p>
     {/if}
     {#each checks(row) as check (check.step)}
       {@const verdict = check.result.verdict}
-      <div class="check" class:pass={verdict === 'pass'} class:fail={verdict === 'fail'} class:skipped={verdict === 'skipped'}>
+      {@const failing = check.step === 'postcheck' && left !== null}
+      <div
+        class="check"
+        class:pass={verdict === 'pass'}
+        class:fail={verdict === 'fail'}
+        class:warn={verdict === 'skipped' || failing}
+      >
         <span class="check-name">{STEP_LABEL[check.step]}</span>
         <span
           class="pill verdict"
           class:success={verdict === 'pass'}
           class:danger={verdict === 'fail'}
-          class:warning={verdict === 'skipped'}
-          class:pill-run={verdict === 'running'}
+          class:warning={verdict === 'skipped' || failing}
+          class:pill-run={verdict === 'running' && !failing}
         >
           {verdict}
         </span>
@@ -549,7 +565,7 @@
     border-color: rgb(var(--sw-danger-rgb) / 0.3);
   }
 
-  .check.skipped {
+  .check.warn {
     border-color: rgb(var(--sw-warning-rgb) / 0.3);
   }
 

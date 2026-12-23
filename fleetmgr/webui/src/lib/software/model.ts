@@ -99,6 +99,8 @@ interface CheckResultJson {
   detail?: string;
   /** yang:date-and-time */
   at?: string;
+  /** Of a running post-check: the most seconds it takes from at. */
+  timeout?: number;
 }
 
 /** A job of the device's upgrade run, relayed as strings. */
@@ -494,6 +496,9 @@ export interface CheckResult {
   detail: string;
   /** Seconds since the Unix epoch; null when there is no time. */
   at: number | null;
+  /** Of a running post-check: the most seconds it takes from at, before
+   * the device rolls back; null otherwise. */
+  timeout: number | null;
 }
 
 /** null: the device has not run the job for its target. retrying: it
@@ -840,7 +845,12 @@ function parseCheck(json: CheckResultJson | undefined): CheckResult {
   const v = json?.verdict;
   const verdict: Verdict = v === 'running' || v === 'pass' || v === 'fail' || v === 'skipped' ? v : 'not-run';
   const at = json?.at ? Date.parse(json.at) : NaN;
-  return { verdict, detail: json?.detail ?? '', at: Number.isFinite(at) ? at / 1000 : null };
+  return {
+    verdict,
+    detail: json?.detail ?? '',
+    at: Number.isFinite(at) ? at / 1000 : null,
+    timeout: json?.timeout ?? null
+  };
 }
 
 const JOB_STATES: readonly string[] = ['running', 'done', 'retrying', 'failed'];

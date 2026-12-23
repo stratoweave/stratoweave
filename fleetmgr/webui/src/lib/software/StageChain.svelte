@@ -8,9 +8,11 @@
     row?: DeviceStatusRow;
     /** Bigger, with the step names under the dots, for one device. */
     large?: boolean;
+    /** The step that runs is failing: it shows as a warning. */
+    failing?: boolean;
   }
 
-  let { row, large = false }: Props = $props();
+  let { row, large = false, failing = false }: Props = $props();
   let view = $derived(row ? stageView(row) : null);
 
   const STATE_TEXT: Record<StepState, string> = {
@@ -61,7 +63,7 @@
     class:large
     role="img"
     aria-label={view.steps
-      .map((s) => `${STEP_LABEL[s.step]} ${STATE_TEXT[s.state]}`)
+      .map((s) => `${STEP_LABEL[s.step]} ${failing && s.state === 'running' ? 'failing' : STATE_TEXT[s.state]}`)
       .concat(view.rollback ? [ROLLBACK_TEXT[view.rollback]] : [])
       .join(', ')}
   >
@@ -75,14 +77,16 @@
         title={title(row!, s.step, s.state)}
       >
         <span class="pin">
-          <span class="dot {s.state}">
+          <span class="dot {s.state}" class:failing>
             {#if s.state === 'failed'}
               <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 3l4 4M7 3l-4 4" /></svg>
+            {:else if failing && s.state === 'running'}
+              <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 2v3.4M5 8h.01" /></svg>
             {/if}
           </span>
         </span>
         {#if large}
-          <span class="name {s.state}">{STEP_LABEL[s.step]}</span>
+          <span class="name {s.state}" class:failing>{STEP_LABEL[s.step]}</span>
         {/if}
       </span>
     {/each}
@@ -224,6 +228,10 @@
     color: var(--sw-accent);
   }
 
+  .name.running.failing {
+    color: var(--sw-warning);
+  }
+
   .name.failed {
     color: var(--sw-danger-text);
   }
@@ -293,6 +301,14 @@
     border-color: var(--sw-accent);
     background: var(--sw-accent);
     animation: ring 1.6s var(--sw-ease) infinite;
+  }
+
+  .dot.running.failing {
+    --sw-accent-rgb: var(--sw-warning-rgb);
+    width: var(--dot-failed);
+    height: var(--dot-failed);
+    border-color: var(--sw-warning);
+    background: var(--sw-warning);
   }
 
   .dot.failed {

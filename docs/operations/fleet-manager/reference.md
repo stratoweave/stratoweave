@@ -120,7 +120,9 @@ pending.
 ## Plan alarms
 
 Click the bell to see the alarms and holds for this campaign. Each alarm
-lists the affected count and up to five device names.
+lists the affected count and up to five device names. The bell also shows
+each device whose [post-check is failing](failures.md#skip-a-post-check),
+with the time until it rolls back.
 
 | Alarm | Cause and what to do |
 |---|---|
