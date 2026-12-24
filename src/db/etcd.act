@@ -37,7 +37,13 @@ import db as swdb
 import std.http
 
 
+# Most scans in a restore are short, so we start with a small page. Longer
+# scans get bigger pages, because etcd counts all the remaining keys every
+# time we ask for a page. ETCD_PAGE_BYTES keeps the pages from using too much
+# memory.
 ETCD_PAGE_SIZE = 64
+ETCD_MAX_PAGE_SIZE = 4096
+ETCD_PAGE_BYTES = 8 * 1024 * 1024
 
 
 def b64(raw: bytes) -> str:
@@ -72,6 +78,14 @@ pure def end_key(prefix: bytes, end: ?bytes) -> bytes:
         return prefix + end
     # The prefix is never empty, so it always has a next key.
     return swdb.next_prefix(prefix)!
+
+
+pure def next_page_size(size: int, page_bytes: int) -> int:
+    if page_bytes < ETCD_PAGE_BYTES:
+        return min([size * 2, ETCD_MAX_PAGE_SIZE])
+    if page_bytes > 2 * ETCD_PAGE_BYTES:
+        return max([size // 2, ETCD_PAGE_SIZE])
+    return size
 
 
 actor EtcdClient(cap: net.TCPConnectCap, host: str, port: int):
@@ -173,7 +187,11 @@ actor EtcdScan(
     start: bytes,
     end: ?bytes
 ) < swdb.Scan:
-    """Lazy etcd range scan, one page of ETCD_PAGE_SIZE rows at a time."""
+    """Lazy etcd range scan, one page at a time.
+
+    Pages get bigger as the scan goes on. After a seek past the current page
+    we start with a small page again.
+    """
 
     start_key = prefix + start
     range_end = end_key(prefix, end)
@@ -181,6 +199,7 @@ actor EtcdScan(
     var rows: list[(key: bytes, value: bytes)] = []
     var row_index = 0
     var more = True
+    var page_size = ETCD_PAGE_SIZE
     var waiting: ?action(?(key: bytes, value: bytes), ?Exception) -> None = None
     var request_serial = 0
     var pending_serial: ?int = None
@@ -227,6 +246,7 @@ actor EtcdScan(
         try:
             result = obj(data, "range response")
             page_rows = []
+            page_bytes = 0
             physical_last: ?bytes = None
             for row_data in lst(result.get("kvs"), "range rows"):
                 row = obj(row_data, "range row")
@@ -235,10 +255,9 @@ actor EtcdScan(
                     raise ValueError("Etcd returned a key outside the store prefix")
                 if physical_key < position or physical_key >= range_end:
                     raise ValueError("Etcd returned a key outside the requested range")
-                page_rows.append((
-                    key=physical_key[len(prefix):],
-                    value=as_bytes(row.get("value"), "range value")
-                ))
+                row_value = as_bytes(row.get("value"), "range value")
+                page_rows.append((key=physical_key[len(prefix):], value=row_value))
+                page_bytes += len(physical_key) + len(row_value)
                 physical_last = physical_key
 
             more_data = result.get("more")
@@ -254,6 +273,7 @@ actor EtcdScan(
                 position = physical_last + b"\x00"
             rows = page_rows
             row_index = 0
+            page_size = next_page_size(page_size, page_bytes)
             deliver()
         except Exception as e:
             closed = True
@@ -270,9 +290,7 @@ actor EtcdScan(
         client.post("/v3/kv/range", {
             "key": b64(position),
             "range_end": b64(range_end),
-            "limit": str(ETCD_PAGE_SIZE),
-            "sort_order": "ASCEND",
-            "sort_target": "KEY"
+            "limit": str(page_size)
         }, received)
 
     def next(done: action(?(key: bytes, value: bytes), ?Exception) -> None) -> None:
@@ -306,6 +324,7 @@ actor EtcdScan(
         rows = []
         row_index = 0
         more = True
+        page_size = ETCD_PAGE_SIZE
         request_serial += 1
         pending_serial = None
         deliver()
