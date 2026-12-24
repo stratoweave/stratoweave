@@ -2,627 +2,756 @@
 
 ## Unreleased
 
+## [26.12] - 2026-12-24
+
+### Release summary
+
+Hello again, world! This release irons out the wrinkles in Fleet Manager
+campaigns. They are easier to set up, the campaign page shows at a glance how
+the upgrades are going, and results survive a restart. Maintenance windows can
+repeat monthly, and campaigns are planned up to two years ahead. Software
+install on IOS XE works on more devices in bundle mode, and frees up space when
+bootflash is full. You can also decide who gets to pull the strings, with access
+rules for users and an audit log of who did what.
+
+#### Fleet Manager
+
+Creating a campaign now takes three steps: select the devices, choose an image
+for each model, then set the schedule, pace and failure budget. The last step
+also shows a summary of the campaign before you create it. Devices that already
+run a newer release are left out by default, to avoid accidental downgrades.
+Once a campaign is complete, you can copy it to start the next one. [#1010]
+
+![The last step of a new campaign: schedule, pace and failure budget next to a review of the upgrades and the devices left out](docs/images/releases/26.12/new-campaign.png)
+
+The campaign page is easier to read. Progress is a single bar, and next to it
+you see the failures so far against the failure budget. Alarms are one click
+away, and failed devices are listed right below the plan, where you can retry
+them. You can also add devices to a campaign or remove them. [#900] [#934]
+[#975] [#977]
+
+![A running campaign with its progress, allowed failures and plan, and the failed devices below](docs/images/releases/26.12/campaign-page.png)
+
+On the devices page, you can filter by software version and connection, and
+search by serial number or address. The filters are part of the URL, so you can
+share a link to a filtered list. [#994]
+
+Maintenance windows can repeat monthly, for example on the second Tuesday.
+Campaigns are planned up to two years ahead instead of nine days. If you freeze
+a window, its devices move to the first window after the freeze.
+[#963] [#976]
+
+![A schedule with a maintenance window on the second Tuesday of each month](docs/images/releases/26.12/monthly-window.png)
+
+Campaign results are kept when Fleet Manager or one of its flotillas restarts.
+A failed device stays failed and counts against the failure budget. A device
+that is being upgraded keeps its slot, even if its status is lost for a while.
+If a device in a redundancy group reboots for some other reason, the rest of the
+group waits for the configured time before upgrading. [#960] [#965]
+
+While the pre- and post-checks are running, you can see what they are waiting
+for, such as BGP sessions that haven't come back yet. If an install fails or
+rolls back, StratoWeave saves a debug dump that you can download from the web
+UI. [#998] [#1003]
+
+![A device that is waiting for its BGP sessions to come back after the upgrade](docs/images/releases/26.12/campaign-member.png)
+
+#### Software install
+
+Software install on IOS XE now works on devices in bundle mode that have never
+run in install mode. If a device runs a release that was activated but never
+committed, that release is committed first and the install continues. When
+bootflash is full, old logs and unused images are deleted to make room for the
+new image. [#936] [#937] [#991] [#1005]
+
+On devices with the IOS XE CLI adapter, software is now installed over the CLI,
+which also tells you why an install failed. Installs over NETCONF no longer get
+stuck on IOS XE 17.9 and 17.15. [#941] [#967] [#970] [#972]
+
+StratoWeave now picks the software adapter by the OS that the device reports, so
+software install also works on IOS XE devices that you added as generic NETCONF
+devices. There are basic software adapters for IOS XR, Junos, SR Linux, SR OS
+and ArcOS. They only read the version, but you can build on them to add the
+install itself. [#906] [#913] [#939]
+
+Devices that you add in the web UI get their images over SCP by default, and you
+can follow the transfer on a progress bar. Older devices that only support
+legacy SSH algorithms connect without extra SSH settings. [#900] [#930]
+
+#### Access control and audit log
+
+You can now limit what each user may do, with NACM rules (RFC 8341) in
+`/ietf-netconf-acm:nacm`. In this release, the rules only apply to top-level
+nodes. They cover all model-driven northbound interfaces (NETCONF, RESTCONF,
+TMF), as well as the REST API via a placeholder `stratoweave-api` YANG module.
+[#946] [#958] [#999] [#1013]
+
+Logins, sessions and requests, including denied ones, are recorded in
+`audit.log` with the user name and the address they came from. [#990] [#1013]
+
+Fleet Manager comes with three roles: `admin`, `operator` and `viewer`. Pages
+and buttons that you don't have access to are shown with a lock. [#986]
+
+#### APIs and tools
+
+`ncurl cli` caches the YANG modules it downloads, so connecting to another
+device with the same modules takes less time. You can also see what it is doing
+while it starts, and output is indented instead of wrapped in curly braces.
+[#916] [#929] [#931] [#935]
+
+The TMF APIs now support resource-facing services. When you read a service, you
+get its complete configuration. When you create one, the supporting services in
+the request are created too. [actmf#88] [actmf#90] [#1012]
+
+#### Before you upgrade
+
+Read the Compatibility Notes below.
+
+- Start with an empty TTT database. This release can't read a persistent
+  database written by an earlier version.
+- Only the bootstrap user can change `/users` and use the device, device log and
+  layer routes. Add NACM rules for other users who need access.
+- Add `software_types = swsoft.SOFTWARE_TYPES` to your application's
+  `device_types.act`, and import `stratoweave.software_types as swsoft`. It sets
+  the software adapter for each device OS. Change it if you have your own
+  adapter.
+- On IOS XE devices with the IOS XE CLI adapter, software is installed over the
+  CLI. To keep using NETCONF, set `software/install-protocol` to `netconf`.
+- Logins and sessions are logged to `audit.log` instead of `netconf.log` and
+  `http.log`.
+- StratoWeave requires Acton 0.33.0.
+
 ### Core
-- The library's classes give their `__str__` and `__repr__` in an
-  `extension` of `Show`, for Acton's `Show` and `Bool` protocols
-  [acton#3449]. Log lines render strings, numbers, bytes, lists, dicts,
-  exceptions and `logs.LogXml` data values as before. A data value of any
-  other class shows with Acton's default rendering, not its own `__str__`.
-  Pass `str(x)` for such a value. `netconf.LogXml` moved to `logs.LogXml`,
-  and `netconf` keeps it as a subclass. [#899]
-- Fixed an edit reporting success when a transform function rejected its
-  input, if the edit removed a source from a transform in the layer below,
-  or if a later link update in the edit replaced the error. The commit gave
-  the transform the configuration that its transform function rejected. The
-  edit now fails, unless a later link update in the same edit gives the
-  transform function input that it accepts. [#901]
-- The `os` of a device's platform picks its software type, and so its
-  software adapter, instead of its device type. A device of a generic type,
-  such as one for any NETCONF device, gets the IOS XE adapter when its
-  platform probe reads IOS XE. A `SoftwareType` holds the adapter's factory
-  and the estimates that planners read without an adapter, `plan_estimate`
-  and `prepare_estimate`, which were static methods of `SoftwareAdapter`.
-  The app gives its software types by `os` in `software_types` in its
-  `device_types.act`, which `SysSpec.software_types` takes.
-  `software_types.SOFTWARE_TYPES` has IOS XE. `DeviceType` has no
-  `software_adapter_type`. The software manager does nothing until the
-  platform probe answers, and keeps its adapter when the platform goes.
-  [#906] [#913]
-- IOS XR, Junos, SR Linux, SR OS and ArcOS have a shell software adapter to
-  build on, in `adapters.software_<os>`. Its check gives the release that
-  the platform probe read. Its other jobs fail as not implemented. Its
-  estimates are those of IOS XE. `software_types.SOFTWARE_TYPES` does not
-  have them, so an app adds one to use it. [#939]
-- Fixed a list keeping the entries that later edits removed, until the
-  process restarted, after an edit that touched the list had failed, for
-  example because a transform function rejected it. A failed edit or
-  recompute now aborts its transaction. [#907]
-- A Transform Actor whose transform has `sw:dynstate` gets the transform's
-  dynstate when it is created, in a `dynstate` argument after
-  `transaction`: the dynstate restored from the database at start, or
-  `None`. [#932]
-- Fixed an edit getting no answer when its change could not be applied to
-  the configuration of a transform, because `gdata.patch` raised. The edit
-  now fails with that error. Before, the transform could also stay locked,
-  so that a later edit of it got no answer either. [#956]
-- `ttt.Node` and `ttt.Transaction` are abstract actors instead of actors
-  that forward their calls to an implementation class. Each container,
-  list, transform, RFS transform and device node is one actor that
-  inherits from `Node`, and each of their transactions one that inherits
-  from `Transaction`. [#981]
-- A Transform Actor inherits the actor of the same name that its layer's
-  `base_<N>` module generates, such as `base.InterfaceTransform`, and takes
-  the transform's `transaction` in place of the `update_dynstate`,
-  `update_oper` and `write_output` callbacks. It inherits these as methods.
-  A commit calls its `configured` method, which was `on_conf`. The
-  generated actor inherits the abstract actor `ttt.TransformActor`, which
-  was a class. A hand-written Transform Actor that works on gdata inherits
-  `ttt.TransformActor` and implements `on_conf()` and `on_shutdown()`. The
-  inherited `update_oper()` converts the state to gdata in the actor's own
-  turn and sends the tree to the transaction without waiting for it, so the
-  actor calls it directly, not with `async`. [#983] [#987] [#993]
-- Closing a TTT persistence store, in LMDB or in etcd, lets the writes it
-  took before the close finish and report their results first. A write
-  after the close fails. `db.Store` and `db.Scan` are abstract actors
-  instead of classes, and each store is one actor. [#968]
-- A commit writes to the TTT persistence store only the records that it
-  changes: the configuration of each source that it adds, changes or
-  removes, and a transform's output, memory and dynstate when they differ
-  from the committed ones. Before, it wrote every record of each transform
-  in the commit. [#982]
-- Fixed a commit that removed one source's configuration under a list
-  entry also removing the entry while other sources still configured it,
-  such as a flotilla's `/rfs` entry in Fleet Manager when one of its
-  devices was deleted. A later commit that removed another source's
-  configuration from that entry got no answer, and `ListState` raised a
+- StratoWeave's classes now define `__str__` and `__repr__` in an `extension`
+  of `Show`, for Acton's new `Show` and `Bool` protocols [acton#3449].
+  Strings, numbers, bytes, lists, dicts, exceptions and `logs.LogXml` data
+  values look the same in the logs as before. Data values of any other class
+  are logged with Acton's default rendering instead of their own `__str__`,
+  so pass `str(x)` for those. `netconf.LogXml` moved to `logs.LogXml`, and
+  `netconf` keeps it as a subclass. [#899]
+- Fixed edits that succeeded although a transform function had rejected its
+  input. This happened when the edit removed a source from a transform in the
+  layer below, or when a later link update in the same edit replaced the
+  error. The rejected configuration was then committed. Such an edit now
+  fails, unless a later link update gives the transform function input that
+  it accepts. [#901]
+- A device's software adapter is now chosen by the `os` of its platform
+  instead of its device type. For example, a device with the device type for
+  any NETCONF device gets the IOS XE adapter if the platform probe finds IOS
+  XE. An app lists its software types by `os` in `software_types` in its
+  `device_types.act`, which is passed to `SysSpec.software_types`. The
+  default, `software_types.SOFTWARE_TYPES`, has IOS XE. A `SoftwareType` has
+  the adapter's factory, and the `plan_estimate` and `prepare_estimate` for
+  planning, which were static methods of `SoftwareAdapter`. `DeviceType` no
+  longer has `software_adapter_type`. The software manager does nothing until
+  the platform probe has answered, and keeps its adapter if the platform is
+  later lost. [#906] [#913]
+- IOS XR, Junos, SR Linux, SR OS and ArcOS have shell software adapters to
+  build on, in `adapters.software_<os>`. The only job they implement is the
+  check, which returns the release from the platform probe. The other jobs
+  fail as not implemented, and the estimates are the same as for IOS XE. The
+  shells are not in `software_types.SOFTWARE_TYPES`, so an app must add the
+  ones it wants to use. [#939]
+- Fixed list entries staying in a list after they were removed, until the
+  process was restarted. This happened after an earlier edit that touched the
+  list had failed, for example because a transform function rejected it. The
+  transaction of a failed edit or recompute is now aborted. [#907]
+- Transform actors for transforms that have *dynstate* take a `dynstate`
+  argument after `transaction`. It is the *dynstate* restored from the
+  database at start, or `None`. [#932]
+- Fixed edits that never got an answer because `gdata.patch` raised an error
+  while applying the change to a transform's configuration. The edit now
+  fails with that error. Before, the transform could also stay locked, and
+  then later edits of it got no answer either. [#956]
+- `ttt.Node` and `ttt.Transaction` are abstract actors instead of actors that
+  forward their calls to an implementation class. Container, list, transform,
+  RFS transform and device nodes are actors that inherit from `Node`, and
+  their transactions are actors that inherit from `Transaction`. [#981]
+- Transform actors inherit from the generated actor of the same name in their
+  layer's `base_<N>` module, such as `base.InterfaceTransform`. They take the
+  transform's `transaction` instead of the `update_dynstate`, `update_oper`
+  and `write_output` callbacks, which are now inherited methods. The
+  `on_conf` method, called after a commit, is renamed to `configured`. The
+  generated actor inherits from `ttt.TransformActor`, which is now an
+  abstract actor instead of a class. A hand-written transform actor that
+  works on gdata inherits from `ttt.TransformActor` directly and implements
+  `on_conf()` and `on_shutdown()`. Call the inherited `update_oper()` without
+  `async`. It converts the state to gdata right away and does not wait for
+  the transaction. [#983] [#987] [#993]
+- When a TTT persistence store is closed, in LMDB or etcd, writes sent before
+  the close finish and report their results first. Writes sent after the
+  close fail. `db.Store` and `db.Scan` are abstract actors instead of
+  classes, and each store is a single actor. [#968]
+- Only the records that a commit changes are written to the TTT persistence
+  store: the configuration of each source that is added, changed or removed,
+  and a transform's output, *memory* and *dynstate* if they differ from the
+  committed ones. Before, every record of each transform in the commit was
+  written. [#982]
+- Fixed list entries being removed along with one source's configuration
+  under them, although other sources still configured the entry. For example,
+  this could happen to a flotilla's `/rfs` entry in Fleet Manager when one of
+  its devices was deleted. A later commit that removed another source's
+  configuration from the entry then got no answer, and `ListState` raised a
   `KeyError`. [#988]
-- Fixed an RFS transform losing its `sw:memory` when a commit computed it
-  while its device had no modules, as after a restore from the database
-  before the device connects. [#1000]
-- Fixed an edit that only removed links from a transform, such as removing
-  a member from a Fleet Manager campaign, or only added a link to a list
-  entry that does not exist. The transform did not run, so the layer below
-  kept its earlier output and the transform lost its `sw:memory`. A restart
-  brought back the transform's configuration from before the edit.
-  [#982] [#1002]
-- Fixed a deleted list entry staying in the linked input of a transform
-  that links to it, as an entry without its keys. [#1006]
-- StratoWeave logs an error in the transform's log when a commit from a
-  Transform Actor's `write_output()` or `update_dynstate()` fails, for
-  example because of an error in the TTT persistence store. Before, nothing
-  reported the failure. [#1018]
+- Fixed RFS transforms losing their *memory* if they were computed while
+  their device had no modules, for example after a restore from the database,
+  before the device has connected. [#1000]
+- Fixed edits that only removed links from a transform, such as removing a
+  member from a Fleet Manager campaign, or only added a link to a list entry
+  that does not exist. The transform did not run, so the layer below kept the
+  old output and the transform lost its *memory*. After a restart, the
+  transform had its configuration from before the edit again. [#982] [#1002]
+- Fixed deleted list entries showing up without their keys in the linked
+  input of transforms that link to them. [#1006]
+- Errors in commits from a transform actor's `write_output()` or
+  `update_dynstate()` are now written to the transform's log, for example
+  when the TTT persistence store returns an error. Before, these failures
+  went unnoticed. [#1018]
 - Removed `ttt.layer()` and `ttt.container()`, which were kept for
   generators that set up layers synchronously. Use `ttt.Layer()` and
   `ttt.Container()`. [#1019]
-- A transform node writes its running config per source, its output, its
-  memory and its dynstate to the TTT persistence store with each element of
-  a keyed list of 16 or more elements as a record of its own. Lists that
-  are `ordered-by user` are not split. A commit writes the records of the
-  elements that changed and deletes those of removed elements. Before, each
-  value was one record, and a commit that changed one element wrote the
-  whole value again, hundreds of MB for a list of 100,000 elements. [#978]
+- Each element of a keyed list with 16 or more elements is now a record of
+  its own in the TTT persistence store. This applies to a transform node's
+  running config per source, output, *memory* and *dynstate*. Lists that are
+  `ordered-by user` are not split. A commit writes the records of changed
+  elements and deletes those of removed elements. Before, each value was one
+  record, and changing one element meant writing the whole value again,
+  hundreds of MB for a list of 100,000 elements. [#978]
+- Restoring TTT from etcd is faster. Restarting Fleet Manager with 45,000
+  devices in etcd takes 57 s instead of 758 s. Long ranges are read in pages
+  that grow from 64 keys to 4096 keys, or until a page has 8 MB of data, and
+  etcd is no longer asked to sort the keys. [#1024]
 
 ### Northbound APIs
-- The `HTTP response` lines of `http.log` have the `address` and `port` of
-  the client. [#903]
-- StratoWeave writes an audit log, `audit.log`, with a line for each login
-  to the NETCONF and HTTP servers, for the start and end of each NETCONF and
-  web UI session, and for each read and write over NETCONF and RESTCONF and
-  each request to the device, layer, image and TMF service routes,
-  permitted or denied. Each line has the user and the client's address and
-  port. The login lines moved there from `netconf.log` and `http.log`.
-  `log.audit.level` sets its level, which is `info` by default and does not
-  follow `log.level`. The Audit log page of the operations guide lists the
-  lines and their keys. [#990] [#1013]
-- StratoWeave implements part of NACM, the access control model of NETCONF
-  (RFC 8341), for NETCONF and the HTTP API, RESTCONF included. Sessions and
-  requests read and write as the user who logs in, and the rules in `/nacm`
-  decide which top-level nodes that user may read and change. NETCONF
-  subscriptions are not checked. StratoWeave adds the `ietf-netconf-acm`
-  module to the top layer of every application. The Access control page of
-  the operations guide has the rules. [#946] [#958] [#1013]
-- When the configuration has no `/nacm`, StratoWeave adds
-  `write-default permit` at start. Users then read and write as before,
-  apart from a few top-level nodes that need a rule, such as `/users` and
-  `/nacm`. The Access control page has the defaults. [#946] [#1013]
-- An app's web UI can have a login page, a `/login.html` in its
-  `static_assets`. A browser without a login then goes to `/login`, and a
-  login there gives it a session cookie. A session ends at a logout, after
-  an hour without a request, twelve hours after the login, when its user is
-  no longer in `/users`, or when the server restarts.
-  `http.session.idle_timeout_seconds` and
-  `http.session.max_lifetime_seconds` set the two times. API clients log in
-  with HTTP Basic as before. [#955]
-- `GET /device/<name>/log-file` sends a device's log file as it is,
-  without the rotated files. A system that manages the device for another,
-  like a Fleet Manager flotilla, gets the request as for `log-entries`.
+- The `HTTP response` lines in `http.log` include the client's `address` and
+  `port`. [#903]
+- The new audit log, `audit.log`, contains records of logins to the NETCONF
+  and HTTP servers and the start and end of NETCONF and web UI sessions. It
+  also contains records of all reads and writes over NETCONF and RESTCONF,
+  and of requests to the device, layer, image and TMF service routes, both
+  permitted and denied. Each record has the user name and the client's
+  address and port. Logins are no longer in `netconf.log` and `http.log`. Set
+  the level with `log.audit.level`. It is `info` by default and does not
+  follow `log.level`. See the Audit log page of the operations guide for the
+  records and their keys. [#990] [#1013]
+- StratoWeave supports part of NACM, the access control model of NETCONF (RFC
+  8341), for NETCONF and the HTTP API, including RESTCONF. Use rules in
+  `/nacm` to limit which top-level nodes each user may read and change.
+  NETCONF subscriptions are not checked. The `ietf-netconf-acm` module is
+  added to the top layer of every application. See the Access control page of
+  the operations guide for the rules. [#946] [#958] [#1013]
+- When the configuration has no `/nacm`, StratoWeave adds `write-default
+  permit` at start. Users can then read and write as before, except for a few
+  top-level nodes that need a rule, such as `/users` and `/nacm`. See the
+  Access control page for the defaults. [#946] [#1013]
+- An app's web UI can have a login page, `/login.html` in its
+  `static_assets`. Browsers without a session are redirected to `/login`, and
+  get a session cookie when the user logs in. A session ends when the user
+  logs out or is removed from `/users`, after an hour without requests,
+  twelve hours after the login, or when the server restarts. Change the two
+  times with `http.session.idle_timeout_seconds` and
+  `http.session.max_lifetime_seconds`. API clients log in with HTTP Basic as
+  before. [#955]
+- `GET /device/<name>/log-file` returns a device's log file as it is, without
+  the rotated files. If another system manages the device, such as a Fleet
+  Manager flotilla, the request is forwarded to it, as for `log-entries`.
   [#961]
-- The HTTP server, the NETCONF server and `yp_mockserver` listen on all
-  addresses of the host by default, IPv6 and IPv4, and on `0.0.0.0` on a
-  host without IPv6. Their default listen address is `""` instead of `::`,
-  which failed on a host without IPv6. [acton#3522] [#964]
-- `GET /access` returns the name of the user who logs in, the operations
-  that the user may do on each top-level node under NACM, and whether the
-  user has full access. A web UI can use it to lock what the user may not
-  do. [#986]
-- `GET /device/<name>/running` answers with the running configuration that
-  StratoWeave keeps for the device. It no longer reads the device when
-  StratoWeave keeps none. `POST /device/<name>/resync` reads the device and
-  answers when the read is done, with `502` when the read fails. [#992]
-- Fixed the TMF API reading any node of the configuration as a service. A
-  user who may write `tmf-store` could store a service whose id leads to
-  another node, such as `/users`, and read the password hashes there. The
-  TMF API now reads a stored service only when its id leads to an entry of
-  a `tmf:cfs-service` list, and answers `500` otherwise. [actmf#83] [#997]
-- `GET /device/<name>/debug-dump` sends the debug dump of a device's last
-  failed upgrade, or `404` when it has none. On a Fleet Manager top, the
-  request goes on to the flotilla, as for `log-entries`. [#998]
+- By default, the HTTP server, the NETCONF server and `yp_mockserver` listen
+  on all IPv6 and IPv4 addresses of the host, or on `0.0.0.0` on a host
+  without IPv6. The default listen address is now `""` instead of `::`, which
+  failed on hosts without IPv6. [acton#3522] [#964]
+- `GET /access` returns the name of the logged-in user, the operations that
+  NACM rules allow them on each top-level node, and whether they have full
+  access. A web UI can use it to lock what the user may not do. [#986]
+- `GET /device/<name>/running` returns the running configuration that
+  StratoWeave has for the device, and no longer reads it from the device if
+  there is none. Use the new `POST /device/<name>/resync` to read it from the
+  device. The response is sent when the read is done, with `502` if it
+  failed. [#992]
+- Fixed the TMF API returning any node of the configuration as a service. A
+  user with write access to `tmf-store` could store a service with an id that
+  pointed to another node, such as `/users`, and read the password hashes
+  there. A stored service is now only returned if its id points to an entry
+  of a `tmf:cfs-service` list. Otherwise the response is `500`. [actmf#83]
+  [#997]
+- `GET /device/<name>/debug-dump` returns the debug dump of a device's last
+  failed upgrade, or `404` if there is none. In Fleet Manager, the request is
+  forwarded to the flotilla, as for `log-entries`. [#998]
 - `SysSpec.compile` adds the `stratoweave-api` module, `swyang.api`, to the
-  top layer of every application. Its nodes are for NACM rules on the device
+  top layer of every application. Use its nodes in NACM rules for the device
   routes, the device logs and `GET /layer/<index>`. [#1013]
-- The rules in `/nacm` also decide who may use the device, image and TMF
-  service routes and `GET /layer/<index>`. Other users get `403`. The Access
-  control page has a table of the routes and the access that each needs.
+- The rules in `/nacm` also apply to the device, image and TMF service routes
+  and `GET /layer/<index>`. Users without access get `403`. The Access
+  control page has a table of the routes and the access that each one needs.
   [#999] [#1013]
 
 ### Devices & Adapters
 - The IOS XE CLI adapter has a `show` RPC, which runs a `show` or `dir`
-  command and returns what it printed. [#998]
-- An empty algorithm list in a device's `ssh` container offers each
-  algorithm that the SSH library supports, except `none`. Before, it
-  offered the library defaults only. The library defaults come first, so a
-  device that has one of them negotiates the same algorithm as before. A
-  device that has only older algorithms, such as `ssh-rsa`, SHA-1 key
-  exchanges or CBC ciphers, connects without SSH settings. `ncurl` offers
-  the same algorithms. [#930]
+  command and returns the output. [#998]
+- If an algorithm list in a device's `ssh` container is empty, all algorithms
+  that the SSH library supports are offered, except `none`. Before, only the
+  library defaults were offered. The defaults come first, so a device that
+  supports one of them negotiates the same algorithm as before. Devices that
+  only have older algorithms, such as `ssh-rsa`, SHA-1 key exchanges or CBC
+  ciphers, can now connect without SSH settings. The same algorithms are
+  offered by `ncurl`. [#930]
 - `ncurl cli` shows text output nested by indentation, with a colon at the
-  end of a line that starts a block and no semicolons. `--format curly`, or
-  `set cli format curly` in operational mode, shows it in curly braces as
+  end of a line that starts a block and no semicolons. Use `--format curly`,
+  or `set cli format curly` in operational mode, to get curly braces as
   before. The format applies to `show`, `show | compare`, `request` replies,
   notifications and monitor panes. [#916]
-- `ncurl cli` on a terminal says what it does while it starts: it connects,
-  says when the device is connected, counts the YANG modules it downloads,
-  compiles the schema and reads the running configuration. `--timeout`
-  limits the wait for each module, so a slow download of many modules no
-  longer fails the start. Compiling has no timeout. `SchemaRegistry` takes
-  `on_progress`, which gets each downloaded module and the start of a
-  compilation. [#929]
-- `ncurl cli`, `monitor`, `notifications` and `platform` keep the YANG
-  modules they download in a cache, one entry for each YANG library that a
-  device sends. A device that sends the same library text as an earlier
-  device gets the modules from the cache, without a download. The cache is
-  in `ncurl/yang` in the user's cache folder; `--yang-cache` names another
-  folder, or turns the cache off when empty. `SchemaRegistry` takes the
-  `yang_cache.YangCache`. On a terminal, `ncurl cli` shows the
-  `content-id` or `module-set-id` of the device's YANG library, and whether
-  the cache had the entry or saved it, with the first digits of the entry's
+- On a terminal, `ncurl cli` shows its progress while it starts: when the
+  device is connected, how many YANG modules have been downloaded, and when
+  it compiles the schema and reads the running configuration. `--timeout` now
+  applies to each module instead of the whole start, so a slow download of
+  many modules no longer fails. Compiling has no timeout. `SchemaRegistry`
+  has a new `on_progress` callback for each downloaded module and the start
+  of a compilation. [#929]
+- `ncurl cli`, `monitor`, `notifications` and `platform` cache the YANG
+  modules they download, with one entry for each YANG library. If another
+  device has the same library text, its modules come from the cache instead
+  of being downloaded. The cache is in `ncurl/yang` in the user's cache
+  folder. Use `--yang-cache` to set another folder, or set it to an empty
+  value to turn the cache off. `SchemaRegistry` takes the cache as a
+  `yang_cache.YangCache`. On a terminal, `ncurl cli` shows the `content-id`
+  or `module-set-id` of the device's YANG library, whether the entry was
+  found in the cache or saved to it, and the first digits of the entry's
   name. [#931]
-- The YANG module cache keeps the modules that a device sends also when
-  they do not compile, so that the next start does not download them
-  again. `ncurl cli` gives the compile error. Before, it said only that it
-  had no schema. `SchemaRegistry` reports the error to `on_progress` as the
-  `compile-error` stage. [#935]
-- The SSH session of the IOS XE CLI adapter runs over `ssh.pipe.SshPipe`,
-  and in mock mode over an actor pipe to its `CliMock`, so the session
-  reads the same bytes from a mock device as from a real one.
-  `adapters.mock_shell` serves the shell of a mock device on a pipe, in
-  process, or over SSH with `ShellServer`. The error of a session that the
-  device closes says `SSH connection closed`. [#945]
-- The IOS XE CLI adapter has a `reload` RPC, and reads the types of the
-  user and enable secrets of the running configuration into `secrets`. The
-  error of a failed install command over the CLI has the reason on the
-  line of the member that failed, such as `Install failed during package
-  extraction`, when the output has no `ERROR` line. [#936]
-- The IOS XE software adapter boots the image in bundle mode when the device
-  cannot extract the image to add it, as IOS XE 17.15.06 cannot extract an
-  image of 16.8.1: over the CLI, `boot system` names the image and then
-  `packages.conf`, `write memory` saves that, and the device reloads. That
-  release has no commit window. Commit and cleanup do nothing, and a
-  rollback fails. [#936]
-- The IOS XE software adapter also boots the image when the one command
-  that installs from bundle mode or on IOS XE 16 cannot extract it, with
-  what the device boots now after it. When the one command from bundle
-  mode fails for another reason, the adapter sets the boot statements back
-  to the image that the device booted. They named `packages.conf` first,
-  so a reload could boot another release. [#937]
+- YANG modules that don't compile are also kept in the cache, so they are not
+  downloaded again at the next start. `ncurl cli` now shows the compile
+  error. Before, it only said that it had no schema. `SchemaRegistry` reports
+  the error to `on_progress` as the `compile-error` stage. [#935]
+- The SSH session of the IOS XE CLI adapter runs over `ssh.pipe.SshPipe`. In
+  mock mode it runs over an actor pipe to the device's `CliMock`, and reads
+  the same bytes as from a real device. `adapters.mock_shell` provides the
+  shell of a mock device on a pipe, in process, or over SSH with
+  `ShellServer`. If the device closes the session, the error includes `SSH
+  connection closed`. [#945]
+- The IOS XE CLI adapter has a `reload` RPC, and reads the types of the user
+  and enable secrets in the running configuration into `secrets`. When an
+  install command fails over the CLI and there is no `ERROR` line in the
+  output, the error now includes the reason from the line of the failed
+  member, such as `Install failed during package extraction`. [#936]
+- The IOS XE software adapter boots the image in bundle mode if the device
+  cannot extract it. For example, IOS XE 17.15.06 cannot extract a 16.8.1
+  image. Over the CLI, the adapter sets `boot system` to the image and then
+  `packages.conf`, saves this with `write memory` and reloads the device.
+  There is no commit window for that release, so commit and cleanup do
+  nothing, and a rollback fails. [#936]
+- The IOS XE software adapter also boots the image if it cannot be extracted
+  by the single command that installs from bundle mode or on IOS XE 16. The
+  boot statements then name the new image first, followed by what the device
+  boots now. If the command fails for another reason in bundle mode, the boot
+  statements are set back to the image that the device booted. Before, they
+  named `packages.conf` first, and a reload could boot another release.
+  [#937]
 - Fixed the IOS XE software adapter failing to convert a device in bundle
-  mode that never ran in install mode, with `%Error parsing
+  mode that has never run in install mode, with `%Error parsing
   bootflash:/packages.conf (No such file or directory)`. IOS XE 17 rejects
-  a boot statement that names a file which bootflash does not have, and the
-  failed conversion left the running configuration with no boot
-  statements. The boot statements now name `packages.conf` only when the
-  device keeps that statement, as IOS XE 16.8.1 does, and otherwise only
-  the image that the device booted. A device that boots that image again
-  after the install is set to boot `packages.conf` and reloads once more.
-  When the device rejects a boot statement, the adapter sets the boot
-  statements back to the image that the device booted. [#1005]
-- The IOS XE software adapter sends an install RPC over NETCONF only when
-  the device runs no other install operation. IOS XE 17.15 replies `<ok/>`
-  to an install RPC that arrives while another one runs, and then drops it
-  without a record, so the adapter waited 30 minutes for it and failed
-  with `remove did not finish in time`. The job now says `waiting for
-  install operation <uuid> (<status>)` until the other operation ends.
-  After 6 reads without a record of an install RPC, the job says `no
-  record of <op> on the device yet`. IOS XE 17.9.3a writes no record of an
-  activate while it runs, so its job says so until the device reloads.
-  If no record appears before the wait ends, the job fails with `<op>
-  failed: the device accepted it and wrote no record of it`. [#941] [#970]
-- After a remove that makes room for an image, the IOS XE software adapter
-  lists bootflash again until the room is there, for up to a minute. A
-  C1111 frees the space of the deleted files up to 30 seconds after the
-  remove ends, so prepare failed with `bootflash: has <n> bytes free`
-  although the remove had made the room. [#941]
-- The IOS XE software adapter ends an install operation when its record
-  says that the operation finished. Before, it also waited for the last
-  transaction of an add or an xcopy. IOS XE 17.9.3a sends an error in place
-  of the transactions of a record in `install-oper-hist`, so an add failed
-  after 30 minutes with `add did not finish in time`, although the device
-  had added the image in 42 seconds. [#967]
+  boot statements for files that are not on bootflash, and the failed
+  conversion left the running configuration without boot statements. The boot
+  statements now only name `packages.conf` if the device keeps that
+  statement, as IOS XE 16.8.1 does. Otherwise they only name the image that
+  the device booted. If the device boots that image again after the install,
+  the adapter sets it to boot `packages.conf` and reloads it once more. If
+  the device rejects a boot statement, the boot statements are set back to
+  the image that the device booted. [#1005]
+- Over NETCONF, the IOS XE software adapter waits for any other install
+  operation on the device to end before it sends an install RPC. IOS XE 17.15
+  replies `<ok/>` to an install RPC that arrives while another one is
+  running, but then drops it without a record. The adapter used to wait 30
+  minutes for the record and then fail with `remove did not finish in time`.
+  While the adapter waits for the other operation, the job shows `waiting for
+  install operation <uuid> (<status>)`. If there is still no record of an
+  install RPC after 6 reads, the job shows `no record of <op> on the device
+  yet`. On IOS XE 17.9.3a this is normal for an activate, which has no record
+  until the device reloads. If no record appears before the wait ends, the
+  job fails with `<op> failed: the device accepted it and wrote no record of
+  it`. [#941] [#970]
+- After a remove to make room for an image, the IOS XE software adapter
+  checks bootflash for up to a minute until the space is free. A C1111 takes
+  up to 30 seconds after the remove to free the space, so prepare used to
+  fail with `bootflash: has <n> bytes free` although the remove had made
+  enough room. [#941]
+- Fixed installs on IOS XE 17.9.3a failing after 30 minutes with `add did not
+  finish in time`, although the device had added the image in 42 seconds. IOS
+  XE 17.9.3a returns an error instead of the transactions of a record in
+  `install-oper-hist`, and the IOS XE software adapter waited for the last
+  transaction of an add or an xcopy. An install operation is now considered
+  finished when its record says so. [#967]
 - The IOS XE software adapter runs the install operations (add, activate,
-  commit, abort and remove) over the IOS XE CLI adapter when the device has
-  it, and reads the versions there too. Before, it ran them over NETCONF
-  when the device had `Cisco-IOS-XE-install-rpc`. An install command ends
-  when the operation ends, and prints the reason of a failure. A device
-  that runs another install operation refuses the command at once. With
-  the new `software/install-protocol` set to `netconf`, the adapter runs
-  them over NETCONF as before. It deletes an image that the device refused
-  to add over the same protocol. [#972]
-- Fixed the IOS XE software adapter aborting the same release on each
-  attempt when the device had no release to go back to. An abort to IOS XE
-  16 fails, and an abort after `install remove inactive` deleted the old
-  release reloads the device on the same release. The attempt failed with
-  the device's error, or after 35 minutes with `abort did not finish in
-  time`. Prepare and install now never abort another release that the
-  device runs activated and not committed. While its auto-abort timer runs,
-  they fail with a transient error and change nothing, and the manager
-  tries again later. With no timer, they commit that release and go on, or
-  fail when the device's new `software/uncommitted-release` is `leave`. A
-  rollback whose abort fails, or that reloads the device on the same
-  release, fails at once. [#991]
-- When `install remove inactive` leaves too little room on bootflash for
-  an IOS XE image, prepare and install delete log files and unused images
+  commit, abort and remove) and reads the versions over the CLI if the device
+  has the IOS XE CLI adapter. Before, it used NETCONF if the device had
+  `Cisco-IOS-XE-install-rpc`. Over the CLI, an install command only returns
+  when the operation has ended, and prints the reason if it failed. If
+  another install operation is running, the command is refused at once. Set
+  the new `software/install-protocol` to `netconf` to run the operations over
+  NETCONF as before. If the device refuses to add an image, the image is
+  deleted over the same protocol. [#972]
+- Fixed the IOS XE software adapter aborting the same release on every
+  attempt when the device had no release to go back to. An abort to IOS XE 16
+  fails, and if `install remove inactive` has deleted the old release, an
+  abort reloads the device on the same release. The attempt failed with the
+  device's error, or after 35 minutes with `abort did not finish in time`.
+  Prepare and install no longer abort another release that is activated but
+  not committed. If the auto-abort timer of that release is running, they
+  fail with a transient error without changing anything, and the manager
+  tries again later. If there is no timer, they commit the release and
+  continue, or fail if the device's new `software/uncommitted-release` is set
+  to `leave`. A rollback now fails at once if the abort fails or the device
+  reloads on the same release. [#991]
+- If there is not enough room on bootflash for an IOS XE image after `install
+  remove inactive`, prepare and install delete log files and unused images
   over the IOS XE CLI adapter, and check the room again. The log files are
-  the `.log` files in the top directory of bootflash and the files in its
-  directories whose name ends in `log` or `logs`, such as `tracelogs`. The
-  unused images are the `.bin` files in the top directory that no boot
-  statement names, that the device does not run and that are not the image
-  to install. IOS XE 16.8.1 keeps an image of 17.18.05 after a remove, as
-  it cannot mount it. The IOS XE CLI adapter lists the files of a directory
-  and deletes a file in a directory. [#991]
+  the `.log` files in the top directory of bootflash, and the files in its
+  directories with names that end in `log` or `logs`, such as `tracelogs`.
+  The unused images are the `.bin` files in the top directory, except those
+  named by a boot statement, the one that the device runs and the one to
+  install. For example, IOS XE 16.8.1 cannot mount a 17.18.05 image, and
+  keeps it after a remove. The IOS XE CLI adapter can now list the files in a
+  directory and delete them. [#991]
 - `adapters.adapter.DeviceAdapter`, `device.SoftwareAdapter` and
   `yp.engine.YangPushBackend` are abstract actors instead of classes. Each
-  device adapter, software adapter and YANG-push backend is one actor that
-  inherits from its base. Before, a class held the methods and forwarded
-  most calls to an actor that held the state. [#912]
-- A device adapter reports a connection to `device.DeviceMgr` with
-  `adapter_connected()` and a lost connection with `adapter_disconnected()`,
-  which were `on_connect()` and `on_disconnect()`. `DeviceMgr`'s
-  `on_software_state()` and `on_modset_update()` are
+  device adapter, software adapter and YANG-push backend is now a single
+  actor that inherits from its base. Before, each was a class that forwarded
+  most calls to an actor with the state. [#912]
+- Device adapters report to `device.DeviceMgr` with `adapter_connected()`
+  when they connect and `adapter_disconnected()` when they lose the
+  connection, instead of `on_connect()` and `on_disconnect()`. `DeviceMgr`'s
+  `on_software_state()` and `on_modset_update()` are renamed to
   `software_state_changed()` and `modset_updated()`. Callbacks across the
-  library are named for their event in the past tense. [#980]
+  library are now named after their event, in the past tense. [#980]
 - The methods of a NETCONF client fixup, `netconf.fixups.base.Fixup`, are
-  `fix_request()`, `fix_response()` and `fix_raw_message()`, which were
-  `on_request()`, `on_response()` and `on_raw_message()`. [#985]
+  renamed from `on_request()`, `on_response()` and `on_raw_message()` to
+  `fix_request()`, `fix_response()` and `fix_raw_message()`. [#985]
 
 ### Software Images & Install
-- A software upgrade that fails or rolls back writes a debug dump of the
-  device, `devices/<name>.debug.txt` in the log directory. It has what
-  StratoWeave knows of the device, what the software adapter reads from it,
-  and the device's log from a minute before the run. The IOS XE software
-  adapter runs show commands over the IOS XE CLI adapter and gets
-  operational data over NETCONF. A software adapter adds its reads in
-  `read_debug()`, which reads nothing by default. A device's `debug/dump`,
-  true by default, turns the dump off. The Debug dump section of the
-  software upgrade reference lists what a dump has. [#998]
-- While the pre- or post-checks of an upgrade run, `attempt/precheck` or
-  `attempt/postcheck` in the device's software state has the verdict
-  `running`. Its `detail` has a part for each check: its pass, `waiting`,
-  or what the check last reported with `check_progress()` of the
-  `SoftwareManager`. The BGP, interfaces and OSPF checks of the Fleet
-  Manager flotillas report what they last read. [#1003]
-- A device's `software/skip-postcheck` names an attempt whose post-checks
-  to skip. While the run of that attempt waits for its post-checks, the
-  run stops waiting and commits, also when a check fails. The post-check
-  verdict is then `skipped`, with what each check said last. Set before
-  the post-checks start, the post-checks do not run. After a post-check
-  failed, it changes nothing. [#1022]
-- While the post-checks of a software upgrade run, `postcheck/timeout` is
-  the most seconds that they take before the device rolls back. A check
-  that has a wait of its own says so with `postcheck_wait()`. [#1022]
+- When a software upgrade fails or rolls back, StratoWeave saves a debug dump
+  of the device in `devices/<name>.debug.txt` in the log directory. It
+  contains what StratoWeave knows about the device, data that the software
+  adapter reads from the device, and the device's log from a minute before
+  the run. The IOS XE software adapter runs show commands over the IOS XE CLI
+  adapter and gets operational data over NETCONF. A software adapter can add
+  its own reads in `read_debug()`, which reads nothing by default. Set a
+  device's `debug/dump` to `false` to turn the dump off. See the Debug dump
+  section of the software upgrade reference for the contents. [#998]
+- While the pre- or post-checks of an upgrade are running, `attempt/precheck`
+  or `attempt/postcheck` in the device's software state has the verdict
+  `running`. Its `detail` lists each check with its result if it passed, the
+  last progress it reported with `check_progress()` of the `SoftwareManager`,
+  or `waiting`. The BGP, interfaces and OSPF checks of the Fleet Manager
+  flotillas report what they last read. [#1003]
+- Set a device's `software/skip-postcheck` to the number of an attempt to
+  skip its post-checks. If the post-checks are already running, the device
+  stops waiting for them and commits, even if a check fails. The post-check
+  verdict is then `skipped`, with the last report from each check. If it is
+  set before the post-checks start, they don't run. It has no effect after a
+  post-check has failed. [#1022]
+- While the post-checks of a software upgrade are running,
+  `postcheck/timeout` is the maximum number of seconds they can take before
+  the device rolls back. A check with its own time limit reports it with
+  `postcheck_wait()`. [#1022]
 
 ### Fleet Manager
-- A campaign member has `skip-postcheck`, which the campaign gives to the
-  member's device. The member page of the web UI has a Skip post-check
-  button while the device's post-check runs: the device commits the new
-  release, also when a check fails. [#1022]
-- When half of the time of a post-check has passed, the web UI warns that
-  it is failing and counts down to the rollback, on the member page, in the
-  campaign's device list and in the campaign's alarms. It no longer shows
-  the end of the commit window while the post-check runs, which is later.
+- Campaign members have a `skip-postcheck` setting, which is passed on to the
+  member's device. While the post-check is running, the member page of the
+  web UI has a Skip post-check button. When you click it, the device commits
+  the new release, even if a check fails. [#1022]
+- Halfway through the time limit of a post-check, the web UI warns that it is
+  failing and counts down to the rollback, on the member page, in the
+  campaign's device list and in the campaign's alarms. The end of the commit
+  window, which is later, is no longer shown while the post-check runs.
   [#1022]
-- A fleet device has `software/install-protocol`, which fleetmgr gives to
-  its flotilla. `netconf` makes the device install over NETCONF when it
-  also has the IOS XE CLI adapter. Absent, it installs over the CLI. The
-  web UI sets it on a device's page, under Software. [#972]
-- A fleet device has `software/uncommitted-release`, which fleetmgr gives
-  to its flotilla. [#991]
+- Fleet devices have a `software/install-protocol` setting, which is passed
+  on to the flotilla. Set it to `netconf` to install over NETCONF on a device
+  that also has the IOS XE CLI adapter. If it is not set, software is
+  installed over the CLI. In the web UI, the setting is under Software on the
+  device's page. [#972]
+- Fleet devices have a `software/uncommitted-release` setting, which is
+  passed on to the flotilla. [#991]
 - A campaign plans its members over as many windows as they need, for 730
-  days from now, or from the end of `notification-period` when that is
-  later, or up to its `deadline`. Each member that the plan places keeps
-  its promised window. Before, the plan saw 9 days of windows, and a
-  member past them was in no window. A member that starts in no window
-  gets a plan alarm that says why. A `deadline` more than 9 days out now
-  raises the concurrency so that every member starts before it. The web
-  UI lists the upcoming windows of a schedule for 730 days, and its plan
+  days from now, or from the end of `notification-period` if that is later,
+  or up to its `deadline`. All members that fit in the plan keep their
+  promised window. Before, the plan only covered 9 days of windows, and
+  members that did not fit had no window. A member that cannot start in any
+  window gets a plan alarm with the reason. A `deadline` more than 9 days
+  away now raises the concurrency so that every member starts before it. The
+  web UI lists the upcoming windows of a schedule for 730 days, and the plan
   timeline scrolls when the windows do not fit. [#963]
-- The flotillas write device logs at `debug`. A device's `debug/log-level`
-  still sets another level. [#953]
+- Flotillas log devices at the `debug` level. You can still set another level
+  with a device's `debug/log-level`. [#953]
 - The web UI's device log has a Download button that saves the device's
   log file. [#961]
-- A fleet device has `debug/dump`, which fleetmgr gives to its flotilla.
-  The web UI's device settings have a Debug dump checkbox for it, and the
-  page of a campaign member that failed or rolled back has a Download debug
-  dump button. [#998]
-- The web UI shows the pre- and post-checks of a campaign member while
-  they run, with what each check last read, such as BGP sessions that have
-  not come back after the reload. Before, it showed only the final
-  verdict. [#1003]
-- The web UI removes devices from a campaign: those selected in the
-  campaign page's device table, in one write, or one device from its page
-  in the campaign. [#934]
-- The web UI's campaign page has Add devices, which picks devices and an
-  image per model as the New campaign page does. Each model starts with
-  the image that the campaign's devices of that model install. [#934]
-- A fleet device's `upgrade-checks/excluded-interface` names interfaces
-  that the interfaces check reports but does not wait for: regular
-  expressions that match whole interface names, such as `Cellular.*`. An
-  expression that is not valid fails the edit. [#928]
-- A campaign estimates a member's upgrade from the software type of the
-  `os` that its device reports, as its flotilla picks the software adapter.
-  Before, it used the IOS XE estimates for every device that is not a mock.
-  A member without an estimate is in no window, and its `device-status` has
-  `held` set to `not-in-fleet`, `no-platform` when its device has not
-  reported an `os`, or `no-software-type` when the `os` has no software
-  type. The plan alarm names these members. The campaign keeps the last
-  `os` that each device reported. [#906] [#909] [#913]
-- The web UI's add and import device forms have IOS XE CLI and SCP boxes
-  under Over SSH, on port 22 or the port typed. SCP is on by default and
-  gives a device with an address the `scp` extra adapter, which sends it
-  its images from the image folder. A device's page offers `scp` as an
-  extra adapter, and sets the device's `file-transfer/vrf`. [#900]
-- The web UI's images page sets the image list's `prepare-max-bandwidth`
-  next to the URL base. [#900]
-- The web UI's image forms suggest the models that the devices report,
-  with how many devices report each, and then the models other images
-  list. [#900]
-- The web UI shows an image transfer as a progress bar with its percent,
-  without the bytes. A transfer of unknown size says how much in MB. The
-  campaign's device table fits a 1280 px screen without scrolling. [#900]
-- The demo images have sizes, and the IOS XE mock copies a file of the
-  image's size, so a demo transfer shows its percent. [#900]
-- A campaign member whose attempt failed has Try again on its page, and the
-  campaign page's failed devices have one for all of them. It raises each
-  member's `attempt`, so that the campaign takes it as a new member, also
-  one that a complete campaign freed. [#900]
-- The campaign page says when the campaign was complete, and has no Pause
-  then. An image's page names the campaigns that use the image. [#900]
-- A device's page lists only the campaigns that have not completed, and a
-  member's page says a complete campaign is complete, not running. The
-  image pills take a freed member's model from the fleet. [#900]
-- A campaign keeps the path of the image file of each member that it has
-  let prepare or released, as it keeps the image and its version. An edit
-  that moves or renames the file of such a member's image fails and
-  changes nothing, with "upgrade-campaign NAME keeps the image file of
-  DEVICES: it has let each prepare or released it". The images page then
-  moves the file back. A new `url-base` is taken at any time. [#915]
+- Fleet devices have a `debug/dump` setting, which is passed on to the
+  flotilla. It is the Debug dump checkbox in the web UI's device settings. If
+  a campaign member failed or rolled back, its page has a Download debug dump
+  button. [#998]
+- The web UI shows the pre- and post-checks of a campaign member while they
+  are running, with the latest from each check, such as BGP sessions that
+  have not come back after the reload. Before, only the final verdict was
+  shown. [#1003]
+- You can remove devices from a campaign in the web UI. Select them in the
+  campaign page's device table to remove them all in one write, or remove a
+  single device on its page in the campaign. [#934]
+- The web UI's campaign page has an Add devices button. You pick devices and
+  an image for each model, like on the New campaign page. The image that the
+  campaign already installs on a model is preselected. [#934]
+- Use a fleet device's `upgrade-checks/excluded-interface` to list interfaces
+  that the interfaces check should report but not wait for. The values are
+  regular expressions that match whole interface names, such as `Cellular.*`.
+  An edit with an invalid expression fails. [#928]
+- Campaigns estimate the upgrade time of a member from the software type for
+  the `os` that its device reports, the same one that the flotilla uses to
+  pick the software adapter. Before, the IOS XE estimates were used for every
+  device that is not a mock. Members without an estimate are not planned in
+  any window. In their `device-status`, `held` is `not-in-fleet`,
+  `no-platform` if the device has not reported an `os`, or `no-software-type`
+  if there is no software type for the `os`. The plan alarm names these
+  members. The campaign remembers the last `os` that each device reported.
+  [#906] [#909] [#913]
+- The web UI's forms to add and import devices have IOS XE CLI and SCP
+  checkboxes under Over SSH, for port 22 or the port you enter. SCP is on by
+  default. Devices with an address then get the `scp` extra adapter, and
+  their images are copied from the image folder. You can also add the `scp`
+  extra adapter on a device's page, and set `file-transfer/vrf` there. [#900]
+- You can set the image list's `prepare-max-bandwidth` on the web UI's images
+  page, next to the URL base. [#900]
+- The web UI's image forms suggest models. Models reported by devices come
+  first, with the number of devices, followed by models listed by other
+  images. [#900]
+- The web UI shows image transfers as a progress bar with a percentage,
+  without the bytes. If the size is unknown, it shows how many MB have been
+  transferred. The campaign's device table fits a 1280 px screen without
+  scrolling. [#900]
+- The demo images have sizes, and the IOS XE mock copies a file of the same
+  size, so transfers in the demo show a percentage. [#900]
+- Failed campaign members have a Try again button on their page, and the
+  campaign page has one for all failed devices. It raises each member's
+  `attempt`, and the campaign then treats it as a new member. This also works
+  for members that a completed campaign has freed. [#900]
+- The campaign page shows when the campaign completed, and no longer has a
+  Pause button after that. An image's page lists the campaigns that use the
+  image. [#900]
+- A device's page only lists campaigns that have not completed, and the
+  member page shows a completed campaign as complete instead of running. The
+  image pills show a freed member's model from the fleet. [#900]
+- A campaign locks the path of a member's image file once it has let the
+  member prepare or released it, along with the image and its version. Moving
+  or renaming the file then fails without changing anything, with
+  "upgrade-campaign NAME keeps the image file of DEVICES: it has let each
+  prepare or released it". If you did it on the images page, the file is
+  moved back. You can change `url-base` at any time. [#915]
 - The flotilla's device-health has a `secrets` pre-check. It refuses an
-  upgrade to a release before 17 while the running configuration of the
-  device has a type 9 user or enable secret, which such a release cannot
-  read. It reads the secrets over the `iosxe-cli` adapter, and passes on a
-  device without it. A fleet device's `upgrade-checks/secrets-check` false
-  turns it off. [#936]
-- `acton build webui` in `fleetmgr` builds the web UI into `webui/build`,
-  through a generator in `fleetmgr/Build.act` [acton#3510]. `just gen-webui`
-  is removed. npm writes straight to the output of `acton build`, so its
-  output shows as it runs [acton#3516]. [#942] [#949]
-- Fixed flotillas that kept running after fleetmgr was killed or crashed.
-  Each flotilla exits when its standard input ends, and fleetmgr holds the
-  other end. [#948]
-- Fixed every flotilla opening fleetmgr's database when fleetmgr had
-  `STRATOWEAVE_DB` set. A flotilla took the `STRATOWEAVE_` settings of
-  fleetmgr's environment, and now takes its settings only from the command
-  line that fleetmgr builds. `STRATOWEAVE_SOFTWARE__IMAGE_DIR` in
-  fleetmgr's environment still sets the image folder of the flotillas.
+  upgrade to a release before 17 if the running configuration of the device
+  has a type 9 user or enable secret, because those releases cannot read it.
+  The secrets are read over the `iosxe-cli` adapter, and devices without that
+  adapter pass the check. Set a fleet device's `upgrade-checks/secrets-check`
+  to `false` to turn it off. [#936]
+- Run `acton build webui` in `fleetmgr` to build the web UI into
+  `webui/build`. It uses a generator in `fleetmgr/Build.act` [acton#3510] and
+  replaces `just gen-webui`. The output of npm is shown while it runs
+  [acton#3516]. [#942] [#949]
+- Fixed flotillas that kept running after fleetmgr was killed or crashed. A
+  flotilla now exits when its standard input, held open by fleetmgr, is
+  closed. [#948]
+- Fixed every flotilla opening fleetmgr's database if fleetmgr was started
+  with `STRATOWEAVE_DB`. Flotillas inherited the `STRATOWEAVE_` settings from
+  fleetmgr's environment, and now only use the settings on the command line
+  that fleetmgr starts them with. You can still set the image folder of the
+  flotillas with `STRATOWEAVE_SOFTWARE__IMAGE_DIR` in fleetmgr's environment.
   [#962]
-- The web UI has a login page, and shows the user who is logged in with a
-  Log out button. [#955]
-- Fixed the state of a large running campaign falling further behind in
-  the web UI while fleetmgr's memory grew. The campaign published its whole
-  state about once a second, faster than one state of 80,000 members could
-  be converted. A campaign now converts each state to gdata itself before
-  it publishes the next. [#951] [#993]
+- The web UI has a login page, and shows the logged-in user with a Log out
+  button. [#955]
+- Fixed the web UI falling further and further behind a large running
+  campaign while fleetmgr's memory grew. The campaign published its whole
+  state about once a second, which is faster than the state of 80,000 members
+  can be converted. The campaign now converts each state to gdata itself
+  before it publishes the next. [#951] [#993]
 - The web UI's new-campaign page has three steps: select devices, choose
-  images, and configure and review. Devices are ticked in a filtered list;
-  the filters only narrow the list, where before they picked the devices. A
-  bar that stays in view has what is selected and the buttons. Each model's
-  image shows the release that its devices go from and to. Devices on a
-  newer release are left out until they are ticked; before, they were
-  downgraded unless they were left out. The last step also sets the
+  images, and configure and review. You tick the devices in a list, and the
+  filters only narrow the list. Before, the filters picked the devices. A bar
+  with the selection and the buttons is always in view. For each model's
+  image, you see which releases the devices go from and to. Devices on a
+  newer release are left out until you tick them. Before, they were
+  downgraded unless you left them out. In the last step you also set the
   schedule, the pace and the failure budget, next to a summary of the
   campaign. Add devices, on the campaign page, has the same first two steps.
   [#1010]
-- The web UI's new-campaign and Add devices pages list devices with the
-  same filters and in the same table as the devices page: the same columns
-  and column menu, sorting by any column, and what the search found under
-  the name. Which columns show is one choice for these pages. Each filter
-  takes any number of values, from a menu that says how many devices have
-  each; before, a filter of the devices page took one. The new-campaign
-  page also filters by connection and redundancy group. [#1010]
-- The box in the head of the web UI's device tables selects every device
-  that the filters match, on every page; before, it selected the page
-  shown. This holds for the devices page, the new-campaign and Add devices
-  pages, and a campaign's devices. [#1010]
-- In the web UI, a complete campaign has Copy, on its page and on its
-  row in the campaigns list: it opens the new-campaign page with the
-  campaign's devices selected and its schedule, pace and limits. Each
-  model starts with its default image, from the family that the campaign
-  installed when the defaults of several families list the model. A
-  deadline that has passed is left empty. [#1010]
+- The web UI's new-campaign and Add devices pages have the same device table
+  and filters as the devices page: the same columns and column menu, sorting
+  by any column, and the search match shown under the name. The choice of
+  columns is shared by these pages. You can select several values in each
+  filter, from a menu that shows the number of devices with each value.
+  Before, the filters on the devices page took one value. The new-campaign
+  page can also filter by connection and redundancy group. [#1010]
+- The checkbox in the header of the web UI's device tables selects all
+  devices that match the filters, on every page. Before, it only selected the
+  devices on the current page. This applies to the devices page, the
+  new-campaign and Add devices pages, and a campaign's devices. [#1010]
+- You can copy a completed campaign in the web UI, from its page or its row
+  in the campaigns list. The new-campaign page then opens with the same
+  devices, schedule, pace and limits. The default image is preselected for
+  each model. If a model has defaults in several families, the one from the
+  family that the campaign installed is used. A deadline that has passed is
+  left empty. [#1010]
 - The web UI's form for a campaign's schedule, pace and limits has Close
-  margin and Stagger under Advanced, with what each does. [#1010]
-- The new-campaign page says why Next does nothing when a model has no
-  image picked, or no device is left, next to the button, and takes the
-  focus to the image to pick, or to Add an image for a model no image
-  lists. Before, the click seemed to do nothing. [#957] [#1010]
+  margin and Stagger under Advanced, with an explanation of each. [#1010]
+- If a model has no image picked or no devices are left, the new-campaign
+  page explains it next to the Next button. The focus moves to the image to
+  pick, or to Add an image if no image lists the model. Before, clicking Next
+  seemed to do nothing. [#957] [#1010]
 - Fixed the web UI's header scrolling out of view when the focus moved to
   something far down a page. [#1010]
-- A campaign's page says when fleetmgr stops answering its reads: after
-  three in a row, it shows the time of the last answer, and that the page
-  shows what fleetmgr last said. Before, it went on looking live. [#957]
-- The schedule editor's upcoming windows and the schedules page's calendar
-  show a window that opened on an earlier day while it is still open, such
-  as a window of 23:00 for 4 hours at 01:00, or a weekend window on its
-  Sunday, as the planner counts it. Before, both left it out. [#957]
-- The campaign list calls the column of its progress bars Progress, not
-  State. The Mode column has the campaign's state. [#957]
-- The plan timeline draws a rolled back device in red stripes, and a failed
-  one in solid red, also in the legend, so the two differ for colour-blind
-  eyes too. Before, rolled back was a slightly darker red and looked like
+- A campaign's page shows when fleetmgr has stopped responding. After three
+  reads in a row without an answer, you see the time of the last answer and a
+  note that the page shows the state from then. Before, the page still looked
+  live. [#957]
+- The upcoming windows in the schedule editor and the calendar on the
+  schedules page now include windows that opened on an earlier day and are
+  still open, like in the plan. Examples are a 4-hour window from 23:00 when
+  it is 01:00, or a weekend window on Sunday. Before, both left them out.
+  [#957]
+- In the campaign list, the column with the progress bars is called Progress
+  instead of State. The campaign's state is in the Mode column. [#957]
+- In the plan timeline and its legend, rolled back devices are shown with red
+  stripes and failed ones in solid red, so colour-blind users can also tell
+  them apart. Before, rolled back was a slightly darker red and looked like
   failed. [#957]
-- A campaign member's result is the last final status that its device
-  reported for the member's attempt. A status that says nothing new leaves
-  it: a status that is not final, no status, or a lost status, as when the
-  device's flotilla restarts. Only another final status of the attempt, a
-  new attempt or removing the member changes it. So does another image or
-  version of its image, or its device leaving the fleet, for a member that
-  the campaign has not let prepare or released, unless the result is a
-  failed rollback or `not-started`. While the member has its result, it
-  stays done and does not upgrade again in the campaign, `device-status`
-  shows the result, the counters count it, a failure counts against the
-  failure budget and holds its redundancy groups, and the campaign
-  completes with it. Before, a lost status took the result away unless the
-  rollback had failed: the member waited again, and one that failed could
-  upgrade again. [#960]
-- A restart of fleetmgr keeps the failures of the campaign members that the
-  campaign has not freed. Such a member stays done and failed, counts
-  against the failure budget and holds its redundancy groups, and an edit
-  can give it a new attempt. Before, such a member upgraded again in the
-  same attempt, and an edit that gave it a new attempt failed. [#960]
-- A campaign member has started its run once it reports `in-progress` after
-  its release. It keeps its release and its slot, and holds its redundancy
-  groups, until its final status counts. This also holds while its status
-  is lost, as when its device's flotilla restarts, through a pause, and
-  through a veto of another holder. After a pause it keeps the campaign's
-  veto. The plan's alarm names such a member when it still has no status
-  after its expected end. When the member answers `upgrade-needed`, its run
-  stopped before its install, and the other members of its redundancy
-  groups wait the `min-separation` from that answer. Before, a pause or a
-  veto of another holder made a member whose status was lost wait again:
-  another member took its slot, and the members of its redundancy groups
-  could start while its device still upgraded. When it then reported
-  `in-progress` again, the campaign took it in flight a second time, past
-  the concurrency. A member that stopped before its install after a pause
-  or at a veto held its redundancy groups no longer. [#965]
-- A campaign member that was done without a release, such as one that was
-  up to date or whose failure a restart of fleetmgr kept, keeps its done
-  time when it gets a new attempt or another image or version of its image,
-  or leaves the campaign and joins it again. The other members of its
-  redundancy groups wait the `min-separation` from that time: the boot of
-  its device when the device tells it, else when its result came. Before,
-  the member forgot that time, so the members before it in its redundancy
-  groups could start at once, also just after its device rebooted. [#965]
-- A campaign member waits the `min-separation` of its redundancy groups
-  after each other member of a group from when that member's device last
-  booted, its `last-boot` in `state/platform`, or from the end of that
-  member's last upgrade that the campaign saw, when that end is later or
-  the device tells no boot. A `last-boot` later than the time the device
-  reports it, as from a clock that is ahead, counts as the time of the
-  report. The campaign keeps the last boot that the device of each member
-  told, also while the device's state is gone or tells no boot. For a
-  freed member, only a boot later than its `finished` time counts. Before,
-  only the boot of a member done without a release counted, and only for
-  the members after it, or when its final status was not `up-to-date`: a
-  member that upgraded in the run stayed done at the end of its upgrade,
-  also when its device booted later. The campaign forgot a boot when the
-  device's state went or it told none, and ignored the boot of a freed
-  member. [#965]
+- Campaign members keep their result when the status of their device is lost,
+  for example when its flotilla restarts. The result is the last final status
+  that the device reported for the member's attempt. It changes if the device
+  reports another final status for the attempt, or if the member gets a new
+  attempt or is removed. If the campaign has not let the member prepare or
+  released it, the result also changes if the member gets another image or
+  image version, or if its device leaves the fleet, unless the result is a
+  failed rollback or `not-started`. A member with a result is done and does
+  not upgrade again in the campaign. The result is shown in `device-status`,
+  and is included in the counters and when deciding if the campaign is
+  complete. A failure counts against the failure budget and holds the
+  member's redundancy groups. Before, the result was lost along with the
+  status, unless the rollback had failed. The member then waited again, and a
+  failed member could upgrade again. [#960]
+- When fleetmgr restarts, failed campaign members that have not been freed
+  stay done and failed. They count against the failure budget and hold their
+  redundancy groups, and you can give them a new attempt. Before, they
+  upgraded again in the same attempt, and an edit that gave them a new
+  attempt failed. [#960]
+- Once a campaign member has reported `in-progress` after its release, it
+  keeps its release and its slot, and holds its redundancy groups, until its
+  final status counts. This is also the case if its status is lost, for
+  example when the device's flotilla restarts, if the campaign is paused, or
+  if there is a veto from another holder. After a pause, the member keeps the
+  campaign's veto. If the member still has no status after its expected end,
+  it is named in the plan's alarm. If it answers `upgrade-needed`, its run
+  stopped before the install, and the other members of its redundancy groups
+  wait the `min-separation` from that answer. Before, a member with a lost
+  status had to wait again after a pause or a veto from another holder.
+  Another member took its slot, and the members of its redundancy groups
+  could start while its device was still upgrading. When it then reported
+  `in-progress` again, the campaign exceeded its concurrency. A member that
+  stopped before its install after a pause or a veto no longer held its
+  redundancy groups. [#965]
+- Some campaign members are done without a release, for example because they
+  were up to date, or because they had failed before fleetmgr restarted.
+  These members now keep their done time when they get a new attempt, another
+  image or another image version, and when they leave the campaign and join
+  it again. The done time is the last boot of the device if the device
+  reports it, or else the time of the result. The other members of the
+  redundancy groups wait the `min-separation` from that time. Before, the
+  done time was lost, and members earlier in the redundancy groups could
+  start at once, even if the device had just rebooted. [#965]
+- Campaign members wait the `min-separation` of their redundancy groups from
+  the last boot of each other member's device, `last-boot` in
+  `state/platform`. If the end of that member's last upgrade seen by the
+  campaign is later, or the device does not report a boot, they wait from the
+  end of the upgrade instead. A `last-boot` that is later than the time of
+  the report, for example because the device's clock is ahead, counts as the
+  time of the report. The campaign remembers the last boot of each member's
+  device, even if the device's state is lost or no longer includes a boot.
+  For freed members, only a boot after their `finished` time counts. Before,
+  a boot only counted for a member done without a release, and only for the
+  members after it or if its final status was not `up-to-date`. A member that
+  upgraded in the run was done at the end of its upgrade, even if its device
+  booted later. The boot was forgotten when the device's state was lost or
+  did not include one, and was ignored for freed members. [#965]
 - The web UI shows a complete campaign as complete, and no longer also as
-  running, on the campaign page and the campaigns list. A running campaign
-  with more failures than its failure budget allows shows as over budget,
-  in red. The campaigns list counts neither as running. [#975]
-- The web UI's campaign page header counts the failures against the
-  failure budget, as in "5 of 11 allowed failures", amber near the limit
-  and red over it. A pill next to the campaign's state counts the plan's
-  alarms and opens to the alarms and to the held devices by reason, each
-  of which lists its devices in the device table. [#975]
-- The web UI's campaign page shows its progress as one bar and one line of
-  counts in place of the progress card. The bar and the plan timeline
-  share one legend and its colours, and the bar shows rolled back apart
-  from failed, and down apart from held. [#975]
-- The web UI's campaign page lists the failed devices right under the
-  plan, with the devices whose rollback failed too first, as rollback
-  failed. Its device tables have a When column with each device's start
-  and finish from the plan, ~ marking an estimate. [#975]
-- The web UI's plan timeline works with the keyboard: the arrow keys move
-  between the devices and Enter opens one. It zooms with an in and an out
-  button in place of a button per zoom. [#975]
-- Removed the button on the web UI's campaign page that took a failed
-  member out of its redundancy group. The group's page still removes
-  members. [#975]
-- A maintenance window can repeat monthly: on days of the month
-  (`month-day`), or on weekdays of a `week` of the month, e.g. the second
-  Tuesday. `first-date` and `last-date` limit the days a window opens on.
-  The web UI has Monthly and From/until for each window. Its calendars
-  step through the weeks up to 730 days ahead and jump to the next window.
+  running, on the campaign page and in the campaigns list. A running campaign
+  with more failures than its failure budget allows is shown as over budget,
+  in red. Neither is counted as running in the campaigns list. [#975]
+- The header of the web UI's campaign page shows the number of failures out
+  of those that the failure budget allows, as in "5 of 11 allowed failures",
+  in amber near the limit and red over it. A pill next to the campaign's
+  state shows the number of plan alarms. Click it to see the alarms and the
+  held devices by reason, and to list the devices of each in the device
+  table. [#975]
+- The web UI's campaign page shows the progress as one bar and one line of
+  counts instead of the progress card. The bar and the plan timeline share a
+  legend and colours. In the bar, rolled back is separate from failed, and
+  down is separate from held. [#975]
+- The web UI's campaign page lists the failed devices right under the plan.
+  Devices whose rollback also failed come first, shown as rollback failed.
+  The device tables have a When column with the start and finish of each
+  device from the plan, with ~ in front of estimates. [#975]
+- You can use the web UI's plan timeline with the keyboard. The arrow keys
+  move between the devices, and Enter opens one. The buttons for each zoom
+  level are replaced by zoom in and zoom out. [#975]
+- Removed the button on the web UI's campaign page that took a failed member
+  out of its redundancy group. You can still remove members on the group's
+  page. [#975]
+- Maintenance windows can repeat monthly, on days of the month (`month-day`)
+  or on weekdays of a `week` of the month, e.g. the second Tuesday. Use
+  `first-date` and `last-date` to limit the days that a window opens on. The
+  web UI has Monthly and From/until for each window. In its calendars, you
+  can step through the weeks up to 730 days ahead or jump to the next window.
   [#976]
-- The members promised a window that a freeze takes away move to the first
-  window after the freeze. Before, they moved to the nearest window, which
-  could be before the freeze. [#976]
-- Fixed the web UI's Freeze dates page overwriting the freezes that another
-  operator saved after the page loaded. The page then does not save, and
-  asks for a reload. It writes new and changed freezes before it deletes
-  any, so a day that moves to another freeze stays frozen while the
-  campaigns plan again. [#976]
-- The web UI's campaign page names the release its devices go to in its
-  header, with each model's image in the tooltip, in place of a pill per
-  model and release. Its device table filters by model, and the filter
-  chips count within the model picked. [#977]
-- `nacm.xml` has three roles as NACM rules, for the top's startup files:
-  `admin`, `operator` and `viewer`. The Roles section of the Fleet Manager
-  README says what each may do. The web UI asks the top what a user may do,
-  `GET /access`, and shows a lock on the pages and buttons that the user may
-  not open or use. `just demo` starts with the roles and adds the users
-  `operator` and `viewer`, each with its name as the password. [#986]
+- If a window is removed by a freeze, the members that were promised that
+  window move to the first window after the freeze. Before, they moved to the
+  nearest window, which could be before the freeze. [#976]
+- Fixed the web UI's Freeze dates page overwriting freezes that another
+  operator had saved after the page was loaded. The page now asks you to
+  reload it instead of saving. New and changed freezes are written before any
+  are deleted, so a day that moves to another freeze stays frozen while the
+  campaigns are planned again. [#976]
+- The header of the web UI's campaign page shows the release that the devices
+  go to, with each model's image in the tooltip, instead of a pill for each
+  model and release. You can filter the device table by model, and the
+  numbers in the filter chips are then for that model. [#977]
+- `nacm.xml` defines the roles `admin`, `operator` and `viewer` as NACM
+  rules. Add it to the top's startup files to use them. The Users and roles
+  section of the Fleet Manager guide lists what each role may do. In the web
+  UI, pages and buttons that the user has no access to are shown with a lock,
+  based on `GET /access`. `just demo` starts with the roles and adds the
+  users `operator` and `viewer`, each with its name as the password. [#986]
   [#1013]
-- The web UI has a Users page, where an admin adds and deletes users and
-  sets their role and password. An admin cannot delete their own user or
-  change their own role. The browser makes the bcrypt hash of a password
-  with `bcryptjs`, as `/users` takes no clear text. [#989]
-- The browser's Back button returns to the web UI's devices page or a
-  campaign page with its device list as it was: the filters, the sort
-  order, the page, the selected devices and the scroll position. The
-  filters, the sort order and the page are in the URL, so a shared link
-  has them too. A page opened from a long list opens at its top. [#994]
-- The web UI's devices page filters by software version and connection,
-  and searches addresses, serial numbers and descriptions besides names.
-  Any column sorts, and a button next to the filters picks the columns to
-  show. New campaign starts a campaign with the selected devices. The
-  connection, model, version and serial number of each device refresh
-  while the page is open. [#994]
-- The web UI gives up to ten schedules a colour of their own. Before, the
+- The web UI has a Users page, where admins can add and delete users and set
+  their role and password. Admins cannot delete their own user or change
+  their own role. Passwords are hashed with bcrypt in the browser, with
+  `bcryptjs`, because `/users` does not accept clear text. [#989]
+- When you go back to the web UI's devices page or a campaign page with the
+  browser's Back button, the device list is as you left it, with the same
+  filters, sort order, page, selected devices and scroll position. The
+  filters, the sort order and the page are in the URL, so they are also
+  included when you share a link. Pages opened from a long list start at the
+  top. [#994]
+- You can filter the web UI's devices page by software version and
+  connection, and search by address, serial number and description as well as
+  name. You can sort by any column, and choose the columns with a button next
+  to the filters. Use New campaign to start a campaign with the selected
+  devices. The connection, model, version and serial number of each device
+  are refreshed while the page is open. [#994]
+- In the web UI, up to ten schedules have a colour of their own. Before, the
   fourth and later schedules were all grey. [#1015]
 
 ### Dependencies
 
 #### Acton
-- Requires Acton newer than 0.32.0, for the `Show` and `Bool` protocols
-  [acton#3449], the client address and port of `http.Request`
-  [acton#3495], the `cptr` type of acton-ssh and acton-lmdb [acton#3509],
-  the `None` that stdin handlers get at the end of stdin [acton#3508], the
-  generators that build the Fleet Manager web UI [acton#3510]
-  [acton#3516], `""` as any address in listeners [acton#3522], and the
-  `str` and `bytes` values made of blocks, views and nodes, which
-  acton-ssh, acton-lmdb, actsnmp and actxcrypt read [acton#3589].
+- Requires Acton 0.33.0, for the `Show` and `Bool` protocols [acton#3449],
+  the client address and port of `http.Request` [acton#3495], the `cptr` type
+  used by acton-ssh and acton-lmdb [acton#3509], `None` for stdin handlers at
+  the end of stdin [acton#3508], the generators that build the Fleet Manager
+  web UI [acton#3510] [acton#3516], `""` as any address in listeners
+  [acton#3522], and the `str` and `bytes` values made of blocks, views and
+  nodes, used by acton-ssh, acton-lmdb, actsnmp and actxcrypt [acton#3589].
 
 #### acton-yang
 - Fixed `Statement.pryang()` printing an empty argument without quotes, as
@@ -632,47 +761,46 @@
   gave an empty key name. [acton-yang#575]
 - Builds with Acton's `Show` and `Bool` protocols [acton#3449].
   [acton-yang#578] [#899]
-- `from_data` keeps one path list as it walks the data, instead of
-  allocating a new list at each node and list entry. Resolving the keys of
-  a RESTCONF path builds the path of the list once. [acton-yang#583]
-  [acton-yang#584] [#947]
-- Removed `yang.adata.ToGdataPrevWrapper`, which the generated Transform
-  Actors no longer use. [acton-yang#588] [#997]
+- `from_data` reuses one path list while it walks the data, instead of
+  allocating a new list for each node and list entry. When the keys of a
+  RESTCONF path are resolved, the path of the list is only built once.
+  [acton-yang#583] [acton-yang#584] [#947]
+- Removed `yang.adata.ToGdataPrevWrapper`, which the generated transform
+  actors no longer use. [acton-yang#588] [#997]
 - `Node.to_json_str()` writes gdata in a compact JSON form, in which the
   children of a node are keyed by name and a leaf is its plain value. The
   JSON is about a sixth of the size, and encoding and decoding take about a
-  fifth of the time. TTT persistence stores its records in this form.
-  `Node.from_json_str()` does not read the earlier form. [acton-yang#586]
-  [#979]
+  fifth of the time. This is also the form of the records in the TTT
+  persistence store. `Node.from_json_str()` cannot read the earlier form.
+  [acton-yang#586] [#979]
 - `gdata.merge()`, `diff()` and `patch()` no longer build the path of each
-  node they visit. After a `ValueError` they run again with the path, to
-  name the node in the error, so a call that fails costs up to twice as
-  much. [acton-yang#585] [#979]
+  node they visit. If there is a `ValueError`, they run again with the path
+  to name the node in the error, so a failed call costs up to twice as much.
+  [acton-yang#585] [#979]
 
 #### acton-ssh
 - Builds with Acton's `Show` and `Bool` protocols [acton#3449].
   [acton-ssh#32] [#899]
-- Fixed the `scp` extra adapter failing with `Write failed` on IOS XE
-  16.8.1, which takes the quotes around the remote path as part of the
-  path. A path that needs no quotes in a POSIX shell goes without them.
-  [acton-ssh#36] [#940]
+- Fixed the `scp` extra adapter failing with `Write failed` on IOS XE 16.8.1,
+  which treats the quotes around the remote path as part of the path. The
+  path is now only quoted if a POSIX shell needs it. [acton-ssh#36] [#940]
 - Fixed a crash when an SSH client or server that failed to start is
   closed, and a race in which a new session of an SSH server read the
   server's list of sessions from another worker. [acton-ssh#34] [#940]
-- An accepted SSH pipe gives the user that logged in and the addresses and
-  ports of both ends, with `user()` and `endpoints()`. The NETCONF server
-  reads them for NACM and its log. [acton-ssh#37] [#958]
-- `Server` on the host `""`, and `SshPipeListener` on the address `""`,
-  listen on all addresses of the host, IPv6 and IPv4, or on `0.0.0.0` on a
+- Accepted SSH pipes have `user()` and `endpoints()`, which return the
+  logged-in user and the addresses and ports of both ends. The NETCONF server
+  uses them for NACM and its log. [acton-ssh#37] [#958]
+- `Server` with the host `""` and `SshPipeListener` with the address `""`
+  listen on all IPv6 and IPv4 addresses of the host, or on `0.0.0.0` on a
   host without IPv6. The NETCONF server listens on `""` by default.
   [acton-ssh#38] [#964]
 - Fixed SSH client connections failing with `SSH connect failed: Couldn't
   apply options` in a process that has no `HOME` and whose user has no
   entry in `/etc/passwd`, as in a container run with `docker run -u <uid>`.
   [acton-ssh#40] [#974]
-- Fixed SSH connections that used only the part of a host, user name,
-  password or command before a NUL. A string with a NUL now fails the
-  connect, the channel or the listen. [acton-ssh#44] [#984]
+- Fixed SSH hosts, user names, passwords and commands being cut off at a NUL.
+  The connect, the channel or the listen now fails if a string contains a
+  NUL. [acton-ssh#44] [#984]
 - Builds with Acton's `str` and `bytes` values made of blocks, views and
   nodes [acton#3589]. [#1009]
 
@@ -685,25 +813,25 @@
 #### actmf
 - Updated for Acton's `Show` and `Bool` protocols [acton#3449]. [actmf#82]
   [#899]
-- The TMF APIs map a YANG container or list marked `tmf:rfs-service` to a
-  resource-facing service, as they map one marked `tmf:cfs-service` to a
-  customer-facing service. They leave out state data and subtrees marked
-  `tmf:ignore`. With the HTTP server on, an app whose schema has a service
-  root inside another fails to start. [actmf#90] [#1012]
-- A TMF640 `GET` of a service returns all the configuration under the
-  service's root as its characteristics and features, including what was
-  configured over other APIs. Before, it returned only the characteristics
-  that the service was created with. [actmf#90] [#1012]
-- A TMF640 `POST` creates each supporting service that it gives by value as
-  a service of its own, with its own id and href in `tmf-store`. A
-  supporting service given by reference is not created again. A service in
-  `tmf-store` keeps only references to its supporting services, in the
-  `supportingService` list. [actmf#88] [#1012]
-- TMF633 gives the range of a YANG integer leaf or leaf-list as `valueFrom`
-  and `valueTo` in its characteristic value specifications. [actmf#89]
+- In the TMF APIs, YANG containers and lists marked `tmf:rfs-service` are
+  resource-facing services, just as those marked `tmf:cfs-service` are
+  customer-facing services. State data and subtrees marked `tmf:ignore` are
+  left out. An app with the HTTP server on fails to start if its schema has a
+  service root inside another. [actmf#90] [#1012]
+- A TMF640 `GET` of a service returns all configuration under the service's
+  root as characteristics and features, including what was configured over
+  other APIs. Before, it only returned the characteristics that the service
+  was created with. [actmf#90] [#1012]
+- When you create a service with a TMF640 `POST`, supporting services given
+  by value are created as services of their own, with their own id and href
+  in `tmf-store`. Supporting services given by reference are not created
+  again. In `tmf-store`, a service only has references to its supporting
+  services, in the `supportingService` list. [actmf#88] [#1012]
+- In TMF633, the characteristic value specifications of a YANG integer leaf
+  or leaf-list include its range as `valueFrom` and `valueTo`. [actmf#89]
   [#1012]
-- Fixed TMF633 giving times without a time zone, such as `lastUpdate`. They
-  are UTC and end in `Z`, as the TMF633 Swagger definition requires.
+- Fixed times without a time zone in TMF633, such as `lastUpdate`. They are
+  in UTC and end in `Z`, as the TMF633 Swagger definition requires.
   [actmf#87] [#1012]
 
 #### actsnmp
@@ -717,88 +845,84 @@
   nodes [acton#3589]. [#1009]
 
 #### http-router
-- `access_log_middleware()` logs the `address` and `port` of the client in
-  each `HTTP response` line. [#903]
+- `access_log_middleware()` logs the client's `address` and `port` in each
+  `HTTP response` line. [#903]
 
 #### pipe
-- Closing one end of an actor pipe tells the peer. The peer's reader gets
-  an error after the data written before the close, and a restart from
-  either end opens both ends again. [pipe#1] [#947]
+- When one end of an actor pipe is closed, the reader at the other end gets
+  an error after the data written before the close. Restarting either end
+  opens both ends again. [pipe#1] [#947]
 
 ### Documentation
-- The transforms guide shows how to write a Transform Actor, with an
-  example RFS transform whose actor watches an interface's link and reports
-  it in `sw:dynstate`. The transform function enables routing the first
-  time the link comes up and remembers that in `sw:memory`. [#911]
-- The operations guide has a Fleet Manager section, with a tutorial on the
-  demo, a page for each task, how a campaign plans, and a reference of
-  statuses and alarms. It replaces the Campaigns, Roles and Upgrade checks
-  sections of the Fleet Manager README, which keeps the parts for
-  developers. `just docs-captures` in `fleetmgr` makes the guide's
+- The transforms guide shows how to write a transform actor, with an example
+  RFS transform whose actor watches an interface's link and reports it in
+  *dynstate*. The transform function enables routing the first time the link
+  comes up and remembers that in *memory*. [#911]
+- The operations guide has a Fleet Manager section, with a tutorial based on
+  the demo, a page for each task, an explanation of how campaigns are
+  planned, and a reference of statuses and alarms. It replaces the Campaigns,
+  Roles and Upgrade checks sections of the Fleet Manager README, which is now
+  for developers. Run `just docs-captures` in `fleetmgr` to make the guide's
   screenshots and clip from a run of `just demo-big`. [#1020]
 - Fixed the description of `allow-staging` and the software upgrade
-  reference saying that the upgrade in the window copies a staged image
-  again. The IOS XE adapter reuses a staged image that passes verification.
-  [#1020]
+  reference, which said that a staged image is copied again during the
+  upgrade in the window. The IOS XE adapter reuses a staged image that passes
+  verification. [#1020]
 
 ### Testing & CI
-- CI and the REUSE check run for pull requests into any branch, such as
-  one stacked on another pull request. Pushes run CI only on main. [#938]
+- CI and the REUSE check run for pull requests into any branch, such as a
+  pull request stacked on another one. For pushes, CI only runs on main.
+  [#938]
 - The `fleetmgr-webui` CI job runs `acton build webui` and fails when the
   result differs from the committed `webui/build`. [#942]
 - minisys has restart tests, `test_mini_restart`, which make a series of
   edits and restore TTT from LMDB or etcd after each one. The configuration
-  of the transforms and devices must not change in a restart, and must
-  match that of a run without restarts. CI runs them on both stores.
-  `stratoweave.open_store()` opens the TTT persistence store that a `--db`
-  value names. [#1011]
+  of the transforms and devices must not change in a restart, and must match
+  that of a run without restarts. CI runs them on both stores.
+  `stratoweave.open_store()` opens the TTT persistence store given by a
+  `--db` value. [#1011]
 
 ### Compatibility Notes
-- Requires Acton newer than 0.32.0. [#899]
-- An app's `device_types.act` must define `software_types`, as
-  `stratoweave.build.device_types_source()` shows. [#913]
+- Requires Acton 0.33.0. [#899]
+- An app's `device_types.act` must define `software_types`. See
+  `stratoweave.build.device_types_source()` for an example. [#913]
 - `ncurl cli` shows text output nested by indentation. Pass `--format curly`
   for the curly-brace format. [#916]
-- The callback of `netconf.Client.list_schemas()` gets the text of the
-  YANG library as a third argument, before the error. [#931]
-- Over NETCONF and the HTTP API, only the bootstrap user, or a user that a
-  NACM rule permits, changes `/users` and uses the device routes, the device
-  logs and `GET /layer/<index>`. Add rules for the users who need them; the
-  Access control page has an example, and how to keep the writes of the
-  other users. [#946] [#958] [#1013]
-- A device with NETCONF and the IOS XE CLI adapter installs over the CLI.
-  Set `software/install-protocol` to `netconf` to install over NETCONF.
-  [#972]
-- Prepare and install commit another release that an IOS XE device runs
-  activated and not committed, when no auto-abort timer runs. Before, they
-  aborted it. Set `software/uncommitted-release` to `leave` to make them
-  fail instead. [#991]
-- `GET /device/<name>/running` no longer reads a device whose running
-  configuration StratoWeave does not keep, and answers `# No running
-  configuration available`. Send `POST /device/<name>/resync` first to
-  read the device. [#992]
+- The callback of `netconf.Client.list_schemas()` has a new third argument,
+  the text of the YANG library, before the error. [#931]
+- Over NETCONF and the HTTP API, only the bootstrap user and users with a
+  NACM rule that permits it can change `/users` and use the device routes,
+  the device logs and `GET /layer/<index>`. Add rules for the users who need
+  access. The Access control page has an example, and explains how to keep
+  write access for the other users. [#946] [#958] [#1013]
+- On devices with both NETCONF and the IOS XE CLI adapter, software is
+  installed over the CLI. Set `software/install-protocol` to `netconf` to
+  install over NETCONF. [#972]
+- If an IOS XE device runs another release that is activated but not
+  committed, and no auto-abort timer is running, prepare and install commit
+  that release. Before, they aborted it. Set `software/uncommitted-release`
+  to `leave` to make them fail instead. [#991]
+- `GET /device/<name>/running` no longer reads from the device if StratoWeave
+  does not have its running configuration, and returns `# No running
+  configuration available`. Send `POST /device/<name>/resync` first to read
+  the device. [#992]
 - Logins are in `audit.log` instead of `netconf.log` and `http.log`. The
-  start of a NETCONF session is the `Session started` line there, in place
-  of `NETCONF session accepted` in `netconf.log`. Point log monitoring of
-  logins and sessions at `audit.log`. [#990]
-- A Transform Actor inherits the actor of the same name in its layer's
-  `base_<N>` module, passing it `transaction`, which it takes in place of
-  its `update_dynstate`, `update_oper` and `write_output` parameters. Call
-  the inherited `update_dynstate()` with `async` and `update_oper()`
-  directly, and rename `on_conf` to `configured`. [#983] [#987] [#993]
-- A device adapter calls `adapter_connected()` and `adapter_disconnected()`
-  of `device.DeviceMgr` in place of `on_connect()` and `on_disconnect()`.
-  [#980]
-- A subclass of `netconf.fixups.base.Fixup` overrides `fix_request()`,
-  `fix_response()` and `fix_raw_message()` in place of `on_request()`,
-  `on_response()` and `on_raw_message()`. The NETCONF client does not call
-  methods with the old names. [#985]
-- A TTT database (`--db`) written by an earlier version holds gdata in the
-  earlier JSON form, which this version does not read. Start with an empty
+  start of a NETCONF session is logged there as `Session started`, instead of
+  `NETCONF session accepted` in `netconf.log`. If you monitor the logs for
+  logins and sessions, use `audit.log`. [#990]
+- Device adapters must call `adapter_connected()` and
+  `adapter_disconnected()` of `device.DeviceMgr` instead of `on_connect()`
+  and `on_disconnect()`. [#980]
+- Subclasses of `netconf.fixups.base.Fixup` must override `fix_request()`,
+  `fix_response()` and `fix_raw_message()` instead of `on_request()`,
+  `on_response()` and `on_raw_message()`. Methods with the old names are not
+  called. [#985]
+- This version cannot read a TTT database (`--db`) written by an earlier
+  version, because gdata is stored in a new JSON form. Start with an empty
   database. [acton-yang#586] [#979]
-- The image routes answer `500` in an app whose top layer has no
-  `/stratoweave-images:images`. Add the `stratoweave-images` module to the
-  top layer to keep them. [#1013]
+- The image routes return `500` in an app without
+  `/stratoweave-images:images` in its top layer. Add the `stratoweave-images`
+  module to the top layer to keep using them. [#1013]
 
 ## [26.11] - 2026-11-30
 
@@ -2568,6 +2692,7 @@ together quickly, and we think it’s ready for people to pick up and try. This
 release is an invitation to explore, experiment, and help shape what comes
 next. Give it a spin. We’d love to hear what you think.
 
+[26.12]: https://github.com/stratoweave/stratoweave/releases/tag/v26.12
 [26.11]: https://github.com/stratoweave/stratoweave/releases/tag/v26.11
 [26.10]: https://github.com/stratoweave/stratoweave/releases/tag/v26.10
 [#667]: https://github.com/stratoweave/stratoweave/pull/667
@@ -2826,6 +2951,7 @@ next. Give it a spin. We’d love to hear what you think.
 [#1019]: https://github.com/stratoweave/stratoweave/pull/1019
 [#1020]: https://github.com/stratoweave/stratoweave/pull/1020
 [#1022]: https://github.com/stratoweave/stratoweave/pull/1022
+[#1024]: https://github.com/stratoweave/stratoweave/pull/1024
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
