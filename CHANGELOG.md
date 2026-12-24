@@ -87,6 +87,20 @@
   [#982] [#1002]
 - Fixed a deleted list entry staying in the linked input of a transform
   that links to it, as an entry without its keys. [#1006]
+- StratoWeave logs an error in the transform's log when a commit from a
+  Transform Actor's `write_output()` or `update_dynstate()` fails, for
+  example because of an error in the TTT persistence store. Before, nothing
+  reported the failure. [#1018]
+- Removed `ttt.layer()` and `ttt.container()`, which were kept for
+  generators that set up layers synchronously. Use `ttt.Layer()` and
+  `ttt.Container()`. [#1019]
+- A transform node writes its running config per source, its output, its
+  memory and its dynstate to the TTT persistence store with each element of
+  a keyed list of 16 or more elements as a record of its own. Lists that
+  are `ordered-by user` are not split. A commit writes the records of the
+  elements that changed and deletes those of removed elements. Before, each
+  value was one record, and a commit that changed one element wrote the
+  whole value again, hundreds of MB for a list of 100,000 elements. [#978]
 
 ### Northbound APIs
 - The `HTTP response` lines of `http.log` have the `address` and `port` of
@@ -290,7 +304,7 @@
   `fix_request()`, `fix_response()` and `fix_raw_message()`, which were
   `on_request()`, `on_response()` and `on_raw_message()`. [#985]
 
-### Software Images & Upgrades
+### Software Images & Install
 - A software upgrade that fails or rolls back writes a debug dump of the
   device, `devices/<name>.debug.txt` in the log directory. It has what
   StratoWeave knows of the device, what the software adapter reads from it,
@@ -311,20 +325,21 @@
   run stops waiting and commits, also when a check fails. The post-check
   verdict is then `skipped`, with what each check said last. Set before
   the post-checks start, the post-checks do not run. After a post-check
-  failed, it changes nothing.
+  failed, it changes nothing. [#1022]
 - While the post-checks of a software upgrade run, `postcheck/timeout` is
   the most seconds that they take before the device rolls back. A check
-  that has a wait of its own says so with `postcheck_wait()`.
+  that has a wait of its own says so with `postcheck_wait()`. [#1022]
 
 ### Fleet Manager
 - A campaign member has `skip-postcheck`, which the campaign gives to the
   member's device. The member page of the web UI has a Skip post-check
   button while the device's post-check runs: the device commits the new
-  release, also when a check fails.
+  release, also when a check fails. [#1022]
 - When half of the time of a post-check has passed, the web UI warns that
   it is failing and counts down to the rollback, on the member page, in the
   campaign's device list and in the campaign's alarms. It no longer shows
   the end of the commit window while the post-check runs, which is later.
+  [#1022]
 - A fleet device has `software/install-protocol`, which fleetmgr gives to
   its flotilla. `netconf` makes the device install over NETCONF when it
   also has the IOS XE CLI adapter. Absent, it installs over the CLI. The
@@ -594,6 +609,8 @@
   show. New campaign starts a campaign with the selected devices. The
   connection, model, version and serial number of each device refresh
   while the page is open. [#994]
+- The web UI gives up to ten schedules a colour of their own. Before, the
+  fourth and later schedules were all grey. [#1015]
 
 ### Dependencies
 
@@ -713,6 +730,16 @@
   example RFS transform whose actor watches an interface's link and reports
   it in `sw:dynstate`. The transform function enables routing the first
   time the link comes up and remembers that in `sw:memory`. [#911]
+- The operations guide has a Fleet Manager section, with a tutorial on the
+  demo, a page for each task, how a campaign plans, and a reference of
+  statuses and alarms. It replaces the Campaigns, Roles and Upgrade checks
+  sections of the Fleet Manager README, which keeps the parts for
+  developers. `just docs-captures` in `fleetmgr` makes the guide's
+  screenshots and clip from a run of `just demo-big`. [#1020]
+- Fixed the description of `allow-staging` and the software upgrade
+  reference saying that the upgrade in the window copies a staged image
+  again. The IOS XE adapter reuses a staged image that passes verification.
+  [#1020]
 
 ### Testing & CI
 - CI and the REUSE check run for pull requests into any branch, such as
@@ -2764,6 +2791,7 @@ next. Give it a spin. We’d love to hear what you think.
 [#975]: https://github.com/stratoweave/stratoweave/pull/975
 [#976]: https://github.com/stratoweave/stratoweave/pull/976
 [#977]: https://github.com/stratoweave/stratoweave/pull/977
+[#978]: https://github.com/stratoweave/stratoweave/pull/978
 [#979]: https://github.com/stratoweave/stratoweave/pull/979
 [#980]: https://github.com/stratoweave/stratoweave/pull/980
 [#981]: https://github.com/stratoweave/stratoweave/pull/981
@@ -2793,6 +2821,11 @@ next. Give it a spin. We’d love to hear what you think.
 [#1011]: https://github.com/stratoweave/stratoweave/pull/1011
 [#1012]: https://github.com/stratoweave/stratoweave/pull/1012
 [#1013]: https://github.com/stratoweave/stratoweave/pull/1013
+[#1015]: https://github.com/stratoweave/stratoweave/pull/1015
+[#1018]: https://github.com/stratoweave/stratoweave/pull/1018
+[#1019]: https://github.com/stratoweave/stratoweave/pull/1019
+[#1020]: https://github.com/stratoweave/stratoweave/pull/1020
+[#1022]: https://github.com/stratoweave/stratoweave/pull/1022
 [actmf#76]: https://github.com/stratoweave/actmf/pull/76
 [actmf#77]: https://github.com/stratoweave/actmf/pull/77
 [actmf#78]: https://github.com/stratoweave/actmf/pull/78
