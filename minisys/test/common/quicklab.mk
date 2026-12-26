@@ -1,6 +1,7 @@
 SYSNAME=mini
 ACTON_TARGET?=aarch64-linux-gnu.2.35
-ACTON_BUILD_FLAGS?=
+# The program is copied into a container without Acton's cache.
+ACTON_BUILD_FLAGS?=--static
 MINISYS_BIN?=$(PROJECT_DIR)/out/bin/$(SYSNAME)
 
 ifneq ($(strip $(ACTON_TARGET)),)
