@@ -609,3 +609,108 @@ actor _rfs_empty_output_completes_over_a_device_layerBody(t: testing.AsyncT, dev
         dmc = DeviceMetaConfig("k1", Credentials("admin", "admin"), mock=mock_with_module())
         dev_registry.get_or_create("k1").set_dmc(dmc)
         after 2: timeout()
+
+
+
+########################
+
+# A device can report its modules while the edit that created its RFS entries
+# is still running. The transforms of these entries had no modules, so their
+# output is empty. The reconf that the modules trigger must run them again.
+#
+# With locked, the reconf arrives when the first edit has its locks:
+#
+# 1. The first edit creates entry A and keeps it locked.
+# 2. The device connects. The reconf visits the entries of the device and
+#    waits for the lock of A. edit_config returns when the visit is done.
+# 3. The first edit commits or aborts. The reconf gets the lock and finishes.
+#
+# Without locked, the device connects before the first edit takes its locks.
+# The reconf commits first, and then the first edit locks and commits.
+actor _ReconfDuringFirstEdit(t: testing.AsyncT, locked: bool, ok: bool, expected_rfs: gdata.Node, expected_config: gdata.Node, dev_registry: swdev.DeviceRegistry, devices: ttt.Layer, stack: ttt.Layer, first: ttt.Session, reconf_session: ttt.Session):
+    def check():
+        testing.assertEqual(stack.get(), expected_rfs)
+        testing.assertEqual(device_config(devices.get()), expected_config)
+        t.success()
+
+    def first_locked(result: ttt.CfgResult):
+        try:
+            testing.assertEqual(len(result.errors), 0)
+            if locked:
+                connect()
+            else:
+                await async first.commit("first", ok)
+                check()
+        except Exception as error:
+            t.failure(error)
+
+    def reconf_done(result: value):
+        try:
+            if isinstance(result, Exception):
+                raise result
+            if locked:
+                check()
+            else:
+                first.lock("first", first_locked)
+        except Exception as error:
+            t.failure(error)
+
+    def connected(name: str):
+        await async reconf_session.edit_config(rfs_for_device(name), reconf_done)
+        if locked:
+            await async first.commit("first", ok)
+
+    def connect():
+        dev_registry.get_or_create("k1").set_dmc(DeviceMetaConfig("k1", Credentials("admin", "admin"), mock=mock_with_module()))
+
+    def __startup__():
+        dev_registry.on_reconf(connected)
+        first.write_config("first", "north", rfs_fail_cfg)
+        testing.assertEqual(len(first.apply("first").errors), 0)
+        if locked:
+            first.lock("first", first_locked)
+        else:
+            connect()
+
+
+def device_config(tree: gdata.Node) -> gdata.Node:
+    """Get the configuration of the only device, empty if it has none."""
+    for device in tree.get_cnt(dq("devices")).get_list(dq("device")).elements.values():
+        config = device.get_opt_cnt(dq("config"))
+        if config is not None:
+            return config
+    return gdata.Container()
+
+
+proc def ReconfDuringFirstEdit(t: testing.AsyncT, locked: bool, ok: bool, expected_rfs: gdata.Node, expected_config: gdata.Node):
+    dev_registry = swdev.DeviceRegistry(log_handler=t.log_handler)
+    devices = ttt.Layer("devices", ttt.Container({
+        dq("devices"): ttt.Container({
+            dq("device"): ttt.List(ttt.DeviceConfig(dev_registry), [dq("name")]),
+        }, ns=NS_DEVICE, module="stratoweave-device"),
+    }), None)
+    stack = ttt.Layer("rfs", ttt.Container({
+        q("rfs"): ttt.List(ttt.Container({
+            q("base"): ttt.List(ttt.RFSTransform(Fun, dev_registry), [q("id")]),
+        }), [q("name")]),
+    }), devices)
+    _ReconfDuringFirstEdit(t, locked, ok, expected_rfs, expected_config, dev_registry, devices, stack, stack.newsession(), stack.newsession())
+
+
+one_config = gdata.Container({
+    q("id"): gdata.Leaf("A"),
+    q("val"): gdata.Leaf("one")
+})
+
+
+proc def _test_reconf_runs_the_entries_of_an_edit_that_commits(t: testing.AsyncT):
+    ReconfDuringFirstEdit(t, True, True, rfs_fail_cfg, one_config)
+
+
+proc def _test_reconf_runs_the_entries_of_an_edit_before_its_locks(t: testing.AsyncT):
+    ReconfDuringFirstEdit(t, False, True, rfs_fail_cfg, one_config)
+
+
+proc def _test_reconf_leaves_out_the_entries_of_an_edit_that_aborts(t: testing.AsyncT):
+    no_rfs = gdata.Container({q("rfs"): gdata.List([q("name")], [])})
+    ReconfDuringFirstEdit(t, True, False, no_rfs, gdata.Container())
